@@ -1,11 +1,36 @@
-<div align="center">
+# KJL Airport Terminal & Plan Intelligence
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Plateforme d’ingénierie et de planification aéroportuaire complète (zonage fonctionnel, circulation Landside/Airside, flux passagers, système BHS autonome, circulation véhicules, scénarios opérationnels, visualisations animées, capacités & analytics temps réel, suivi des travaux) couplée à un **bridge AutoCAD multi-versions temps réel** lancé dynamiquement avec `npm run dev`.
 
-  <h1>Built with AI Studio</h2>
+## Architecture unifiée
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Frontend** : React 19 + TypeScript + Tailwind CSS v4 + Recharts (graphiques temps réel) + rendu SVG natif multi-niveaux.
+- **Serveur & Hub Bridge (`server.ts`)** : Express + WebSocket (`/ws/bridge`) + Vite middleware montés sur le **port dynamique de l’application** (`PORT`, défaut `3000`).
+- **Plugin AutoCAD C#/.NET (`autocad-bridge/`)** : sources complètes multi-cibles (`net45`→`net48` pour AutoCAD 2015–2024, `net8.0-windows` pour 2025–2026, `net10.0-windows` pour 2027) issues de `KJL_CADWORKFOLOW2_-ULTIMATE-2027_V4_GM`.
+- **Inventaire Python Windows (`backend/autocad_inventory.py`)** : détection automatique des variantes installées (AutoCAD, LT, Architecture, Civil 3D), des processus en cours et lancement direct depuis l’interface.
+- **Thèmes & Guides** : 6 thèmes professionnels (3 clairs, 3 sombres) avec commutation instantanée, centre d’aide contextuel par module, infobulles `HelpTip`, notifications `ToastStack` et visite guidée interactive en 6 étapes.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Démarrage rapide
 
-</div>
+```bash
+npm install
+npm run dev
+```
+
+Le serveur démarre simultanément l’interface web et le hub bridge REST/WebSocket sur `http://127.0.0.1:3000` (ou le port défini par `PORT`).
+
+## Scripts
+
+- `npm run dev` : lance le Studio + Hub Bridge WebSocket sur le port dynamique.
+- `npm run build` : compile le build de production dans `dist/`.
+- `npm run lint` : vérification TypeScript (`tsc --noEmit`).
+- `npm test` : suite de tests unitaires Vitest (21 tests).
+- `npm run zip` : empaquetage archive ZIP.
+
+## Connexion AutoCAD réelle (Windows)
+
+1. Exécutez `scripts/deploy-bridge.bat` (ou `scripts/Build-Verify-Deploy-Bridge.ps1`).
+2. Lancez AutoCAD et tapez `STARTDASHBOARD` si l’autoloader ne s’est pas activé automatiquement.
+3. Cliquez sur le sélecteur **Bridge AutoCAD** en haut à droite de l’interface pour scanner, lancer une variante ou basculer en temps réel entre vos instances et plans ouverts.
+
+> Sur Linux / environnement cloud (sans `acad.exe`), le mode matériel réel reste honnêtement inactif. Un mode **DEMO SIMULATION** clairement identifié permet de tester le basculement temps réel et la synchronisation bidirectionnelle.

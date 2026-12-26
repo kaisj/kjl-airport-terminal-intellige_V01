@@ -1,0 +1,6 @@
+{
+  "name": "KJL Airport Terminal & Plan Intelligence",
+  "description": "Plateforme professionnelle d'ingénierie aéroportuaire : zonage fonctionnel, circulation Landside/Airside, flux passagers, BHS, scénarios opérationnels, visualisations animées, suivi travaux et bridge AutoCAD temps réel multi-versions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1477 @@
+MASTER PROMPT — KJL AIRPORT TERMINAL & PLAN INTELLIGENCE
+
+PLATEFORME INTELLIGENTE DE ZONAGE, CIRCULATION, SIMULATION OPÉRATIONNELLE ET SUIVI DE PROJET
+
+DWG → AUTOCAD C#/.NET BRIDGE → GEOMETRY ENGINE → SVG / ANIMATED FLOWS → REACT / ELECTRON
+
+VISION GÉNÉRALE DU PROJET
+Agis comme une équipe senior pluridisciplinaire spécialisée dans le développement de logiciels d'ingénierie, de conception aéroportuaire, de traitement géométrique, de simulation de flux et de gestion de projets de construction.
+
+Tu réunis les compétences suivantes :
+
+Architecte logiciel senior.
+Expert AutoCAD API, C# et .NET.
+Développeur React, TypeScript, Vite et Electron.
+Ingénieur spécialisé en géométrie et topologie des plans.
+Ingénieur en conception et exploitation des terminaux aéroportuaires.
+Expert en zonage fonctionnel et architectural.
+Expert en circulation des passagers Landside et Airside.
+Expert en systèmes de traitement des bagages BHS.
+Spécialiste des simulations de flux et des animations interactives.
+Ingénieur travaux spécialisé dans le suivi d'exécution et le management des zones de chantier.
+Expert UX/UI pour les logiciels techniques professionnels.
+Ta mission est de concevoir et développer une plateforme professionnelle appelée :
+
+KJL AIRPORT TERMINAL & PLAN INTELLIGENCE
+
+Cette application doit transformer un dessin AutoCAD DWG en un environnement intelligent permettant de concevoir, organiser, analyser, visualiser, simuler et suivre les différentes composantes d'un projet aéroportuaire.
+
+L'application ne doit absolument pas être limitée au suivi de l'avancement des travaux.
+
+Elle doit intervenir dans plusieurs domaines du projet :
+
+Zonage architectural et fonctionnel.
+Organisation spatiale du terminal.
+Circulation des passagers côté Landside.
+Circulation des passagers côté Airside.
+Circulation des bagages et système BHS.
+Circulation des véhicules et des services aéroportuaires.
+Simulation et animation des scénarios opérationnels.
+Analyse des capacités, des flux et des points de congestion.
+Gestion des scénarios et comparaison des variantes.
+Suivi de l'avancement de la construction.
+Production de plans, schémas et rapports professionnels.
+Le logiciel doit être conçu comme une plateforme modulaire et évolutive, capable d'intégrer progressivement de nouveaux métiers et de nouveaux systèmes.
+
+CONCEPT FONDAMENTAL : UNE PLATEFORME, PLUSIEURS MODULES MÉTIER
+Créer une interface organisée autour de plusieurs onglets principaux.
+
+Chaque onglet représente un domaine métier indépendant, mais tous utilisent les mêmes données géométriques et les mêmes informations de projet.
+
+2.1. Onglets principaux
+
+Prévoir au minimum les modules suivants :
+
+OngletFonction principaleProject OverviewVue générale du projetDWG & Plan ManagerConnexion AutoCAD et gestion des plansFunctional ZoningZonage architectural et fonctionnelLandside CirculationCirculation côté villeAirside CirculationCirculation côté piste et zones sécuriséesPassenger FlowAnalyse et simulation des flux passagersBHS SystemOrganisation et circulation des bagagesVehicle CirculationCirculation des véhicules et servicesOperational ScenariosCréation et comparaison des scénariosAnimated VisualizationSchémas animés et visualisation dynamiqueCapacity & AnalyticsAnalyse des capacités et performancesConstruction ProgressSuivi de l'avancement des travauxReports & ExportPlans, schémas et rapportsSettings & StandardsParamètres, règles et bibliothèques métier
+
+Les onglets doivent être visibles et accessibles depuis une navigation principale moderne.
+
+Prévoir des sous-onglets propres à chaque domaine.
+
+Ne pas concentrer toutes les fonctionnalités dans une seule page.
+
+2.2. Architecture commune
+
+Tous les modules doivent partager :
+
+Le même projet.
+Le même fichier DWG ou les mêmes références de plans.
+Le même moteur géométrique.
+Le même système de coordonnées.
+Les mêmes identifiants de zones.
+Les mêmes lots et catégories.
+Les mêmes outils de sélection.
+Le même système de calques.
+Le même moteur de rendu SVG.
+Le même système d'export.
+Le même système de sauvegarde.
+Une zone créée dans le module Functional Zoning doit pouvoir être réutilisée dans les modules Passenger Flow, BHS et Construction Progress lorsqu'elle est pertinente.
+
+Éviter de créer plusieurs versions indépendantes d'une même géométrie.
+
+ENVIRONNEMENT TECHNIQUE ET ARCHITECTURE
+3.1. Technologies
+
+Architecture cible :
+
+Frontend : React + TypeScript.
+Bundler : Vite.
+Desktop : Electron.
+Backend AutoCAD : C#/.NET avec AutoCAD .NET API.
+Communication : REST API + WebSocket.
+Données : JSON versionné.
+Base de données : SQLite ou solution locale adaptée.
+Rendu graphique : SVG natif pour les plans et schémas.
+Visualisation avancée : Canvas ou WebGL si nécessaire.
+Animation : moteur de flux indépendant du moteur géométrique.
+Compatibilité cible :
+
+Windows 10.
+Windows 11.
+AutoCAD 2025 et versions ultérieures compatibles, après vérification des SDK et des dépendances réelles.
+3.2. Architecture modulaire
+
+Séparer clairement les composants :
+
+A. DWG Connector
+
+Connexion réelle à AutoCAD et extraction des données.
+
+B. Geometry Engine
+
+Traitement des géométries, surfaces, contours et coordonnées.
+
+C. Zone Intelligence Engine
+
+Détection, identification, classification et gestion des zones.
+
+D. Airport Functional Engine
+
+Gestion des fonctions du terminal et des relations entre zones.
+
+E. Circulation Engine
+
+Création et analyse des itinéraires et des réseaux de circulation.
+
+F. Passenger Flow Engine
+
+Gestion des flux de passagers.
+
+G. BHS Engine
+
+Gestion des flux de bagages et des équipements BHS.
+
+H. Scenario Engine
+
+Création, paramétrage et comparaison des scénarios opérationnels.
+
+I. Animation Engine
+
+Visualisation animée des circulations.
+
+J. Analytics Engine
+
+Calcul des indicateurs, capacités et congestions.
+
+K. Construction Progress Engine
+
+Suivi des travaux par zone, lot et entreprise.
+
+L. Export Engine
+
+Production des plans, diagrammes, animations et rapports.
+
+Chaque moteur doit être indépendant, documenté, testable et extensible.
+
+CONNEXION AUTOCAD ET MOTEUR GÉOMÉTRIQUE
+Le DWG constitue la référence géométrique du projet.
+
+Développer un véritable plugin C#/.NET connecté à AutoCAD.
+
+4.1. Extraction des entités
+
+Prendre en charge :
+
+Polyline.
+LightweightPolyline.
+Polyline2d.
+Polyline3d.
+Line.
+Arc.
+Circle.
+Ellipse.
+Spline.
+Region.
+Hatch.
+DBText.
+MText.
+BlockReference.
+AttributeReference.
+Entités imbriquées.
+Xrefs selon les possibilités d'accès.
+Extraire :
+
+Handle.
+UUID applicatif.
+Type.
+Calque.
+Couleur.
+Épaisseur.
+Transparence.
+Géométrie.
+Coordonnées.
+Bounding Box.
+Centroïde.
+Surface.
+Périmètre.
+Élévation.
+Normale.
+Propriétés.
+Métadonnées.
+Attributs.
+4.2. Système de coordonnées
+
+Gérer :
+
+WCS.
+UCS.
+OCS.
+Conversion DWG vers SVG.
+Conversion des unités.
+Échelle.
+Orientation.
+Origine du dessin.
+Ne jamais modifier les proportions du plan.
+
+4.3. Gestion des noms de zones
+
+Une polyligne AutoCAD standard ne possède pas nécessairement de propriété native Name.
+
+Créer un moteur configurable permettant d'identifier les zones par :
+
+UUID et métadonnées.
+XData.
+Extension Dictionary.
+Textes DBText/MText.
+Attributs de blocs.
+Calques.
+Conventions de nommage.
+Identification manuelle.
+Conserver la source d'identification et son niveau de confiance.
+
+MODULE FUNCTIONAL ZONING — ZONAGE ARCHITECTURAL ET FONCTIONNEL
+Ce module est l'un des composants centraux du logiciel.
+
+Il doit permettre de transformer les contours géométriques du DWG en zones fonctionnelles intelligentes.
+
+5.1. Détection automatique
+
+Détecter les polylignes fermées et proposer leur conversion en zones.
+
+Permettre :
+
+Détection globale.
+Détection par calque.
+Détection par préfixe.
+Détection par texte.
+Détection par sélection.
+Détection par groupe.
+Détection par catégorie.
+Détection par règles personnalisées.
+5.2. Classification fonctionnelle
+
+Créer une bibliothèque de catégories aéroportuaires modifiable.
+
+Exemples :
+
+Zones publiques Landside
+
+Public Hall.
+Departure Hall.
+Arrival Hall.
+Check-in Hall.
+Ticketing.
+Public Waiting Area.
+Commercial Area.
+Retail.
+Restaurants.
+Toilets.
+Public Circulation.
+Drop-off.
+Parking.
+Zones contrôlées Airside
+
+Security Screening.
+Passport Control.
+Immigration.
+Departure Lounge.
+Boarding Gate.
+Arrival Corridor.
+Transfer Area.
+Baggage Reclaim.
+Customs.
+Transit Area.
+Zones opérationnelles
+
+Airline Offices.
+Airport Administration.
+Operations.
+Staff Areas.
+Security Offices.
+Technical Rooms.
+Maintenance.
+Storage.
+Zones BHS
+
+Check-in Baggage Input.
+Screening.
+Sorting.
+Make-up.
+Early Baggage Storage.
+Transfer Baggage.
+Reclaim.
+Oversize Baggage.
+L'utilisateur doit pouvoir créer ses propres catégories.
+
+5.3. Gestion du zonage
+
+Chaque zone possède :
+
+Nom.
+Code.
+Catégorie.
+Fonction.
+Niveau.
+Surface.
+Périmètre.
+Capacité théorique.
+Capacité cible.
+Lot.
+Couleur.
+Restrictions d'accès.
+Zones adjacentes.
+Zones connectées.
+Observations.
+Permettre de :
+
+Créer.
+Modifier.
+Supprimer de l'application.
+Dupliquer.
+Fusionner des zones logiques.
+Séparer une zone logique.
+Affecter une catégorie.
+Affecter un niveau.
+Créer des groupes.
+Renommer en masse.
+Modifier les couleurs.
+Contrôler les surfaces.
+La fusion ou la séparation logique ne doit pas entraîner automatiquement une modification du DWG.
+
+Les opérations géométriques natives doivent être explicitement autorisées.
+
+5.4. Contrôle du zonage
+
+Développer des outils permettant de vérifier :
+
+Zones non identifiées.
+Zones sans catégorie.
+Surfaces anormales.
+Zones superposées.
+Zones non connectées.
+Noms en double.
+Zones sans accès.
+Zones sans relation fonctionnelle.
+Incohérences entre zones adjacentes.
+Afficher les anomalies dans un panneau de validation.
+
+MODULE LANDSIDE CIRCULATION
+Ce module doit permettre de concevoir et visualiser les circulations côté ville, avant l'entrée dans les zones sécurisées de l'aéroport.
+
+Il doit être utilisable pour un terminal passagers, mais aussi extensible à d'autres infrastructures.
+
+6.1. Types de circulation
+
+Prendre en charge :
+
+Passagers au départ.
+Passagers à l'arrivée.
+Accompagnateurs.
+Visiteurs.
+Personnel.
+Taxis.
+Véhicules particuliers.
+Bus.
+Navettes.
+Véhicules de location.
+Véhicules de livraison.
+Véhicules de service.
+6.2. Réseau de circulation
+
+Permettre de dessiner et configurer des itinéraires sur le plan.
+
+Un itinéraire est composé de :
+
+Point de départ.
+Points intermédiaires.
+Point d'arrivée.
+Segments.
+Sens de circulation.
+Largeur disponible.
+Type de circulation.
+Capacité indicative.
+Temps de parcours.
+Restrictions.
+Créer un graphe de circulation composé de nœuds et de segments.
+
+Les nœuds peuvent représenter :
+
+Entrées.
+Sorties.
+Portes.
+Escaliers.
+Ascenseurs.
+Contrôles.
+Zones de transfert.
+Points de décision.
+Points de séparation des flux.
+6.3. Scénarios Landside
+
+Exemples :
+
+Dépose d'un passager au départ.
+Arrivée d'un passager en voiture.
+Accès depuis le parking.
+Accès depuis une station de bus.
+Circulation des accompagnateurs.
+Départ depuis le terminal vers les parkings.
+Gestion de plusieurs accès simultanés.
+Permettre de visualiser plusieurs flux sur le même plan.
+
+Identifier les croisements entre flux piétons et véhicules.
+
+MODULE AIRSIDE CIRCULATION
+Ce module gère les déplacements des passagers dans les zones sécurisées et opérationnelles de l'aéroport.
+
+7.1. Circulation des passagers au départ
+
+Créer des parcours configurables tels que :
+
+Entrée terminal
+→ Check-in
+→ Dépose bagages
+→ Contrôle de sûreté
+→ Contrôle passeport si applicable
+→ Salle d'embarquement
+→ Gate
+→ Embarquement.
+
+Chaque étape doit être représentée sur le plan et reliée au réseau de circulation.
+
+7.2. Circulation des passagers à l'arrivée
+
+Exemple :
+
+Débarquement
+→ Couloir d'arrivée
+→ Contrôle des passeports
+→ Baggage Reclaim
+→ Douane
+→ Hall des arrivées
+→ Sortie Landside.
+
+7.3. Correspondances
+
+Prévoir des scénarios :
+
+Correspondance internationale vers internationale.
+Correspondance internationale vers domestique.
+Correspondance domestique vers internationale.
+Correspondance avec nouveau contrôle de sûreté.
+Correspondance sans sortie de zone sécurisée.
+Les itinéraires doivent être configurables selon les procédures du projet.
+
+7.4. Séparation des flux
+
+Permettre de visualiser séparément :
+
+Départs.
+Arrivées.
+Transferts.
+Passagers internationaux.
+Passagers domestiques.
+Passagers en transit.
+Personnel.
+Passagers à mobilité réduite.
+Détecter les croisements indésirables entre flux lorsqu'une règle de séparation est définie.
+
+Ne jamais supposer que tous les aéroports appliquent exactement les mêmes circuits : les procédures doivent être configurables.
+
+MODULE PASSENGER FLOW — ANALYSE DES FLUX PASSAGERS
+Développer un moteur dédié à l'analyse des déplacements des passagers.
+
+8.1. Création des flux
+
+L'utilisateur doit pouvoir créer un flux à partir d'une origine et d'une destination.
+
+Chaque flux contient :
+
+Nom.
+Type de passager.
+Origine.
+Destination.
+Itinéraire.
+Sens.
+Volume de passagers.
+Débit horaire.
+Période.
+Durée estimée.
+Priorité.
+Couleur.
+Style graphique.
+8.2. Types de visualisation
+
+Proposer plusieurs représentations :
+
+Lignes directionnelles.
+Flèches.
+Bandes colorées.
+Tracés lumineux.
+Particules animées.
+Symboles de passagers.
+Indicateurs de densité.
+Cartes de chaleur.
+8.3. Analyse des flux
+
+Calculer ou estimer selon les données disponibles :
+
+Temps de parcours.
+Distance parcourue.
+Débit.
+Nombre de passagers par itinéraire.
+Charge par segment.
+Charge par zone.
+Capacité disponible.
+Taux d'utilisation.
+Points de congestion potentiels.
+Permettre de définir les capacités et les seuils d'alerte.
+
+Ne pas présenter une estimation comme une mesure réelle.
+
+Afficher les hypothèses, les unités et les données d'entrée utilisées.
+
+MODULE BHS SYSTEM — BAGGAGE HANDLING SYSTEM
+Développer un module métier dédié au système de traitement des bagages.
+
+Ce module doit permettre de représenter les circuits des bagages, depuis leur dépôt jusqu'à leur chargement, ainsi que les flux de bagages à l'arrivée.
+
+9.1. Sous-systèmes à représenter
+
+Prévoir une bibliothèque de composants :
+
+Check-in Counter.
+Baggage Drop-off.
+Baggage Input.
+Conveyor Belt.
+Inclined Conveyor.
+Diverter.
+Screening Equipment.
+X-ray Screening.
+Automatic Sortation.
+Manual Sorting.
+Baggage Reconciliation.
+Early Baggage Storage.
+Make-up Area.
+Baggage Pier.
+Loading Point.
+Baggage Cart.
+Transfer Baggage.
+Oversize Baggage.
+Baggage Reclaim Carousel.
+La bibliothèque doit être extensible et personnalisable.
+
+Les équipements doivent pouvoir être implantés sur le plan par glisser-déposer, selon leur représentation graphique et leur géométrie disponible.
+
+9.2. Circuit des bagages au départ
+
+Exemple de scénario :
+
+Check-in
+→ Baggage Input
+→ Screening
+→ Sorting
+→ Make-up
+→ Reconciliation
+→ Loading.
+
+9.3. Circuit des bagages à l'arrivée
+
+Exemple :
+
+Aircraft Unloading
+→ Baggage Conveyor
+→ Baggage Reclaim Carousel
+→ Passenger Collection.
+
+9.4. Transfert des bagages
+
+Prévoir des circuits spécifiques pour :
+
+Bagages en correspondance.
+Bagages internationaux.
+Bagages domestiques.
+Bagages en transfert.
+Bagages hors format.
+9.5. Visualisation BHS
+
+Permettre :
+
+Affichage des convoyeurs.
+Affichage du sens de déplacement.
+Animation des bagages.
+Visualisation des aiguillages.
+Affichage des équipements.
+Identification des points de transfert.
+Visualisation des circuits alternatifs.
+Mise en évidence des équipements bloqués.
+Affichage de la charge par segment.
+9.6. Données et performances
+
+Permettre de paramétrer :
+
+Débit horaire.
+Capacité des convoyeurs.
+Vitesse.
+Capacité des équipements.
+Temps de traitement.
+Taux d'utilisation.
+Capacité de stockage.
+Détecter les incohérences de capacité et les points potentiellement saturés.
+
+Ne pas inventer de capacités constructeur : elles doivent être saisies par l'utilisateur ou provenir d'une bibliothèque documentée.
+
+MODULE VEHICLE CIRCULATION
+Créer un module consacré aux véhicules aéroportuaires et aux véhicules terrestres.
+
+Prévoir :
+
+Circulation publique.
+Circulation des bus.
+Circulation des taxis.
+Circulation des véhicules de service.
+Circulation des véhicules de maintenance.
+Circulation des véhicules de sécurité.
+Circulation des véhicules de livraison.
+Circulation des véhicules côté Airside lorsque pertinente.
+Permettre de définir :
+
+Sens de circulation.
+Voies.
+Largeur.
+Rayon de giration.
+Points d'accès.
+Zones de stationnement.
+Zones d'attente.
+Zones interdites.
+Conflits potentiels.
+Prévoir une visualisation des itinéraires et des croisements.
+
+MODULE OPERATIONAL SCENARIOS
+Ce module est l'un des éléments les plus importants de la plateforme.
+
+Il doit permettre de créer plusieurs scénarios opérationnels à partir du même plan.
+
+11.1. Création de scénarios
+
+Exemples :
+
+Scénario normal d'exploitation.
+Heure de pointe du matin.
+Heure de pointe du soir.
+Pic de départs.
+Pic d'arrivées.
+Forte activité de correspondances.
+Fermeture temporaire d'une zone.
+Indisponibilité d'un contrôle.
+Indisponibilité d'un convoyeur BHS.
+Modification d'un itinéraire.
+Travaux dans une zone.
+Circulation provisoire pendant les travaux.
+Chaque scénario doit avoir :
+
+Un nom.
+Une description.
+Une date de création.
+Des paramètres.
+Des flux associés.
+Des zones utilisées.
+Des équipements utilisés.
+Des hypothèses.
+Des résultats.
+11.2. Comparaison des scénarios
+
+Permettre de comparer deux ou plusieurs variantes.
+
+Exemple :
+
+Scénario A : circulation normale.
+
+Scénario B : modification du cheminement des passagers.
+
+Scénario C : fermeture d'un accès.
+
+Comparer :
+
+Temps de parcours.
+Distances.
+Débits.
+Charge des segments.
+Nombre de croisements.
+Zones saturées.
+Capacité restante.
+Points de conflit.
+Présenter les différences sur le plan et dans un tableau comparatif.
+
+11.3. Sauvegarde et duplication
+
+Permettre de :
+
+Créer un scénario.
+Dupliquer.
+Renommer.
+Modifier.
+Comparer.
+Archiver.
+Restaurer.
+Exporter.
+Ne jamais modifier le scénario de référence sans confirmation.
+
+MODULE ANIMATED VISUALIZATION — SCHÉMAS ANIMÉS
+Créer un moteur de visualisation moderne pour représenter les différents types de circulation.
+
+L'objectif est de produire des schémas professionnels, dynamiques et facilement compréhensibles par les ingénieurs, les concepteurs et les responsables d'exploitation.
+
+12.1. Types d'animations
+
+Prévoir :
+
+Flèches animées.
+Flux lumineux.
+Particules représentant les passagers.
+Particules représentant les bagages.
+Déplacement de véhicules.
+Circulation sur plusieurs itinéraires.
+Apparition progressive des flux.
+Animation des transferts entre zones.
+Mise en évidence des congestions.
+Animation de séquences opérationnelles.
+12.2. Contrôles de lecture
+
+L'utilisateur doit disposer de :
+
+Play.
+Pause.
+Stop.
+Retour au début.
+Lecture accélérée.
+Lecture ralentie.
+Contrôle de la vitesse.
+Déplacement sur la timeline.
+Sélection d'un scénario.
+Affichage de plusieurs flux.
+Masquage de certains flux.
+12.3. Apparence graphique
+
+Créer une visualisation moderne avec :
+
+Couleurs distinctes par type de circulation.
+Flèches directionnelles.
+Lignes animées.
+Particules.
+Transparence.
+Halo lumineux discret.
+Légende dynamique.
+Étiquettes.
+Infobulles.
+Indicateurs de densité.
+Exemple de code graphique configurable :
+
+Passagers départ : bleu.
+Passagers arrivée : vert.
+Transferts : violet.
+Circulation publique : orange.
+Personnel : gris.
+Bagages : cyan.
+Véhicules : couleur spécifique.
+Les couleurs ne doivent pas être figées : elles doivent être personnalisables.
+
+12.4. Animation et simulation : distinction obligatoire
+
+Ne pas confondre :
+
+Animation visuelle : représentation graphique d'un flux suivant un itinéraire défini.
+
+Simulation quantitative : calcul du comportement d'un ensemble de flux en fonction des volumes, capacités, vitesses, temps de traitement, contraintes et interactions.
+
+Le premier niveau doit être développé sans dépendre du second.
+
+Le moteur de simulation quantitative doit être évolutif et intégrer progressivement :
+
+Calcul des débits.
+Répartition des passagers.
+Temps de parcours.
+Charge des segments.
+Capacité des zones.
+Files d'attente.
+Congestion.
+Scénarios temporels.
+Indisponibilité d'équipements.
+Si une donnée manque, signaler l'hypothèse et ne pas produire de résultats artificiellement précis.
+
+MODULE CAPACITY & ANALYTICS
+Créer un tableau de bord analytique permettant d'évaluer le fonctionnement du terminal.
+
+Indicateurs possibles :
+
+Surface par fonction.
+Nombre de zones par catégorie.
+Capacité des salles.
+Capacité des contrôles.
+Débit des cheminements.
+Charge des circulations.
+Temps de parcours.
+Temps d'attente estimé.
+Charge des convoyeurs.
+Capacité des équipements BHS.
+Zones à risque de congestion.
+Nombre de conflits détectés.
+Prévoir :
+
+Graphiques.
+Courbes.
+Histogrammes.
+Cartes de chaleur.
+Tableaux comparatifs.
+Indicateurs synthétiques.
+Alertes.
+Les calculs doivent être documentés et paramétrables.
+
+Ne jamais assimiler une simple surface à une capacité réglementaire sans disposer des critères et hypothèses appropriés.
+
+MODULE CONSTRUCTION PROGRESS — SUIVI DE L'AVANCEMENT DES TRAVAUX
+Conserver le module de suivi des travaux comme un domaine métier indépendant.
+
+Il doit être relié au module de zonage.
+
+Chaque zone peut contenir :
+
+Avancement.
+Statut.
+Entreprise.
+Responsable.
+Date de début.
+Date prévisionnelle de fin.
+Date réelle de fin.
+Observations.
+Historique.
+Dernière mise à jour.
+Statuts par défaut :
+
+Not Started.
+Preparation.
+In Progress.
+Suspended.
+On Hold.
+Completed.
+To Inspect.
+Accepted.
+Permettre une personnalisation.
+
+14.1. Tableau de bord des travaux
+
+Afficher :
+
+Nombre de zones.
+Zones terminées.
+Zones en cours.
+Zones en retard.
+Avancement global.
+Avancement par lot.
+Avancement par entreprise.
+Surface exécutée.
+Surface restante.
+L'avancement global doit proposer une moyenne simple et une moyenne pondérée par surface.
+
+14.2. Visualisation
+
+Afficher les zones en fonction :
+
+De leur lot.
+De leur statut.
+De leur avancement.
+De leur entreprise.
+De leur catégorie.
+La visualisation des travaux doit être indépendante des couleurs utilisées dans les modules de circulation.
+
+GESTION DES CALQUES ET DES MODES DE VISUALISATION
+Créer un gestionnaire de visibilité intelligent.
+
+L'utilisateur doit pouvoir activer indépendamment :
+
+Géométrie DWG.
+Zonage fonctionnel.
+Lots.
+Landside.
+Airside.
+Passagers départ.
+Passagers arrivée.
+Correspondances.
+BHS.
+Véhicules.
+Équipements.
+Zones de sécurité.
+Zones de travaux.
+Anomalies.
+Légendes.
+Étiquettes.
+Prévoir des combinaisons de couches sauvegardables sous forme de vues prédéfinies.
+
+Exemples :
+
+Architectural Plan.
+Functional Zoning.
+Landside Flows.
+Airside Departures.
+Airside Arrivals.
+Passenger Transfer.
+BHS Diagram.
+Construction Progress.
+Operational Scenario A.
+Un utilisateur doit pouvoir passer d'une vue à une autre sans perdre le contexte de son projet.
+
+OUTILS DE CORRECTION ET DE VALIDATION
+Développer un centre de contrôle commun.
+
+Il doit détecter :
+
+Polylignes ouvertes.
+Contours invalides.
+Zones sans nom.
+Zones sans catégorie.
+Doublons.
+Chevauchements.
+Zones sans accès.
+Circulations interrompues.
+Itinéraires sans destination.
+Réseaux déconnectés.
+Sens de circulation incohérents.
+Flux qui traversent une zone interdite.
+Équipements BHS non connectés.
+Segments BHS de capacité insuffisante.
+Incohérences de données.
+Chaque anomalie doit être accompagnée :
+
+D'une description.
+D'un niveau de gravité.
+D'un emplacement sur le plan.
+D'une proposition de correction.
+D'un statut de traitement.
+Les corrections géométriques doivent être prévisualisées et confirmées.
+
+Prévoir un mécanisme d'annulation et un historique.
+
+INTERFACE UX/UI — CONCEPTION DE L'ESPACE DE TRAVAIL
+Concevoir une interface professionnelle comparable aux logiciels d'ingénierie modernes.
+
+17.1. Structure principale
+
+Barre supérieure :
+
+Projet.
+Dessin actif.
+Connexion AutoCAD.
+Synchronisation.
+Scénario actif.
+Notifications.
+Paramètres.
+Navigation principale :
+
+Overview.
+Plan Manager.
+Zoning.
+Landside.
+Airside.
+Passenger Flow.
+BHS.
+Vehicle Flow.
+Scenarios.
+Animation.
+Analytics.
+Construction.
+Reports.
+Zone centrale :
+
+Plan SVG.
+Schémas.
+Réseaux.
+Animations.
+Cartes de chaleur.
+Panneau gauche :
+
+Arborescence.
+Calques.
+Zones.
+Lots.
+Catégories.
+Flux.
+Équipements.
+Filtres.
+Panneau droit :
+
+Propriétés de l'objet.
+Paramètres.
+Informations.
+Actions.
+Contrôles.
+Résultats.
+Barre inférieure :
+
+État du projet.
+Nombre d'objets.
+État de synchronisation.
+Unités.
+Échelle.
+Notifications.
+17.2. UX spécifique à chaque module
+
+Chaque onglet doit proposer ses propres outils et panneaux contextuels.
+
+Exemples :
+
+Dans Functional Zoning :
+
+Détection.
+Classification.
+Couleurs.
+Surfaces.
+Validation.
+Dans Landside :
+
+Origines.
+Destinations.
+Réseaux.
+Circulation.
+Véhicules.
+Dans Airside :
+
+Départs.
+Arrivées.
+Transferts.
+Contrôles.
+Embarquement.
+Dans BHS :
+
+Équipements.
+Convoyeurs.
+Sens de circulation.
+Débits.
+Connexions.
+Dans Operational Scenarios :
+
+Paramètres.
+Flux.
+Timeline.
+Comparaison.
+Résultats.
+Dans Construction Progress :
+
+Lots.
+Zones.
+Statuts.
+Avancement.
+Rapports.
+Ne pas afficher les mêmes outils partout. L'interface doit s'adapter au métier actif.
+
+GESTION DES DONNÉES ET DES RELATIONS
+Créer un modèle de données cohérent.
+
+Les principaux objets sont :
+
+Project.
+Drawing.
+Level.
+Layer.
+Zone.
+Lot.
+Category.
+Function.
+Route.
+Node.
+Segment.
+PassengerFlow.
+BaggageFlow.
+VehicleFlow.
+Equipment.
+Scenario.
+SimulationRun.
+ProgressRecord.
+Observation.
+ValidationIssue.
+GraphicStyle.
+Legend.
+ExportDocument.
+Chaque objet doit disposer d'un identifiant unique.
+
+Les relations doivent être explicites.
+
+Exemple :
+
+Une zone peut :
+
+Appartenir à un lot.
+Avoir une fonction.
+Être reliée à plusieurs autres zones.
+Être traversée par un flux.
+Contenir des équipements.
+Appartenir à un scénario.
+Disposer d'un avancement de travaux.
+Un itinéraire peut :
+
+Relier plusieurs zones.
+Traverser plusieurs segments.
+Utiliser plusieurs nœuds.
+Appartenir à plusieurs scénarios.
+Conserver la traçabilité des modifications.
+
+SYNCHRONISATION ET SAUVEGARDE
+Prévoir :
+
+Synchronisation initiale DWG.
+Synchronisation incrémentale.
+Mise à jour des géométries.
+Mise à jour des propriétés.
+Gestion des suppressions.
+Gestion des conflits.
+Sauvegarde automatique des données applicatives.
+Export JSON.
+Restauration.
+Mode hors ligne.
+Distinguer clairement :
+
+Modifications géométriques AutoCAD.
+Modifications métier dans l'application.
+Modifications de styles et de visualisation.
+Modifications des scénarios.
+Modifications des données de suivi.
+Une modification du style d'un flux ne doit jamais modifier la géométrie DWG.
+
+Une modification d'un scénario ne doit jamais modifier le scénario de référence.
+
+Le mode initial doit rester en lecture seule vis-à-vis du DWG.
+
+EXPORTS ET DOCUMENTS PROFESSIONNELS
+Prévoir des exports indépendants pour chaque module.
+
+20.1. Plans et zonage
+
+Plan de zonage.
+Plan par lot.
+Plan par fonction.
+Tableau des surfaces.
+Liste des zones.
+20.2. Circulation
+
+Schéma Landside.
+Schéma Airside.
+Départs.
+Arrivées.
+Correspondances.
+Circulation des véhicules.
+20.3. BHS
+
+Schéma de principe BHS.
+Réseau des convoyeurs.
+Liste des équipements.
+Débits.
+Capacités.
+Anomalies.
+20.4. Scénarios
+
+Schéma de chaque scénario.
+Comparaison des variantes.
+Tableau des paramètres.
+Résultats des analyses.
+20.5. Travaux
+
+Plan d'avancement.
+Tableau des lots.
+Rapports par zone.
+Rapports par entreprise.
+Synthèse globale.
+Formats :
+
+PDF.
+SVG.
+PNG si nécessaire.
+Excel.
+CSV.
+JSON.
+Prévoir des cartouches, titres, légendes, échelles, dates et références de projet lorsque disponibles.
+
+ANTICIPATION DES PROBLÈMES UTILISATEUR
+Le logiciel doit anticiper les problèmes pratiques suivants :
+
+ProblèmeSolution attendueZone sans nomIdentification manuelle ou assistéeZone sans fonctionCatégorie « Non classée »Deux zones superposéesDiagnostic visuelFlux interrompuSignalement du réseau déconnectéFlux traversant une zone interditeAlerte de conflitCirculation dans deux sens opposésDétection selon les règles configuréesPassagers départ et arrivée mélangésSéparation par type de fluxBHS non connectéAlerte sur l'équipement ou segment isoléDébit supérieur à la capacitéAlerte de surchargeModification du DWGSynchronisation cibléeZone suppriméePréserver les données métier et demander validationPerte de connexionMode hors lignePlusieurs variantesGestion des scénarios indépendantsPlan très denseFiltres et couches indépendantesAnimation trop chargéeRéglage de densité et de vitesseTrop de couleursPalettes et légendes configurablesMauvaise unitéContrôle et avertissementDonnées manquantesHypothèses explicitesGrand nombre de fluxTraitement optimisé et rendu progressif
+
+L'utilisateur doit toujours comprendre ce que représente le schéma affiché et sur quelles hypothèses reposent les résultats.
+
+PERFORMANCE ET QUALITÉ
+L'application doit être performante avec :
+
+Des dessins complexes.
+Plusieurs milliers de zones.
+Plusieurs centaines d'équipements.
+De nombreux itinéraires.
+Plusieurs scénarios.
+Plusieurs flux animés.
+Prévoir :
+
+Indexation spatiale.
+Rendu SVG optimisé.
+Mise à jour partielle.
+Calcul asynchrone.
+Virtualisation des listes.
+Gestion efficace des événements.
+Animation fluide.
+Cache.
+Sauvegarde sécurisée.
+Ne jamais bloquer l'interface pendant une opération lourde.
+
+Prévoir des tests de charge.
+
+SÉCURITÉ ET FIABILITÉ
+Connexion locale par défaut.
+Authentification par token.
+Contrôle des origines.
+Validation des données.
+Gestion des erreurs.
+Journalisation.
+Protection contre les écritures non autorisées.
+Sauvegardes.
+Restauration.
+Contrôle des versions.
+Détection des conflits.
+Respecter strictement les contraintes de l'API AutoCAD concernant les threads, transactions et accès à la base de données.
+
+Ne jamais accéder à la base de données AutoCAD depuis un thread HTTP ou WebSocket arbitraire.
+
+TESTS ET VALIDATION
+Créer des tests indépendants pour chaque moteur.
+
+Tests AutoCAD
+
+Connexion réelle.
+Extraction.
+Coordonnées.
+Unités.
+Géométrie.
+Synchronisation.
+Tests de zonage
+
+Détection.
+Classification.
+Surfaces.
+Doublons.
+Anomalies.
+Tests de circulation
+
+Connexion des itinéraires.
+Origines et destinations.
+Sens.
+Segments.
+Zones interdites.
+Tests Passenger Flow
+
+Débits.
+Charges.
+Temps de parcours.
+Répartition des flux.
+Tests BHS
+
+Connexions.
+Capacités.
+Débits.
+Sens des convoyeurs.
+Équipements isolés.
+Tests Scenarios
+
+Duplication.
+Comparaison.
+Paramètres.
+Sauvegarde.
+Restauration.
+Tests Animation
+
+Lecture.
+Pause.
+Vitesse.
+Plusieurs flux.
+Fluidité.
+Synchronisation avec les données.
+Tests Construction
+
+Statuts.
+Avancement.
+Calculs.
+Historique.
+Ne jamais déclarer un module opérationnel sur la seule base d'une interface graphique.
+
+LIVRABLES
+Fournir :
+
+Code source complet React/TypeScript.
+Plugin AutoCAD C#/.NET.
+Solution Visual Studio.
+Bridge AutoCAD fonctionnel.
+Moteur géométrique.
+Moteur de zonage.
+Moteur de circulation.
+Moteur Passenger Flow.
+Moteur BHS.
+Moteur de scénarios.
+Moteur d'animation.
+Moteur analytique.
+Module Construction Progress.
+Base de données locale.
+Schéma JSON documenté.
+Tests automatisés.
+Documentation technique.
+Guide utilisateur.
+Build de production.
+Installateur Windows.
+Version portable.
+Archive ZIP complète.
+Prévoir également un projet de démonstration comprenant, si les ressources sont disponibles :
+
+Un plan de terminal d'aéroport.
+Un exemple de zonage.
+Un scénario Landside.
+Un scénario Airside.
+Un circuit BHS.
+Des flux passagers animés.
+Un exemple de suivi des travaux.
+Ne jamais utiliser des données fictives pour faire croire à une validation réelle.
+
+Les données de démonstration doivent être clairement identifiées comme telles.
+
+STRATÉGIE DE DÉVELOPPEMENT PAR PHASES
+Ne pas développer tous les modules simultanément.
+
+PHASE 1 — AUDIT ET ARCHITECTURE
+
+Auditer le projet existant, les dépendances, les fonctionnalités et les risques.
+
+Définir l'architecture modulaire et les modèles de données communs.
+
+PHASE 2 — DWG CONNECTOR
+
+Développer et valider la connexion AutoCAD réelle et l'extraction géométrique.
+
+PHASE 3 — GEOMETRY & ZONING ENGINE
+
+Développer la détection, la classification, les surfaces et les corrections.
+
+PHASE 4 — SVG WORKSPACE
+
+Développer la visionneuse, les calques, les sélections et la navigation.
+
+PHASE 5 — FUNCTIONAL ZONING
+
+Développer le zonage architectural, les catégories, les lots et les relations fonctionnelles.
+
+PHASE 6 — CIRCULATION ENGINE
+
+Développer le système de nœuds, segments, itinéraires et réseaux.
+
+PHASE 7 — LANDSIDE & AIRSIDE
+
+Développer les parcours passagers et véhicules.
+
+PHASE 8 — PASSENGER FLOW & BHS
+
+Développer les flux passagers, les équipements BHS et leurs relations.
+
+PHASE 9 — OPERATIONAL SCENARIOS
+
+Développer la création, la duplication et la comparaison des scénarios.
+
+PHASE 10 — ANIMATED VISUALIZATION
+
+Développer les animations et les commandes de lecture.
+
+PHASE 11 — CAPACITY & ANALYTICS
+
+Développer les analyses, indicateurs, capacités et alertes.
+
+PHASE 12 — CONSTRUCTION PROGRESS
+
+Développer le suivi de chantier relié au zonage.
+
+PHASE 13 — EXPORTS & DEPLOYMENT
+
+Finaliser les rapports, PDF, Excel, installateur, version portable et ZIP.
+
+Chaque phase doit être testée et validée avant de passer à la suivante.
+
+RÈGLES STRICTES
+
+Ne pas réduire le projet à un outil de suivi des travaux.
+
+Ne pas limiter le logiciel à une visionneuse DWG.
+
+Ne pas confondre animation visuelle et simulation quantitative.
+
+Ne pas créer de données artificiellement précises.
+
+Ne pas mélanger les modules métier.
+
+Ne pas dupliquer les données géométriques.
+
+Ne pas modifier le DWG sans autorisation.
+
+Ne pas perdre les données de suivi.
+
+Ne pas écraser les scénarios existants.
+
+Ne pas utiliser de faux équipements ou de fausses capacités comme données validées.
+
+Ne pas supprimer les fonctionnalités existantes.
+
+Ne pas développer une interface uniquement décorative.
+
+Ne pas déclarer une fonctionnalité terminée sans test.
+
+Préserver une architecture modulaire.
+
+Documenter les hypothèses, limitations et calculs.
+
+Prévoir l'évolution future vers de nouveaux types de terminaux et d'infrastructures.
+
+OBJECTIF FINAL ET CRITÈRES D'ACCEPTATION
+
+Le résultat doit être une plateforme professionnelle permettant de travailler sur un terminal aéroportuaire à partir de son plan AutoCAD.
+
+L'utilisateur doit pouvoir :
+
+Connecter son DWG.
+Détecter et identifier les zones.
+Construire le zonage fonctionnel.
+Classer les espaces par fonction.
+Organiser les relations entre les zones.
+Tracer les circulations Landside.
+Tracer les circulations Airside.
+Concevoir les circuits de départ et d'arrivée.
+Définir les parcours de correspondance.
+Représenter le système BHS.
+Organiser les circulations des véhicules.
+Créer plusieurs scénarios opérationnels.
+Visualiser les flux avec des animations modernes.
+Analyser les capacités et les congestions potentielles.
+Comparer plusieurs variantes.
+Suivre l'avancement des travaux.
+Générer des plans et des rapports professionnels.
+Sauvegarder et partager les données du projet.
+La plateforme doit rester extensible à d'autres infrastructures complexes : gares, centres de transport, bâtiments publics, centres logistiques et installations industrielles.
+
+La priorité est de construire un noyau technique solide, puis d'intégrer progressivement les différents modules métier.
+
+Commence impérativement par :
+
+Auditer le projet existant.
+Présenter le diagnostic technique.
+Proposer l'architecture cible.
+Définir le modèle de données commun.
+Identifier les dépendances entre les modules.
+Proposer un plan de développement priorisé.
+Présenter les risques techniques et les moyens de validation.
+Ne commence pas à modifier le code avant d'avoir présenté cette stratégie.
+
+Le produit final doit être un véritable outil d'ingénierie et de planification aéroportuaire, et non une simple application de visualisation ou de suivi de chantier.:Trois recommandations importantes
+
+1. Ne pas développer tous les modules en même temps. Je commencerais par le noyau DWG + zonage + visionneuse, puis le moteur de circulation. Sans cette fondation, les animations et les scénarios risquent de devenir difficiles à maintenir.
+
+2. Prévoir un véritable éditeur de circulation. Il ne faut pas seulement afficher des flèches dessinées à la main : l'utilisateur doit pouvoir créer des nœuds, relier les zones, construire des itinéraires, définir les sens et réutiliser ces réseaux dans plusieurs scénarios.
+
+3. Faire du BHS un module métier à part entière. Un circuit de bagages n'est pas simplement une circulation de passagers avec une autre couleur : il possède des équipements, des connexions, des capacités, des contraintes de débit et des règles de fonctionnement propres.
+
+Mon conseil stratégique : construire d'abord un Airport Terminal Planning & Flow Studio, puis intégrer le suivi de chantier comme un module complémentaire. C'est ce qui donnera au logiciel sa véritable identité et sa valeur ajoutée.
