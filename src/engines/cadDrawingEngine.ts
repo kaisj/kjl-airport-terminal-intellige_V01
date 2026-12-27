@@ -104,6 +104,17 @@ export function computeSnapPoint(
       const verts: Point2D[] = [];
       if (g.rawGeometry.kind === 'Polyline') {
         verts.push(...g.rawGeometry.vertices);
+        // Milieux de côtés aussi pour les polylignes (zones dessinées,
+        // imports) : même traitement que les contours fermés/ouverts.
+        if (settings.snapToMidpoints && g.rawGeometry.vertices.length >= 2) {
+          const pv = g.rawGeometry.vertices;
+          const count = g.rawGeometry.closed ? pv.length : pv.length - 1;
+          for (let i = 0; i < count; i++) {
+            const a = pv[i];
+            const b = pv[(i + 1) % pv.length];
+            tryCandidate({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, 'MIDPOINT', 'MILIEU', 1.05);
+          }
+        }
       } else if (g.rawGeometry.kind === 'Contours') {
         for (const c of g.rawGeometry.contours) {
           verts.push(...c.vertices);
@@ -183,6 +194,31 @@ export function computeSnapPoint(
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+/**
+ * Ouverture d'accrochage en unités WCS, dimensionnée en PIXELS écran
+ * (standard CAD : l'ouverture est une taille à l'écran, pas une distance
+ * du plan). Convertie via l'échelle courante viewBox/rect du SVG, elle
+ * reste constante à l'écran quel que soient le zoom et l'échelle des
+ * coordonnées (mètres ou unités mm d'un import) — une tolérance absolue
+ * en mètres deviendrait insaisissable en vue « plan entier » ou énorme
+ * en zoom avant. Repli sur `fallbackMeters` si la taille du SVG est
+ * inconnue (premier rendu).
+ */
+export function snapToleranceMeters(
+  viewBoxW: number,
+  viewBoxH: number,
+  rectW: number,
+  rectH: number,
+  aperturePx = 12,
+  fallbackMeters = 3.2
+): number {
+  if (rectW > 0 && rectH > 0 && viewBoxW > 0 && viewBoxH > 0) {
+    const metersPerPixel = Math.max(viewBoxW / rectW, viewBoxH / rectH);
+    return metersPerPixel * aperturePx;
+  }
+  return Math.max(0.1, fallbackMeters);
 }
 
 /**

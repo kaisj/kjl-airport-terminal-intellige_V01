@@ -30,3 +30,21 @@ describe('UiPreferences.mouseMoveEnabled (case « Déplacer zones »)', () => {
     expect(loadUiPrefs().mouseMoveEnabled).toBe(false);
   });
 });
+
+describe('UiPreferences.snapEnabled (case « Accrochage »)', () => {
+  it('defaults to enabled (snap available while drawing and editing handles)', () => {
+    expect(DEFAULT_UI_PREFS.snapEnabled).toBe(true);
+  });
+
+  it('stays enabled for prefs saved before the toggle existed (back-compat merge)', () => {
+    stubStoredPrefs(JSON.stringify({ language: 'en', mouseMoveEnabled: false }));
+    const prefs = loadUiPrefs();
+    expect(prefs.mouseMoveEnabled).toBe(false);
+    expect(prefs.snapEnabled).toBe(true);
+  });
+
+  it('restores an explicitly disabled toggle', () => {
+    stubStoredPrefs(JSON.stringify({ snapEnabled: false }));
+    expect(loadUiPrefs().snapEnabled).toBe(false);
+  });
+});

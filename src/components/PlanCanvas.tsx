@@ -9,6 +9,7 @@ import {
   Grid,
   Hand,
   Layers,
+  Magnet,
   Maximize2,
   MousePointer2,
   Pause,
@@ -70,6 +71,7 @@ import {
   buildFlowSvgPath,
   computeSnapPoint,
   polygonAreaAndPerimeter,
+  snapToleranceMeters,
   type FlowProcessTemplate,
   type SnapResult,
   type SnapSettings,
@@ -181,6 +183,9 @@ interface PlanCanvasProps {
   onMoveNode?: (nodeId: string, pos: Point2D) => void;
   /** Case « Déplacer zones » (barre supérieure) : false = positions verrouillées, le glisser ne déplace plus rien. */
   mouseMoveEnabled?: boolean;
+  /** Case « Accrochage » (barre supérieure) : interrupteur maître du snap CAD (tracé + poignées). Source de vérité = cette prop. */
+  snapEnabled?: boolean;
+  onChangeSnapEnabled?: (enabled: boolean) => void;
   /** Édition directe de sommets (double-clic) : remplace la géométrie d'une zone au relâchement. */
   onReplaceZoneGeometry?: (zoneId: string, geometryId: string, rawGeometry: RawGeometry) => void;
   /** Édition de sommets d'une ligne de flux : déplace/supprime un point au relâchement / Alt+clic. */
@@ -199,6 +204,8 @@ interface VertexDragState {
   origin: Point2D;
   dx: number;
   dy: number;
+  /** Zone en cours d'édition : sa géométrie est exclue des candidats d'accrochage (pas d'auto-attraction). */
+  excludeGeometryId?: string;
 }
 
 function progressColor(pct: number): string {
@@ -239,6 +246,7 @@ export function PlanCanvas({
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
   timelineMaxSec = 60, showTimelineBar, domainFilter = 'ALL', badgeTierFilter = 'ALL', showSelectedZoneRestrictions = true,
   onMoveZone, onMoveNode, mouseMoveEnabled = true,
+  snapEnabled = true, onChangeSnapEnabled,
   onReplaceZoneGeometry, onMoveFlowLinePoint, onRemoveFlowLinePoint,
 }: PlanCanvasProps) {
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
@@ -337,7 +345,22 @@ export function PlanCanvas({
   useEffect(() => { if (tool !== 'select' && tool !== 'window-select') setWindowSelect(null); }, [tool]);
 
   // CAD snapping & drawing studio state
+  // Interrupteur maître « Accrochage » : source de vérité = prop snapEnabled
+  // (case barre supérieure, persistée en préférences UI) ; snapSettings ne
+  // porte plus que les sous-options (grille, types de cibles, ortho).
   const [snapSettings, setSnapSettings] = useState<SnapSettings>(DEFAULT_SNAP_SETTINGS);
+  const effectiveSnapSettings: SnapSettings = { ...snapSettings, enabled: snapEnabled };
+  const snapEnabledRef = useRef(snapEnabled);
+  snapEnabledRef.current = snapEnabled;
+  const onChangeSnapEnabledRef = useRef(onChangeSnapEnabled);
+  onChangeSnapEnabledRef.current = onChangeSnapEnabled;
+  /** Relais barre de dessin (SNAP [S]) : sous-options en local, interrupteur maître chez le parent. */
+  const handleChangeSnap = useCallback((next: SnapSettings) => {
+    setSnapSettings(next);
+    if (next.enabled !== snapEnabledRef.current) {
+      onChangeSnapEnabledRef.current?.(next.enabled);
+    }
+  }, []);
   const [snapState, setSnapState] = useState<SnapResult>({ point: { x: 0, y: 0 }, kind: 'NONE' });
   const [draftPts, setDraftPts] = useState<Point2D[]>([]);
   const [rectStart, setRectStart] = useState<Point2D | null>(null);
@@ -602,7 +625,7 @@ export function PlanCanvas({
         setSnapSettings((prev) => ({ ...prev, ortho: !prev.ortho }));
       } else if (e.key === 's' || e.key === 'S') {
         if (!e.ctrlKey && !e.metaKey) {
-          setSnapSettings((prev) => ({ ...prev, enabled: !prev.enabled }));
+          onChangeSnapEnabledRef.current?.(!snapEnabledRef.current);
         }
       }
     };
@@ -1059,14 +1082,16 @@ export function PlanCanvas({
   const snapWcsPoint = useCallback((raw: Point2D): SnapResult => {
     const anchor =
       rectStart ?? (draftPts.length > 0 ? draftPts[draftPts.length - 1] : null);
-    return computeSnapPoint(raw, snapSettings, {
+    return computeSnapPoint(raw, effectiveSnapSettings, {
       anchor,
       nodes: levelNodes,
       geometries: levelGeomsAll,
       flowLines: levelFlowLines,
       draftPoints: tool === 'draw-zone-poly' ? draftPts : undefined,
     });
-  }, [rectStart, draftPts, snapSettings, levelNodes, levelGeomsAll, levelFlowLines, tool]);
+    // effectiveSnapSettings est reconstruit à chaque rendu : on dépend de ses deux sources.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rectStart, draftPts, snapSettings, snapEnabled, levelNodes, levelGeomsAll, levelFlowLines, tool]);
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     const rawPt = clientToWcs(e.clientX, e.clientY);
@@ -1173,7 +1198,7 @@ export function PlanCanvas({
       if (dragEntity) {
         let nx = rawPt.x - dragEntity.startWcs.x;
         let ny = rawPt.y - dragEntity.startWcs.y;
-        if (snapSettings.enabled && snapSettings.snapToGrid && snapSettings.gridStep > 0) {
+        if (snapEnabled && snapSettings.snapToGrid && snapSettings.gridStep > 0) {
           const step = snapSettings.gridStep;
           nx = Math.round(nx / step) * step;
           ny = Math.round(ny / step) * step;
@@ -1186,10 +1211,29 @@ export function PlanCanvas({
     if (vertexDragRef.current && rawPt) {
       const vd = vertexDragRef.current;
       let pt = rawPt;
-      if (snapSettings.enabled && snapSettings.snapToGrid && snapSettings.gridStep > 0) {
-        const step = snapSettings.gridStep;
-        pt = { x: Math.round(pt.x / step) * step, y: Math.round(pt.y / step) * step };
+      if (snapEnabled) {
+        // Accrochage objet (façon CAD) : sommets des autres zones/dessins DWG,
+        // nœuds, milieux de côtés, lignes de flux — l'objet édité est exclu
+        // de ses propres candidats (pas d'auto-attraction de la poignée).
+        // Ouverture en pixels écran (12 px) : constante à tout zoom/échelle.
+        const rect = svgRef.current?.getBoundingClientRect();
+        const tol = snapToleranceMeters(vb.w, vb.h, rect?.width ?? 0, rect?.height ?? 0, 12, snapSettings.toleranceMeters);
+        const res = computeSnapPoint(rawPt, { ...effectiveSnapSettings, toleranceMeters: tol }, {
+          anchor: vd.origin,
+          nodes: levelNodes,
+          geometries: vd.target === 'ZONE' && vd.excludeGeometryId
+            ? levelGeomsAll.filter((g) => g.id !== vd.excludeGeometryId)
+            : levelGeomsAll,
+          flowLines: vd.target === 'FLOW_LINE'
+            ? levelFlowLines.filter((fl) => fl.id !== vd.id)
+            : levelFlowLines,
+        });
+        pt = res.point;
+        setSnapState(res);
+      } else {
+        setSnapState({ point: rawPt, kind: 'NONE' });
       }
+      setCursorWcs(pt);
       vd.dx = pt.x - vd.origin.x;
       vd.dy = pt.y - vd.origin.y;
       setVertexDrag({ ...vd });
@@ -1370,6 +1414,9 @@ export function PlanCanvas({
   // saisissables, quel que soient le zoom et l'échelle du plan importé.
   const svgRectForHandles = svgRef.current?.getBoundingClientRect();
   const vertexHandleHalf = vertexHandleHalfSize(vb.w, vb.h, svgRectForHandles?.width ?? 0, svgRectForHandles?.height ?? 0);
+  // Glyphe d'accrochage dimensionné en pixels écran (même échelle que les
+  // poignées) : toujours visible, au tracé comme en édition de sommets.
+  const snapMarkerScale = Math.max(0.08, vertexHandleHalf * 0.95);
 
   return (
     <div className="relative flex-1 min-w-0 h-full overflow-hidden studio-canvas-bg select-none">
@@ -2073,8 +2120,8 @@ export function PlanCanvas({
           </g>
         )}
 
-        {/* Live CAD Snap Guides & Marker Glyph */}
-        {(isDrawingTool || tool === 'add-node' || tool.startsWith('measure')) && cursorWcs && (
+        {/* Live CAD Snap Guides & Marker Glyph (tracé + édition de poignées) */}
+        {(isDrawingTool || tool === 'add-node' || tool.startsWith('measure') || !!vertexDrag) && cursorWcs && (
           <g pointerEvents="none">
             {snapState.guideH !== undefined && (
               <line
@@ -2091,7 +2138,7 @@ export function PlanCanvas({
               />
             )}
             {snapState.kind !== 'NONE' && (
-              <g transform={`translate(${snapState.point.x}, ${-snapState.point.y})`}>
+              <g transform={`translate(${snapState.point.x}, ${-snapState.point.y}) scale(${snapMarkerScale})`}>
                 {snapState.kind === 'VERTEX' && (
                   <rect x={-1.5} y={-1.5} width={3} height={3} fill="none" stroke="#06B6D4" strokeWidth={0.55} />
                 )}
@@ -2146,6 +2193,7 @@ export function PlanCanvas({
                       index: i,
                       baseVertices: zoneVertexDrag ? zoneVertexDrag.baseVertices : editingZoneInfo.vertices,
                       origin: { x: editingZoneInfo.vertices[i]?.x ?? v.x, y: editingZoneInfo.vertices[i]?.y ?? v.y },
+                      excludeGeometryId: editingZoneInfo.geometry.id,
                     });
                   }}
                 >
@@ -2183,6 +2231,7 @@ export function PlanCanvas({
                       index: ins.index,
                       baseVertices: ins.vertices,
                       origin: { x: origin.x, y: origin.y },
+                      excludeGeometryId: editingZoneInfo.geometry.id,
                     });
                   }}
                 >
@@ -2525,6 +2574,17 @@ export function PlanCanvas({
           </span>
           <button
             type="button"
+            onClick={() => onChangeSnapEnabled?.(!snapEnabled)}
+            title={lang === 'fr'
+              ? 'Accrochage aux éléments du dessin (sommets, nœuds, milieux, grille) pendant le glisser des poignées — touche S'
+              : 'Snap to drawing elements (vertices, nodes, midpoints, grid) while dragging handles — press S'}
+            className={`pointer-events-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer shrink-0 border ${snapEnabled ? 'bg-sky-400/40 hover:bg-sky-400/60 border-sky-200/70' : 'bg-black/25 hover:bg-black/40 border-white/25 opacity-80'}`}
+          >
+            <Magnet className="w-3 h-3" />
+            {lang === 'fr' ? 'Accrochage' : 'Snap'} {snapEnabled ? 'ON' : 'OFF'}
+          </button>
+          <button
+            type="button"
             onClick={clearVertexEdit}
             className="pointer-events-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/20 hover:bg-white/35 text-[10px] font-bold cursor-pointer shrink-0"
           >
@@ -2574,8 +2634,8 @@ export function PlanCanvas({
           tool={tool}
           project={project}
           activeLevelId={activeLevelId}
-          snap={snapSettings}
-          onChangeSnap={setSnapSettings}
+          snap={effectiveSnapSettings}
+          onChangeSnap={handleChangeSnap}
           zoneDraft={zoneDraft}
           onChangeZoneDraft={setZoneDraft}
           verticalDraft={verticalDraft}
@@ -2739,9 +2799,9 @@ export function PlanCanvas({
             <Crosshair className="w-3 h-3" />
             {cursorWcs ? `X ${cursorWcs.x.toFixed(1)} · Y ${cursorWcs.y.toFixed(1)} m` : 'WCS (m)'}
           </span>
-          {(isDrawingTool || tool === 'add-node') && (
+          {(isDrawingTool || tool === 'add-node' || editingZoneId || editingFlowLineId) && (
             <span className="hidden sm:inline-flex items-center gap-1 text-sky-500 font-semibold">
-              {snapSettings.enabled ? `SNAP:${snapState.kind}` : 'SNAP:OFF'}
+              {snapEnabled ? `SNAP:${snapState.kind}` : 'SNAP:OFF'}
               {snapSettings.ortho ? ' · ORTHO' : ''}
             </span>
           )}
