@@ -14,6 +14,8 @@ export interface UiPreferences {
   leftDrawerOpen: boolean;
   rightDrawerOpen: boolean;
   railExpanded: boolean;
+  /** Déplacement souris des zones/nœuds sur le plan (case à cocher barre supérieure). */
+  mouseMoveEnabled: boolean;
 }
 
 export const DEFAULT_UI_PREFS: UiPreferences = {
@@ -22,6 +24,7 @@ export const DEFAULT_UI_PREFS: UiPreferences = {
   leftDrawerOpen: true,
   rightDrawerOpen: false,
   railExpanded: false,
+  mouseMoveEnabled: true,
 };
 
 export function loadUiPrefs(): UiPreferences {

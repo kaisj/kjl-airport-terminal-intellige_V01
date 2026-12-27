@@ -17,6 +17,7 @@ import {
   LayoutDashboard,
   Lock,
   Luggage,
+  Move,
   PanelLeft,
   PanelRight,
   PlaneLanding,
@@ -93,6 +94,9 @@ interface TopCommandBarProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  /** Case « Déplacer zones » : autorise (ou verrouille) le glisser-déplacer souris des zones/nœuds. */
+  mouseMoveEnabled: boolean;
+  onChangeMouseMoveEnabled: (enabled: boolean) => void;
   domainFilter: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
   badgeTierFilter?: 'ALL' | SecurityBadgeTier;
   selectedZoneCode?: string;
@@ -114,6 +118,7 @@ export function TopCommandBar({
   lang, onChangeLang, themeId, onSelectTheme,
   leftOpen, onToggleLeft, rightOpen, onToggleRight,
   canUndo, canRedo, onUndo, onRedo,
+  mouseMoveEnabled, onChangeMouseMoveEnabled,
   domainFilter, badgeTierFilter = 'ALL', selectedZoneCode, selectedZoneCount = 0, selectedAirsideCount = 0, selectedLandsideCount = 0,
   onToggleDomainFilter, onSetDomainFilter, onSetBadgeTierFilter,
 }: TopCommandBarProps) {
@@ -426,13 +431,31 @@ export function TopCommandBar({
         </div>
       </div>
 
-      {/* Right: Undo/Redo, Live CAD Switcher, QA, Help, Lang, Theme, Inspector */}
+      {/* Right: Déplacer zones (case), Undo/Redo, Live CAD Switcher, QA, Help, Lang, Theme, Inspector */}
       <div className="flex items-center gap-1.5 shrink-0">
+        <label
+          title={lang === 'fr'
+            ? 'Déplacement par souris des zones et nœuds sur le plan. Décochez pour verrouiller les positions (évite les déplacements accidentels lors des sélections).'
+            : 'Mouse dragging of zones and nodes on the plan. Uncheck to lock positions (avoids accidental moves while selecting).'}
+          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border cursor-pointer select-none transition-colors ${mouseMoveEnabled ? 'studio-border studio-surface-alt' : 'border-amber-500/40 bg-amber-500/10'}`}
+        >
+          <input
+            type="checkbox"
+            checked={mouseMoveEnabled}
+            onChange={(e) => onChangeMouseMoveEnabled(e.target.checked)}
+            className="w-3.5 h-3.5 accent-sky-600 cursor-pointer shrink-0"
+          />
+          <Move className={`w-3.5 h-3.5 shrink-0 ${mouseMoveEnabled ? 'studio-ink-2' : 'text-amber-600 dark:text-amber-400'}`} />
+          <span className={`hidden xl:inline text-[10.5px] font-semibold whitespace-nowrap ${mouseMoveEnabled ? 'studio-ink-2' : 'text-amber-700 dark:text-amber-300'}`}>
+            {lang === 'fr' ? 'Déplacer zones' : 'Move zones'}
+          </span>
+        </label>
+
         <div className="hidden 2xl:inline-flex items-center border studio-border rounded-md overflow-hidden">
-          <button type="button" disabled={!canUndo} onClick={onUndo} title="Undo" className="p-1.5 studio-ink-2 hover:bg-slate-500/10 disabled:opacity-30 cursor-pointer">
+          <button type="button" disabled={!canUndo} onClick={onUndo} title={lang === 'fr' ? 'Annuler (Ctrl+Z)' : 'Undo (Ctrl+Z)'} className="p-1.5 studio-ink-2 hover:bg-slate-500/10 disabled:opacity-30 cursor-pointer">
             <Undo2 className="w-3.5 h-3.5" />
           </button>
-          <button type="button" disabled={!canRedo} onClick={onRedo} title="Redo" className="p-1.5 studio-ink-2 hover:bg-slate-500/10 disabled:opacity-30 border-l studio-border cursor-pointer">
+          <button type="button" disabled={!canRedo} onClick={onRedo} title={lang === 'fr' ? 'Rétablir (Ctrl+Y)' : 'Redo (Ctrl+Y)'} className="p-1.5 studio-ink-2 hover:bg-slate-500/10 disabled:opacity-30 border-l studio-border cursor-pointer">
             <Redo2 className="w-3.5 h-3.5" />
           </button>
         </div>
