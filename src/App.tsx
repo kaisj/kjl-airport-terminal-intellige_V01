@@ -529,6 +529,12 @@ export default function App() {
     setUi((u) => ({ ...u, rightDrawerOpen: true }));
   };
 
+  /** Sélection multiple (fenêtre de sélection, Ctrl+A) : remplace la sélection courante. */
+  const handleSelectManyTargets = (targets: SelectionTarget[]) => {
+    setSelectedTargets(targets);
+    if (targets.length > 0) setUi((u) => ({ ...u, rightDrawerOpen: true }));
+  };
+
   // === Domain Mutations ===
   const handleUpdateZone = (id: string, patch: Partial<Zone>) => {
     commitProject((prev) => ({
@@ -1346,6 +1352,7 @@ export default function App() {
               }}
               selectedTargets={selectedTargets}
               onSelect={handleSelectTarget}
+              onSelectMany={handleSelectManyTargets}
               onJumpToLevel={setActiveLevelId}
               pendingBhsType={pendingBhsType}
               onPlaceNode={handlePlaceNode}

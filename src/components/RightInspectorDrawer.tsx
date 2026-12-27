@@ -317,6 +317,76 @@ export function RightInspectorDrawer({
     );
   }
 
+  // Sélection multiple mixte (fenêtre de sélection, Ctrl+A…)
+  if (selectedTargets.length > 1) {
+    const fr = lang === 'fr';
+    const kindLabel: Record<SelectionTarget['kind'], string> = {
+      ZONE: fr ? 'Zones' : 'Zones',
+      NODE: fr ? 'Nœuds' : 'Nodes',
+      SEGMENT: fr ? 'Segments' : 'Segments',
+      EQUIPMENT: fr ? 'Équipements' : 'Equipment',
+      FLOW_LINE: fr ? 'Flux' : 'Flow lines',
+      ISSUE: fr ? 'Anomalies' : 'Issues',
+      GEOMETRY: fr ? 'Géométries CAD' : 'CAD geometries',
+    };
+    const describe = (t: SelectionTarget): string => {
+      switch (t.kind) {
+        case 'ZONE': return project.zones.find((z) => z.id === t.id)?.code ?? t.id;
+        case 'NODE': return project.nodes.find((n) => n.id === t.id)?.code ?? t.id;
+        case 'SEGMENT': return project.segments.find((s) => s.id === t.id)?.code ?? t.id;
+        case 'EQUIPMENT': return project.equipment.find((e) => e.id === t.id)?.code ?? t.id;
+        case 'FLOW_LINE': return (project.drawnFlowLines ?? []).find((f) => f.id === t.id)?.code ?? t.id;
+        case 'ISSUE': return project.validationIssues.find((i) => i.id === t.id)?.code ?? t.id;
+        case 'GEOMETRY': {
+          const g = project.geometries.find((x) => x.id === t.id);
+          const layer = g ? project.layers.find((l) => l.id === g.layerId) : undefined;
+          return `${layer?.name ?? 'CAD'} · ${g?.entityType ?? ''}`;
+        }
+      }
+    };
+    const kinds = Object.keys(kindLabel) as SelectionTarget['kind'][];
+    return (
+      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+        <div className="px-4 py-3 border-b studio-border flex items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-bold studio-ink">{selectedTargets.length} {fr ? 'objets sélectionnés' : 'objects selected'}</div>
+            <div className="text-[10px] studio-ink-muted">{fr ? 'Fenêtre de sélection / Ctrl+A' : 'Window selection / Ctrl+A'}</div>
+          </div>
+          <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>
+        </div>
+        <div className="px-3 pt-3 flex flex-wrap gap-1.5">
+          {kinds.map((k) => {
+            const n = selectedTargets.filter((t) => t.kind === k).length;
+            if (n === 0) return null;
+            return (
+              <span key={k} className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 text-[10px] font-semibold">
+                {n} {kindLabel[k]}
+              </span>
+            );
+          })}
+        </div>
+        <div className="p-3 overflow-y-auto space-y-1.5 flex-1">
+          {selectedTargets.slice(0, 120).map((t) => (
+            <div key={`${t.kind}:${t.id}`} className="px-2.5 py-1.5 rounded-lg border studio-border studio-surface-alt flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-mono font-semibold studio-ink truncate">{describe(t)}</span>
+              <span className="font-mono text-[9px] studio-ink-muted shrink-0">{kindLabel[t.kind]}</span>
+            </div>
+          ))}
+          {selectedTargets.length > 120 && (
+            <p className="text-[10px] studio-ink-muted text-center pt-1">
+              … +{selectedTargets.length - 120} {fr ? 'autres objets' : 'more objects'}
+            </p>
+          )}
+        </div>
+        <p className="px-4 pb-3 text-[10px] studio-ink-muted leading-relaxed">
+          {fr
+            ? 'Cliquez le fond du plan pour effacer la sélection. Les zones restent actionnables en lot (fusion, etc. depuis le panneau de gauche).'
+            : 'Click the plan background to clear the selection. Zones remain batch-actionable (merge, etc. from the left panel).'}
+        </p>
+      </aside>
+    );
+  }
+
   // ZONE
   if (primary.kind === 'ZONE') {
     const zone = project.zones.find((z) => z.id === primary.id);

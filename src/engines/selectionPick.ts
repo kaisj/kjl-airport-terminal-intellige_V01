@@ -23,7 +23,7 @@ import type {
   Point2D,
   Zone,
 } from '../schema/types';
-import { contourToSampledPolygon, pointInRawGeometry } from './geometryEngine';
+import { contourToSampledPolygon, pointInPolygon, pointInRawGeometry } from './geometryEngine';
 
 export type PickKind = 'ISSUE' | 'NODE' | 'FLOW_LINE' | 'EQUIPMENT' | 'SEGMENT' | 'ZONE' | 'GEOMETRY';
 
@@ -273,6 +273,328 @@ export function cyclePickTarget<T extends { kind: string; id: string }>(
     ? (idx + dir + candidates.length) % candidates.length
     : (dir > 0 ? 0 : candidates.length - 1);
   return candidates[nextIdx];
+}
+
+// ---------------------------------------------------------------------------
+// Sélection par fenêtre (façon AutoCAD) : glisser gauche→droite = fenêtre
+// « inclus » (seuls les objets entièrement contenus), droite→gauche =
+// fenêtre « croisement » (tout objet touché par la fenêtre). Ctrl+A réutilise
+// la même collecte avec un rectangle couvrant tout le niveau.
+// ---------------------------------------------------------------------------
+
+export type WindowSelectMode = 'IN' | 'CROSS';
+
+export interface WindowRect {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export function normalizeWindowRect(a: Point2D, b: Point2D): WindowRect {
+  return {
+    minX: Math.min(a.x, b.x),
+    minY: Math.min(a.y, b.y),
+    maxX: Math.max(a.x, b.x),
+    maxY: Math.max(a.y, b.y),
+  };
+}
+
+function pointInRect(pt: Point2D, rect: WindowRect): boolean {
+  return pt.x >= rect.minX && pt.x <= rect.maxX && pt.y >= rect.minY && pt.y <= rect.maxY;
+}
+
+function bboxInsideRect(bbox: EntityGeometry['bbox'], rect: WindowRect): boolean {
+  return (
+    Number.isFinite(bbox.minX) && Number.isFinite(bbox.minY) &&
+    Number.isFinite(bbox.maxX) && Number.isFinite(bbox.maxY) &&
+    bbox.minX >= rect.minX && bbox.minY >= rect.minY &&
+    bbox.maxX <= rect.maxX && bbox.maxY <= rect.maxY
+  );
+}
+
+function bboxOverlapsRect(bbox: EntityGeometry['bbox'], rect: WindowRect): boolean {
+  return !(
+    bbox.maxX < rect.minX || bbox.minX > rect.maxX ||
+    bbox.maxY < rect.minY || bbox.minY > rect.maxY
+  );
+}
+
+function crossZ(o: Point2D, a: Point2D, b: Point2D): number {
+  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+function onSegmentInclusive(a: Point2D, p: Point2D, b: Point2D): boolean {
+  return (
+    p.x >= Math.min(a.x, b.x) - 1e-9 && p.x <= Math.max(a.x, b.x) + 1e-9 &&
+    p.y >= Math.min(a.y, b.y) - 1e-9 && p.y <= Math.max(a.y, b.y) + 1e-9
+  );
+}
+
+/** Intersection de segments inclusive (chevauchements et contacts comptent). */
+function segmentsIntersect(p1: Point2D, p2: Point2D, p3: Point2D, p4: Point2D): boolean {
+  const d1 = crossZ(p3, p4, p1);
+  const d2 = crossZ(p3, p4, p2);
+  const d3 = crossZ(p1, p2, p3);
+  const d4 = crossZ(p1, p2, p4);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
+  if (Math.abs(d1) < 1e-12 && onSegmentInclusive(p3, p1, p4)) return true;
+  if (Math.abs(d2) < 1e-12 && onSegmentInclusive(p3, p2, p4)) return true;
+  if (Math.abs(d3) < 1e-12 && onSegmentInclusive(p1, p3, p2)) return true;
+  if (Math.abs(d4) < 1e-12 && onSegmentInclusive(p1, p4, p2)) return true;
+  return false;
+}
+
+function segmentIntersectsRect(a: Point2D, b: Point2D, rect: WindowRect): boolean {
+  if (pointInRect(a, rect) || pointInRect(b, rect)) return true;
+  const corners: Point2D[] = [
+    { x: rect.minX, y: rect.minY },
+    { x: rect.maxX, y: rect.minY },
+    { x: rect.maxX, y: rect.maxY },
+    { x: rect.minX, y: rect.maxY },
+  ];
+  for (let i = 0; i < 4; i++) {
+    if (segmentsIntersect(a, b, corners[i], corners[(i + 1) % 4])) return true;
+  }
+  return false;
+}
+
+function polylineCrossesRect(pts: Point2D[], rect: WindowRect, closed: boolean): boolean {
+  if (pts.length === 0) return false;
+  if (pts.length === 1) return pointInRect(pts[0], rect);
+  if (pts.some((p) => pointInRect(p, rect))) return true;
+  const segCount = closed ? pts.length : pts.length - 1;
+  for (let i = 0; i < segCount; i++) {
+    if (segmentIntersectsRect(pts[i], pts[(i + 1) % pts.length], rect)) return true;
+  }
+  // Fenêtre entièrement à l'intérieur d'un polygone fermé.
+  if (closed) {
+    const corners: Point2D[] = [
+      { x: rect.minX, y: rect.minY },
+      { x: rect.maxX, y: rect.minY },
+      { x: rect.maxX, y: rect.maxY },
+      { x: rect.minX, y: rect.maxY },
+    ];
+    if (corners.some((c) => pointInPolygon(c, pts))) return true;
+  }
+  return false;
+}
+
+interface SampledPoly {
+  pts: Point2D[];
+  closed: boolean;
+  isHole: boolean;
+}
+
+function rawGeometryPolygons(geom: EntityGeometry): SampledPoly[] {
+  const raw = geom.rawGeometry;
+  if (raw.kind === 'Circle') {
+    const pts: Point2D[] = [];
+    for (let i = 0; i < 48; i++) {
+      const t = (i / 48) * Math.PI * 2;
+      pts.push({ x: raw.center.x + raw.radius * Math.cos(t), y: raw.center.y + raw.radius * Math.sin(t) });
+    }
+    return [{ pts, closed: true, isHole: false }];
+  }
+  if (raw.kind === 'Ellipse') {
+    const pts: Point2D[] = [];
+    const cosR = Math.cos(raw.rotationRad);
+    const sinR = Math.sin(raw.rotationRad);
+    for (let i = 0; i < 48; i++) {
+      const t = (i / 48) * Math.PI * 2;
+      const lx = raw.majorRadius * Math.cos(t);
+      const ly = raw.minorRadius * Math.sin(t);
+      pts.push({ x: raw.center.x + lx * cosR - ly * sinR, y: raw.center.y + lx * sinR + ly * cosR });
+    }
+    return [{ pts, closed: true, isHole: false }];
+  }
+  if (raw.kind === 'Polyline') {
+    return [{ pts: contourToSampledPolygon({ closed: raw.closed, vertices: raw.vertices }), closed: raw.closed, isHole: false }];
+  }
+  return raw.contours.map((c) => ({
+    pts: contourToSampledPolygon(c),
+    closed: c.closed,
+    isHole: !!c.isHole,
+  }));
+}
+
+function geometryCrossesWindow(geom: EntityGeometry, rect: WindowRect): boolean {
+  if (!bboxOverlapsRect(geom.bbox, rect)) return false;
+  for (const poly of rawGeometryPolygons(geom)) {
+    if (poly.isHole) continue;
+    if (polylineCrossesRect(poly.pts, rect, poly.closed)) return true;
+  }
+  // Coin de fenêtre dans la matière (formes fermées avec trous, etc.).
+  const corners: Point2D[] = [
+    { x: rect.minX, y: rect.minY },
+    { x: rect.maxX, y: rect.minY },
+    { x: rect.maxX, y: rect.maxY },
+    { x: rect.minX, y: rect.maxY },
+  ];
+  return corners.some((c) => pointInRawGeometry(c, geom.rawGeometry));
+}
+
+function equipmentCorners(eq: Equipment): Point2D[] {
+  const rad = (eq.rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const hl = eq.lengthM / 2;
+  const hw = eq.widthM / 2;
+  const locals: Array<[number, number]> = [[hl, hw], [hl, -hw], [-hl, -hw], [-hl, hw]];
+  return locals.map(([lx, lySvg]) => {
+    const vx = cos * lx - sin * lySvg;
+    const vySvg = sin * lx + cos * lySvg;
+    return { x: eq.position.x + vx, y: eq.position.y - vySvg };
+  });
+}
+
+export interface CollectWindowOptions {
+  rect: WindowRect;
+  mode: WindowSelectMode;
+  activeLevelId: string;
+  visibility: LayerVisibilityState;
+  zones?: Zone[];
+  segments?: CirculationSegment[];
+  equipment?: Equipment[];
+  nodes?: CirculationNode[];
+  flowLines?: DrawnFlowLine[];
+  nodeById?: Map<string, CirculationNode>;
+  geomById?: Map<string, EntityGeometry>;
+  isFlowRelevant?: (flowDomain: string) => boolean;
+}
+
+/**
+ * Objets sélectionnés par une fenêtre de sélection sur le niveau actif,
+ * dans le même ordre premier-plan → arrière-plan que la pile de Tab.
+ * Mode IN : entièrement contenus ; mode CROSS : touchés/croisés.
+ * Les familles masquées par la visibilité sont exclues, comme au Tab.
+ */
+export function collectSelectionInWindow(project: AirportProject, opts: CollectWindowOptions): PickTarget[] {
+  const { rect, mode, activeLevelId: levelId, visibility: vis } = opts;
+  const inside = mode === 'IN';
+  const stack: PickTarget[] = [];
+  const nodeById = opts.nodeById ?? new Map(project.nodes.map((n) => [n.id, n]));
+  const geomById = opts.geomById ?? new Map(project.geometries.map((g) => [g.id, g]));
+
+  if (vis.anomalies) {
+    const issues = project.validationIssues.filter(
+      (i) => i.status === 'OPEN' && i.levelId === levelId && i.locationWcs
+    );
+    for (let i = issues.length - 1; i >= 0; i--) {
+      if (pointInRect(issues[i].locationWcs!, rect)) stack.push({ kind: 'ISSUE', id: issues[i].id });
+    }
+  }
+
+  const nodes = (opts.nodes ?? project.nodes).filter((n) => n.levelId === levelId);
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    if (pointInRect(nodes[i].position, rect)) stack.push({ kind: 'NODE', id: nodes[i].id });
+  }
+
+  const flowLines = (opts.flowLines ?? project.drawnFlowLines ?? []).filter((fl) => fl.levelId === levelId && fl.visible);
+  for (let i = flowLines.length - 1; i >= 0; i--) {
+    const fl = flowLines[i];
+    if (fl.points.length < 2) continue;
+    const hit = inside
+      ? fl.points.every((p) => pointInRect(p, rect))
+      : polylineCrossesRect(fl.points, rect, false);
+    if (hit) stack.push({ kind: 'FLOW_LINE', id: fl.id });
+  }
+
+  if (vis.equipment) {
+    const equipment = (opts.equipment ?? project.equipment).filter((e) => e.levelId === levelId);
+    for (let i = equipment.length - 1; i >= 0; i--) {
+      const corners = equipmentCorners(equipment[i]);
+      const hit = inside
+        ? corners.every((c) => pointInRect(c, rect))
+        : polylineCrossesRect(corners, rect, true);
+      if (hit) stack.push({ kind: 'EQUIPMENT', id: equipment[i].id });
+    }
+  }
+
+  const segments = (opts.segments ?? project.segments)
+    .filter((s) => s.levelId === levelId && !s.isVerticalTransition)
+    .filter((s) => (opts.isFlowRelevant ? opts.isFlowRelevant(s.flowDomain) : true));
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    const from = nodeById.get(seg.fromNodeId);
+    const to = nodeById.get(seg.toNodeId);
+    if (!from || !to) continue;
+    const pts: Point2D[] = [from.position, ...(seg.waypoints ?? []), to.position];
+    const hit = inside
+      ? pts.every((p) => pointInRect(p, rect))
+      : polylineCrossesRect(pts, rect, false);
+    if (hit) stack.push({ kind: 'SEGMENT', id: seg.id });
+  }
+
+  if (vis.functionalZoning || vis.constructionZones || vis.heatmap) {
+    const zones = (opts.zones ?? project.zones).filter((z) => z.levelId === levelId);
+    for (let i = zones.length - 1; i >= 0; i--) {
+      const z = zones[i];
+      const geoms = z.geometryRefs
+        .map((ref) => geomById.get(ref))
+        .filter((g): g is EntityGeometry => !!g);
+      if (geoms.length === 0) continue;
+      const hit = inside
+        ? geoms.every((g) => bboxInsideRect(g.bbox, rect))
+        : geoms.some((g) => geometryCrossesWindow(g, rect));
+      if (hit) stack.push({ kind: 'ZONE', id: z.id });
+    }
+  }
+
+  if (vis.dwgGeometry) {
+    const zoneGeomIds = new Set(project.zones.flatMap((z) => z.geometryRefs));
+    const bgGeoms = project.geometries.filter((g) => g.levelId === levelId && !zoneGeomIds.has(g.id));
+    for (let i = bgGeoms.length - 1; i >= 0; i--) {
+      const g = bgGeoms[i];
+      const hit = inside ? bboxInsideRect(g.bbox, rect) : geometryCrossesWindow(g, rect);
+      if (hit) stack.push({ kind: 'GEOMETRY', id: g.id });
+    }
+  }
+
+  return stack;
+}
+
+/**
+ * Ctrl+A : tous les objets sélectionnables du niveau actif (mêmes portes de
+ * visibilité que la fenêtre). Implémenté comme une fenêtre IN couvrant
+ * l'emprise complète du niveau.
+ */
+export function collectAllSelectableTargets(
+  project: AirportProject,
+  opts: Omit<CollectWindowOptions, 'rect' | 'mode'>
+): PickTarget[] {
+  const levelId = opts.activeLevelId;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const expand = (x: number, y: number, pad = 0) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x - pad < minX) minX = x - pad;
+    if (y - pad < minY) minY = y - pad;
+    if (x + pad > maxX) maxX = x + pad;
+    if (y + pad > maxY) maxY = y + pad;
+  };
+  for (const g of project.geometries) {
+    if (g.levelId !== levelId) continue;
+    expand(g.bbox.minX, g.bbox.minY);
+    expand(g.bbox.maxX, g.bbox.maxY);
+  }
+  for (const n of project.nodes) {
+    if (n.levelId === levelId) expand(n.position.x, n.position.y, 3);
+  }
+  for (const e of opts.equipment ?? project.equipment) {
+    if (e.levelId !== levelId) continue;
+    const pad = Math.hypot(e.lengthM, e.widthM) / 2;
+    expand(e.position.x, e.position.y, pad);
+  }
+  for (const fl of opts.flowLines ?? project.drawnFlowLines ?? []) {
+    if (fl.levelId !== levelId || !fl.visible) continue;
+    for (const p of fl.points) expand(p.x, p.y);
+  }
+  for (const iss of project.validationIssues) {
+    if (iss.levelId === levelId && iss.locationWcs) expand(iss.locationWcs.x, iss.locationWcs.y, 4);
+  }
+  if (!Number.isFinite(minX)) return [];
+  const rect: WindowRect = { minX: minX - 1, minY: minY - 1, maxX: maxX + 1, maxY: maxY + 1 };
+  return collectSelectionInWindow(project, { ...opts, rect, mode: 'IN' });
 }
 
 /** Index du candidat suivant (même logique que cyclePickTarget, pour l'affichage « 2/5 »). */
