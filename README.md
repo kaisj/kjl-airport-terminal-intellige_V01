@@ -24,7 +24,7 @@ Le serveur démarre simultanément l’interface web et le hub bridge REST/WebSo
 - `npm run dev` : lance le Studio + Hub Bridge WebSocket sur le port dynamique.
 - `npm run build` : compile le build de production dans `dist/`.
 - `npm run lint` : vérification TypeScript (`tsc --noEmit`).
-- `npm test` : suite de tests unitaires Vitest (103 tests, dont le flux Import Drawing DWG via Bridge, les scripts/chemins du Bridge et la gestion de projets fichiers).
+- `npm test` : suite de tests unitaires Vitest (117 tests, dont le flux Import Drawing DWG via Bridge, les scripts/chemins du Bridge et la gestion de projets fichiers).
 - `npm run zip` : empaquetage archive ZIP.
 - `npm run deploy:plugin` : compile, vérifie (10 gates) et déploie le Bridge AutoCAD (Windows + AutoCAD requis ; options transmises après `--`, ex. `npm run deploy:plugin -- --targets 2026 --verify-only`). Équivalent : `scripts/deploy-bridge.bat`.
 - `npm run deploy:plugin:tests` : tests C# TCP/HTTP du plugin (`dotnet` requis).
@@ -53,6 +53,18 @@ Sécurité d’édition et annulation :
 - **Ctrl+Z** annule la dernière modification, **Ctrl+Y** (ou Ctrl+Maj+Z) la rétablit — valables dans tous les modules, sans jamais interférer avec l’annulation de texte des champs de saisie.
 
 **Édition directe des sommets (double-clic)** : double-cliquez une zone (zone de sûreté comprise) ou une ligne de flux pour passer en mode édition — les coins deviennent des poignées carrées à glisser pour modifier les dimensions (aperçu en direct, snap grille si activé), les **milieux de côtés orange** insèrent un nouveau sommet en les tirant, et **Alt+clic sur un coin/point** le supprime. Les poignées sont dimensionnées en pixels écran (~16 px à tout zoom et toute échelle de plan, mètres ou unités mm d’un import) pour rester toujours visibles et saisissables. Pendant le glisser, l’**accrochage** (case « Accrochage » de la barre supérieure, touche S, ou bouton dans la bannière d’édition) attire la poignée vers les extrémités des autres zones/dessins DWG, les milieux de côtés, les **intersections** de traits, le point le plus proche sur un trait, les nœuds et la grille, avec repère visuel (carré, triangle, X, cercle), étiquette et ouverture en pixels écran (12 px par défaut) ; la zone en cours d’édition est exclue des candidats. Les modes, le pas de grille, l’ortho, l’ouverture et des profils prédéfinis (Standard CAD, Précis, Grille guidée, Désactivé) se configurent dans **Paramètres & Normes** et sont mémorisés. Pendant un tracé (polygone, flux, rectangle), le **clic droit termine** le dessin, comme Entrée. Surface, périmètre, centroïde et boîte englobante sont recalculés au relâchement, en une seule étape annulable (Ctrl+Z). Échap ou le bouton « Terminer » quitte le mode. Les zones multi-parties restent déplaçables en bloc mais non déformables sommet par sommet (message explicite).
+
+## TopoTwin — couverture topologique exacte (MVP)
+
+Le moteur `topoTwinEngine` calcule la topologie réelle des zones sur leurs contours exacts (échantillonnés en mètres, arcs/bulges inclus), jamais sur les boîtes englobantes :
+
+- **Recouvrements exacts** en m² entre zones du même niveau (intersection de polygones simples, concaves inclus), avec empreinte graphique, % de la plus petite zone, et détection des *slivers* (bandeaux fins, résidus de tracé) — utilisé par la validation (`OVERLAPPING_ZONES`, identifiant d’alerte inchangé) et le contrôle Airside/Public (seuil 15 % exact).
+- **Frontières partagées** : longueur commune des bords colinéaires et segments superposés ; l’adjacence des zones (`adjacentZoneIds`) repose sur ces frontières réelles ou la distance exacte entre contours.
+- **Traversées interdites exactes** : un segment de circulation est découpé à chaque intersection avec le contour d’une zone `FORBIDDEN` ; un clip de coin compte, un frôlement de frontière non.
+- **Vue plan « Couverture TopoTwin »** (Vues → Symbologie) : zones en chevauchement en rouge (empreinte hachurée), frontières partagées en surbrillance, couverture saine en vert, avec surfaces d’union estimées par niveau.
+- **Rapport TopoTwin** dans le module Rapports : synthèse par niveau (surface brute, recouvrements, union estimée, slivers), table des recouvrements exacts et export CSV.
+
+Hypothèses MVP : anneaux simples non auto-intersectants ; les trous et contours multiples sont gérés par signes (+ extérieur / − trou). Les ouvertures (portes/sas) et la publication vers AutoCAD relèvent des chantiers SyncOps suivants.
 
 ## Connexion AutoCAD réelle (Windows)
 

@@ -19,6 +19,7 @@ import type {
 } from '../schema/types';
 import { getSegmentPolyline } from './circulationEngine';
 import { bboxesOverlap, pointInRawGeometry, segmentIntersection } from './geometryEngine';
+import { buildZoneRings, ringsAreaM2, ringsIntersectionAreaM2, ringsBBox } from './topoTwinEngine';
 
 export const RESTRICTED_ACCESS_LEVELS = new Set<AccessRestriction>([
   'SECURITY_RESTRICTED',
@@ -410,29 +411,41 @@ export function verifyAirsideZoneAccess(
     }
   }
 
-  // 3. Check overlap with PUBLIC / LANDSIDE_PUBLIC zones on the same floor
+  // 3. Check overlap with PUBLIC / LANDSIDE_PUBLIC zones on the same floor.
+  // TopoTwin exact: real outline intersection > 15% of the smaller zone's exact
+  // area (native-bbox prefilter only, no bbox-area heuristic anymore).
   const otherZones = project.zones.filter((oz) => oz.id !== zone.id && oz.levelId === zone.levelId);
+  const zoneRings = buildZoneRings(zone, geomById);
+  const zoneExactArea = ringsAreaM2(zoneRings);
   for (const oz of otherZones) {
     const ozCat = catById.get(oz.categoryId);
     const isPublic = oz.accessRestriction === 'PUBLIC' || ozCat?.domain === 'LANDSIDE_PUBLIC';
     if (!isPublic) continue;
     const ozGeoms = oz.geometryRefs.map((r) => geomById.get(r)).filter(Boolean) as EntityGeometry[];
     let overlaps = false;
-    for (const gA of zoneGeoms) {
-      for (const gB of ozGeoms) {
-        if (!bboxesOverlap(gA.bbox, gB.bbox, -0.4)) continue;
-        const ix = Math.max(0, Math.min(gA.bbox.maxX, gB.bbox.maxX) - Math.max(gA.bbox.minX, gB.bbox.minX));
-        const iy = Math.max(0, Math.min(gA.bbox.maxY, gB.bbox.maxY) - Math.max(gA.bbox.minY, gB.bbox.minY));
-        const minArea = Math.min(
-          Math.max(1, (gA.bbox.maxX - gA.bbox.minX) * (gA.bbox.maxY - gA.bbox.minY)),
-          Math.max(1, (gB.bbox.maxX - gB.bbox.minX) * (gB.bbox.maxY - gB.bbox.minY))
-        );
-        if ((ix * iy) / minArea > 0.15) {
-          overlaps = true;
-          break;
-        }
+    let overlapRatio = 0;
+    let overlapM2 = 0;
+    const ozRings = buildZoneRings(oz, geomById);
+    if (zoneRings.length > 0 && ozRings.length > 0) {
+      const bbA = ringsBBox(zoneRings);
+      const bbB = ringsBBox(ozRings);
+      const bboxNear =
+        !(bbA.maxX < bbB.minX - 0.4 || bbA.minX > bbB.maxX + 0.4 || bbA.maxY < bbB.minY - 0.4 || bbA.minY > bbB.maxY + 0.4);
+      if (bboxNear) {
+        overlapM2 = ringsIntersectionAreaM2(zoneRings, ozRings);
+        const ozExactArea = ringsAreaM2(ozRings);
+        const minArea = Math.min(zoneExactArea, ozExactArea);
+        overlapRatio = minArea > 1e-9 ? overlapM2 / minArea : 0;
+        overlaps = overlapRatio > 0.15;
       }
-      if (overlaps) break;
+    } else {
+      // No sampled rings (open geometry): legacy bbox prefilter as last resort.
+      for (const gA of zoneGeoms) {
+        for (const gB of ozGeoms) {
+          if (bboxesOverlap(gA.bbox, gB.bbox, -0.4)) { overlaps = true; break; }
+        }
+        if (overlaps) break;
+      }
     }
     if (overlaps) {
       overlappingPublicZoneCodes.push(oz.code);
@@ -448,8 +461,8 @@ export function verifyAirsideZoneAccess(
         locationWcs: loc,
         titleFr: `Conflit Airside / Public : ${zone.code} chevauche ${oz.code}`,
         titleEn: `Airside / Public conflict: ${zone.code} overlaps ${oz.code}`,
-        descriptionFr: `La zone sécurisée ${zone.code} empiète sur la zone publique ${oz.code} (${oz.name}).`,
-        descriptionEn: `Restricted zone ${zone.code} overlaps public zone ${oz.code} (${oz.name}).`,
+        descriptionFr: `La zone sécurisée ${zone.code} empiète sur la zone publique ${oz.code} (${oz.name}).${overlapM2 > 0 ? ` Recouvrement exact TopoTwin : ${overlapM2.toFixed(1)} m² (${(overlapRatio * 100).toFixed(1)} % de la plus petite zone).` : ''}`,
+        descriptionEn: `Restricted zone ${zone.code} overlaps public zone ${oz.code} (${oz.name}).${overlapM2 > 0 ? ` Exact TopoTwin overlap: ${overlapM2.toFixed(1)} m² (${(overlapRatio * 100).toFixed(1)}% of the smaller zone).` : ''}`,
         suggestedFixFr: 'Ajuster le contour de la zone ou reclasser la zone adjacente en accès contrôlé Airside.',
         suggestedFixEn: 'Refine zone boundary or reclassify the overlapping zone as controlled Airside.',
         autoFixable: false,

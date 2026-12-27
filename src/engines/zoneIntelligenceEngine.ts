@@ -10,7 +10,8 @@ import type {
   Layer,
   Zone,
 } from '../schema/types';
-import { bboxesOverlap, makeDeterministicUuid, pointInRawGeometry, SpatialIndex } from './geometryEngine';
+import { makeDeterministicUuid, pointInRawGeometry, SpatialIndex } from './geometryEngine';
+import { buildZoneRings, ringsBBox, ringsMinDistanceM, ringsSharedBoundary } from './topoTwinEngine';
 import type { DxfTextItem } from './dxfParser';
 
 export interface IdentificationResult {
@@ -184,48 +185,55 @@ export function convertGeometriesToZones(
   return zones;
 }
 
-/** Detects same-level spatial adjacencies using a SpatialIndex (never O(n^2) on large plans!). */
+/**
+ * Detects same-level adjacencies on EXACT outlines (TopoTwin): two zones are
+ * neighbours when they share a coincident boundary portion (≥ 5 cm) or when
+ * their real outlines are within `toleranceM` — never on bounding boxes.
+ * Candidates still come from a SpatialIndex (never O(n²) on large plans).
+ */
 export function computeZoneAdjacencies(zones: Zone[], geometries: EntityGeometry[], toleranceM = 1.2): Record<string, string[]> {
   const geomById = new Map(geometries.map((g) => [g.id, g]));
   const result: Record<string, string[]> = {};
-  const byLevel = new Map<string, Array<{ id: string; bbox: { minX: number; minY: number; maxX: number; maxY: number } }>>();
+  const order = new Map(zones.map((z, i) => [z.id, i]));
 
+  interface Entry { id: string; levelId: string; rings: ReturnType<typeof buildZoneRings>; bbox: ReturnType<typeof ringsBBox> }
+  const byLevel = new Map<string, Entry[]>();
   for (const z of zones) {
     result[z.id] = [];
-    const gs = z.geometryRefs.map((ref) => geomById.get(ref)).filter(Boolean) as EntityGeometry[];
-    if (gs.length === 0) continue;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const g of gs) {
-      minX = Math.min(minX, g.bbox.minX);
-      minY = Math.min(minY, g.bbox.minY);
-      maxX = Math.max(maxX, g.bbox.maxX);
-      maxY = Math.max(maxY, g.bbox.maxY);
-    }
-    if (
-      !Number.isFinite(minX) ||
-      !Number.isFinite(minY) ||
-      !Number.isFinite(maxX) ||
-      !Number.isFinite(maxY) ||
-      minX > maxX ||
-      minY > maxY
-    ) {
-      continue;
-    }
+    const rings = buildZoneRings(z, geomById);
+    if (rings.length === 0) continue;
+    const entry: Entry = { id: z.id, levelId: z.levelId, rings, bbox: ringsBBox(rings) };
     const list = byLevel.get(z.levelId) ?? [];
-    list.push({ id: z.id, bbox: { minX, minY, maxX, maxY } });
+    list.push(entry);
     byLevel.set(z.levelId, list);
   }
 
+  const tolerance = Number.isFinite(toleranceM) && toleranceM >= 0 ? toleranceM : 0;
   for (const [, items] of byLevel) {
     const idx = new SpatialIndex(25);
-    idx.build(items);
-    for (const it of items) {
-      const neighbors = idx.queryBBox(it.bbox, toleranceM);
-      for (const n of neighbors) {
-        if (n.id === it.id) continue;
-        if (bboxesOverlap(it.bbox, n.bbox, toleranceM)) result[it.id].push(n.id);
+    idx.build(items.map((e) => ({ id: e.id, bbox: e.bbox })));
+    const entryById = new Map(items.map((e) => [e.id, e]));
+    const seen = new Set<string>();
+    for (const a of items) {
+      const near = idx.queryBBox(a.bbox, tolerance);
+      for (const cand of near) {
+        if (cand.id === a.id) continue;
+        const pairKey = [a.id, cand.id].sort().join('|');
+        if (seen.has(pairKey)) continue;
+        seen.add(pairKey);
+        const b = entryById.get(cand.id);
+        if (!b) continue;
+        const shared = ringsSharedBoundary(a.rings, b.rings);
+        const adjacent = shared.lengthM >= 0.05 || ringsMinDistanceM(a.rings, b.rings) <= tolerance;
+        if (adjacent) {
+          result[a.id].push(b.id);
+          result[b.id].push(a.id);
+        }
       }
     }
+  }
+  for (const id of Object.keys(result)) {
+    result[id].sort((x, y) => (order.get(x) ?? 0) - (order.get(y) ?? 0));
   }
   return result;
 }

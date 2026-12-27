@@ -11,7 +11,7 @@ import {
   findDisconnectedNodes,
 } from './circulationEngine';
 import { analyzeBhsSystem } from './bhsEngine';
-import { bboxesOverlap, SpatialIndex } from './geometryEngine';
+import { analyzeTopoCoverage } from './topoTwinEngine';
 import { applyScenarioOverrides } from './scenarioEngine';
 import { runAirsideSecurityChecks } from './airsideSecurityEngine';
 
@@ -43,7 +43,7 @@ export function runProjectValidation(project: AirportProject, activeScenarioId: 
   }
 
   // 2. Zoning checks
-  const zoneBoxesByLevel = new Map<string, Array<{ id: string; levelId: string; code: string; bbox: { minX: number; minY: number; maxX: number; maxY: number } }>>();
+  const zoneById = new Map(project.zones.map((z) => [z.id, z]));
   for (const z of project.zones) {
     const firstG = geomById.get(z.geometryRefs[0]);
     const loc = firstG?.centroid;
@@ -88,12 +88,6 @@ export function runProjectValidation(project: AirportProject, activeScenarioId: 
 
     const dupKey = `${z.levelId}:${z.name.trim().toLowerCase()}`;
     zoneNames.set(dupKey, [...(zoneNames.get(dupKey) ?? []), z.id]);
-
-    if (firstG) {
-      const list = zoneBoxesByLevel.get(z.levelId) ?? [];
-      list.push({ id: z.id, levelId: z.levelId, code: z.code, bbox: firstG.bbox });
-      zoneBoxesByLevel.set(z.levelId, list);
-    }
   }
 
   for (const [key, ids] of zoneNames) {
@@ -110,45 +104,30 @@ export function runProjectValidation(project: AirportProject, activeScenarioId: 
     }
   }
 
-  // Approximate overlap detection via bbox intersection (> 40% smaller area)
-  for (const [levelId, list] of zoneBoxesByLevel) {
-    const idx = new SpatialIndex(25);
-    idx.build(list);
-    const seen = new Set<string>();
-    for (const a of list) {
-      const near = idx.queryBBox(a.bbox, -0.5);
-      for (const b of near) {
-        if (a.id === b.id) continue;
-        const pairKey = [a.id, b.id].sort().join('|');
-        if (seen.has(pairKey)) continue;
-        seen.add(pairKey);
-        if (!bboxesOverlap(a.bbox, b.bbox, -0.5)) continue;
-        const ix = Math.max(0, Math.min(a.bbox.maxX, b.bbox.maxX) - Math.max(a.bbox.minX, b.bbox.minX));
-        const iy = Math.max(0, Math.min(a.bbox.maxY, b.bbox.maxY) - Math.max(a.bbox.minY, b.bbox.minY));
-        const inter = ix * iy;
-        const minArea = Math.min(
-          (a.bbox.maxX - a.bbox.minX) * (a.bbox.maxY - a.bbox.minY),
-          (b.bbox.maxX - b.bbox.minX) * (b.bbox.maxY - b.bbox.minY)
-        );
-        if (minArea > 4 && inter / minArea > 0.45) {
-          const zA = project.zones.find((z) => z.id === a.id);
-          const zB = project.zones.find((z) => z.id === b.id);
-          const id = `val-ovl-${pairKey}`;
-          issues.push({
-            id, code: 'OVERLAPPING_ZONES', category: 'ZONING', severity: 'warning',
-            levelId, targetRef: a.id, targetType: 'ZONE',
-            locationWcs: { x: (a.bbox.minX + a.bbox.maxX) / 2, y: (a.bbox.minY + a.bbox.maxY) / 2 },
-            titleFr: `Chevauchement potentiel : ${zA?.code ?? a.id} / ${zB?.code ?? b.id}`,
-            titleEn: `Potential overlap: ${zA?.code ?? a.id} / ${zB?.code ?? b.id}`,
-            descriptionFr: 'Les emprises géométriques se recouvrent significativement (> 45% de la bounding box).',
-            descriptionEn: 'Bounding boxes overlap substantially (> 45%).',
-            suggestedFixFr: 'Vérifier les contours ou fusionner logiquement (sans altérer le DWG).',
-            suggestedFixEn: 'Inspect contours or logically merge without altering the DWG.',
-            autoFixable: false, status: statusOf(id), detectedAt: now,
-          });
-        }
-      }
-    }
+  // Exact overlap detection (TopoTwin): real intersection area of the outlines.
+  // Alert id keeps the legacy `val-ovl-<pair>` shape so persisted OPEN/RESOLVED/
+  // IGNORED/ACKNOWLEDGED statuses carry over to the exact calculation.
+  const topoReport = analyzeTopoCoverage(project, { computeSharedBoundaries: false, minOverlapM2: 0.01 });
+  for (const pair of topoReport.overlaps) {
+    if (pair.overlapM2 <= 0.05 || pair.pctOfSmaller <= 0.45) continue;
+    const zA = zoneById.get(pair.zoneAId);
+    const zB = zoneById.get(pair.zoneBId);
+    const pairKey = [pair.zoneAId, pair.zoneBId].sort().join('|');
+    const id = `val-ovl-${pairKey}`;
+    const pctFr = (pair.pctOfSmaller * 100).toFixed(1).replace('.', ',');
+    const overlapFr = pair.overlapM2.toFixed(1).replace('.', ',');
+    issues.push({
+      id, code: 'OVERLAPPING_ZONES', category: 'ZONING', severity: 'warning',
+      levelId: pair.levelId, targetRef: pair.zoneAId, targetType: 'ZONE',
+      locationWcs: pair.centroid ?? undefined,
+      titleFr: `Chevauchement : ${zA?.code ?? pair.zoneAId} / ${zB?.code ?? pair.zoneBId}`,
+      titleEn: `Overlap: ${zA?.code ?? pair.zoneAId} / ${zB?.code ?? pair.zoneBId}`,
+      descriptionFr: `Recouvrement exact TopoTwin : ${overlapFr} m² (${pctFr} % de la plus petite zone).`,
+      descriptionEn: `Exact TopoTwin overlap: ${pair.overlapM2.toFixed(1)} m² (${(pair.pctOfSmaller * 100).toFixed(1)}% of the smaller zone).`,
+      suggestedFixFr: 'Vérifier les contours (vue Couverture TopoTwin) ou fusionner logiquement (sans altérer le DWG).',
+      suggestedFixEn: 'Inspect contours (TopoTwin Coverage view) or logically merge without altering the DWG.',
+      autoFixable: false, status: statusOf(id), detectedAt: now,
+    });
   }
 
   // 3. Circulation graph checks (scenario-aware!)

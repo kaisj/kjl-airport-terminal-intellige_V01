@@ -14,7 +14,8 @@ import type {
   Zone,
   EntityGeometry,
 } from '../schema/types';
-import { pointInRawGeometry, polylineLength, segmentIntersection } from './geometryEngine';
+import { polylineLength, segmentIntersection } from './geometryEngine';
+import { buildZoneRings, findPolylineInteriorHit } from './topoTwinEngine';
 
 export interface SegmentPathData {
   segmentId: string;
@@ -310,7 +311,12 @@ export function detectCirculationCrossings(
   return conflicts;
 }
 
-/** Checks if any active segment midpoint passes through a zone marked FORBIDDEN. */
+/**
+ * Checks whether any active segment runs through the INTERIOR of a zone marked
+ * FORBIDDEN (TopoTwin exact test): the polyline is split at every outline
+ * intersection and each sub-segment is tested, so corner clips count and
+ * boundary grazes do not. The reported location is inside the zone.
+ */
 export function detectForbiddenZoneTraversals(
   nodes: CirculationNode[],
   segments: CirculationSegment[],
@@ -321,20 +327,17 @@ export function detectForbiddenZoneTraversals(
   if (forbiddenZones.length === 0) return [];
   const nodesById = new Map(nodes.map((n) => [n.id, n]));
   const geomById = new Map(geometries.map((g) => [g.id, g]));
+  const ringsByZone = new Map(forbiddenZones.map((z) => [z.id, buildZoneRings(z, geomById)]));
   const hits: Array<{ segmentId: string; zoneId: string; levelId: string; location: Point2D }> = [];
 
   for (const s of segments) {
     if (!s.active || s.isVerticalTransition) continue;
     const pts = getSegmentPolyline(s, nodesById);
     if (pts.length < 2) continue;
-    const mid = { x: (pts[0].x + pts[pts.length - 1].x) * 0.5, y: (pts[0].y + pts[pts.length - 1].y) * 0.5 };
     for (const z of forbiddenZones) {
       if (z.levelId !== s.levelId) continue;
-      const inside = z.geometryRefs.some((ref) => {
-        const g = geomById.get(ref);
-        return g ? pointInRawGeometry(mid, g.rawGeometry) : false;
-      });
-      if (inside) hits.push({ segmentId: s.id, zoneId: z.id, levelId: s.levelId, location: mid });
+      const hit = findPolylineInteriorHit(pts, ringsByZone.get(z.id) ?? []);
+      if (hit) hits.push({ segmentId: s.id, zoneId: z.id, levelId: s.levelId, location: hit });
     }
   }
   return hits;
