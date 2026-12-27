@@ -85,6 +85,30 @@ export interface DxfImportResult {
   detectedUnits: DrawingUnits;
 }
 
+/**
+ * Garde-fou anti-orphelins : si le niveau cible d'un import n'existe pas dans
+ * le projet récepteur (ex. assistant monté sous un ancien projet), les
+ * géométries/calques importés sont rattachés au niveau de repli plutôt que
+ * de devenir invisibles (le Canvas filtre strictement par niveau actif).
+ */
+export function sanitizeImportedLevels(
+  geometries: EntityGeometry[],
+  layers: Layer[],
+  validLevelIds: ReadonlySet<string> | readonly string[],
+  fallbackLevelId: string,
+): { geometries: EntityGeometry[]; layers: Layer[] } {
+  const valid = validLevelIds instanceof Set ? validLevelIds : new Set(validLevelIds);
+  return {
+    geometries: geometries.map((g) => (valid.has(g.levelId) ? g : { ...g, levelId: fallbackLevelId })),
+    layers: layers.map((l) => (l.levelId && valid.has(l.levelId) ? l : { ...l, levelId: fallbackLevelId })),
+  };
+}
+
+/** Premier niveau réellement importé (pour basculer l'éditeur dessus après import). */
+export function firstImportedLevelId(geometries: EntityGeometry[], layers: Layer[]): string | null {
+  return geometries[0]?.levelId ?? layers.find((l) => l.levelId)?.levelId ?? null;
+}
+
 interface ParsedPair { code: number; value: string; }
 
 function parsePairs(content: string): ParsedPair[] {

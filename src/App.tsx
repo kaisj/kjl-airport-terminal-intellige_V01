@@ -39,7 +39,7 @@ import {
   type SecurityBadgeTier,
 } from './engines/airsideSecurityEngine';
 import { computeSegmentLength } from './engines/circulationEngine';
-import type { DxfImportResult } from './engines/dxfParser';
+import { firstImportedLevelId, sanitizeImportedLevels, type DxfImportResult } from './engines/dxfParser';
 import { exportProjectJson } from './engines/exportEngine';
 import {
   createBlankProject,
@@ -871,14 +871,28 @@ export default function App() {
   }, []);
 
   const handleCompleteDxfImport = (result: DxfImportResult, autoDetectZones: boolean, newLevelsCreated: Level[]) => {
+    // Niveau effectivement importé (pour basculer l'éditeur dessus ensuite) et
+    // garde-fou anti-orphelins : aucune entité ne doit pointer vers un niveau
+    // absent du projet récepteur, sinon le Canvas (filtre par niveau actif)
+    // afficherait un plan vide alors que l'import a bien réussi.
+    const mergedLevelsPreview = [...project.levels, ...newLevelsCreated.filter((l) => !project.levels.some((p) => p.id === l.id))];
+    const validLevelIds = new Set(mergedLevelsPreview.map((l) => l.id));
+    const rawImportedLevelId = firstImportedLevelId(result.geometries, result.layers);
+    const importedLevelId = rawImportedLevelId && validLevelIds.has(rawImportedLevelId)
+      ? rawImportedLevelId
+      : mergedLevelsPreview[0]?.id ?? activeLevelId;
     commitProject((prev) => {
-      const levelsMerged = [...prev.levels, ...newLevelsCreated];
+      const levelsMerged = [...prev.levels, ...newLevelsCreated.filter((l) => !prev.levels.some((p) => p.id === l.id))];
+      const validIds = new Set(levelsMerged.map((l) => l.id));
+      const { geometries: importedGeometries, layers: importedLayers } = sanitizeImportedLevels(
+        result.geometries, result.layers, validIds, levelsMerged[0]?.id ?? importedLevelId,
+      );
       const existingGeomIds = new Set(prev.geometries.map((g) => g.id));
-      const allGeoms = [...prev.geometries, ...result.geometries];
-      const allLayers = [...prev.layers, ...result.layers];
+      const allGeoms = [...prev.geometries, ...importedGeometries];
+      const allLayers = [...prev.layers, ...importedLayers];
       const newZones = autoDetectZones
         ? convertGeometriesToZones(
-            result.geometries.filter((g) => result.candidateZoneGeomIds.includes(g.id)),
+            importedGeometries.filter((g) => result.candidateZoneGeomIds.includes(g.id)),
             allLayers, result.texts, prev.classificationRules, prev.categories, existingGeomIds
           )
         : [];
@@ -895,7 +909,17 @@ export default function App() {
         zones: mergedZones,
       };
     });
-    showToast(`DXF importé : ${result.geometries.length} entités${autoDetectZones ? ' + zones détectées' : ''}.`);
+    // Bascule immédiate sur le niveau importé (et retour au plan si l'import
+    // a été lancé depuis le gestionnaire de plans) : sinon, sur un nouveau
+    // projet vide, l'utilisateur resterait sur un niveau sans géométrie et
+    // verrait une interface vide malgré un import réussi.
+    if (importedLevelId) setActiveLevelId(importedLevelId);
+    if (activeModule === 'plans') {
+      setActiveModule('overview');
+      setOverviewMode('plan');
+    }
+    const importedLevelCode = mergedLevelsPreview.find((l) => l.id === importedLevelId)?.code;
+    showToast(`DXF importé : ${result.geometries.length} entités${autoDetectZones ? ' + zones détectées' : ''}${importedLevelCode ? ` sur ${importedLevelCode}` : ''}.`);
   };
 
   // === Gestionnaire de projets fichiers (nouveau / enregistrer / ouvrir) ===

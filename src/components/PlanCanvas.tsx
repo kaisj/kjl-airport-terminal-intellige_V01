@@ -300,6 +300,30 @@ export function PlanCanvas({
   const [vb, setVb] = useState<ViewBox>(baseViewBox);
   useEffect(() => { setVb(baseViewBox); }, [activeLevelId, project.id]);
 
+  // Refit automatique après import sur un niveau vide ou hors vue : sans cela,
+  // le viewBox reste figé sur la zone par défaut (0..120 m, niveau vide) et un
+  // plan importé ailleurs (coordonnées WCS réelles, autre origine) paraît
+  // « absent » alors qu'il est bien là. On ne recentre que si le niveau vient
+  // de recevoir ses premières géométries ou si le plan est entièrement hors
+  // de la vue courante — le pan/zoom manuel n'est jamais écrasé sinon.
+  const prevLevelGeomCountRef = useRef(0);
+  useEffect(() => {
+    const count = project.geometries.reduce((n, g) => n + (g.levelId === activeLevelId ? 1 : 0), 0);
+    const wasEmpty = prevLevelGeomCountRef.current === 0;
+    prevLevelGeomCountRef.current = count;
+    if (count === 0) return;
+    if (wasEmpty) {
+      setVb(baseViewBox);
+      return;
+    }
+    setVb((prev) => {
+      const disjoint =
+        baseViewBox.x >= prev.x + prev.w || baseViewBox.x + baseViewBox.w <= prev.x ||
+        baseViewBox.y >= prev.y + prev.h || baseViewBox.y + baseViewBox.h <= prev.y;
+      return disjoint ? baseViewBox : prev;
+    });
+  }, [baseViewBox, project.geometries, activeLevelId]);
+
   useEffect(() => {
     if (!focusPointTrigger) return;
     setVb((prev) => {
