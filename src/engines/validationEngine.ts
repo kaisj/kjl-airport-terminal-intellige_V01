@@ -3,7 +3,7 @@
  * Detects geometry, zoning, circulation, BHS, vehicle, and epistemic data issues
  * across the entire multi-level project.
  */
-import type { AirportProject, ValidationIssue } from '../schema/types';
+import type { AirportProject, ValidationIssue, Zone } from '../schema/types';
 import {
   buildRouteGeometry,
   detectCirculationCrossings,
@@ -13,7 +13,8 @@ import {
 import { analyzeBhsSystem } from './bhsEngine';
 import { analyzeTopoCoverage } from './topoTwinEngine';
 import { applyScenarioOverrides } from './scenarioEngine';
-import { runAirsideSecurityChecks } from './airsideSecurityEngine';
+import { isAirsideZone, runAirsideSecurityChecks } from './airsideSecurityEngine';
+import { detectOpenings, evaluateOpeningPlacement, openingIsControlled } from './openingEngine';
 
 export function runProjectValidation(project: AirportProject, activeScenarioId: string): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
@@ -107,7 +108,7 @@ export function runProjectValidation(project: AirportProject, activeScenarioId: 
   // Exact overlap detection (TopoTwin): real intersection area of the outlines.
   // Alert id keeps the legacy `val-ovl-<pair>` shape so persisted OPEN/RESOLVED/
   // IGNORED/ACKNOWLEDGED statuses carry over to the exact calculation.
-  const topoReport = analyzeTopoCoverage(project, { computeSharedBoundaries: false, minOverlapM2: 0.01 });
+  const topoReport = analyzeTopoCoverage(project, { computeSharedBoundaries: true, adjacencyToleranceM: 0.05, minOverlapM2: 0.01 });
   for (const pair of topoReport.overlaps) {
     if (pair.overlapM2 <= 0.05 || pair.pctOfSmaller <= 0.45) continue;
     const zA = zoneById.get(pair.zoneAId);
@@ -126,6 +127,96 @@ export function runProjectValidation(project: AirportProject, activeScenarioId: 
       descriptionEn: `Exact TopoTwin overlap: ${pair.overlapM2.toFixed(1)} m² (${(pair.pctOfSmaller * 100).toFixed(1)}% of the smaller zone).`,
       suggestedFixFr: 'Vérifier les contours (vue Couverture TopoTwin) ou fusionner logiquement (sans altérer le DWG).',
       suggestedFixEn: 'Inspect contours (TopoTwin Coverage view) or logically merge without altering the DWG.',
+      autoFixable: false, status: statusOf(id), detectedAt: now,
+    });
+  }
+
+  // 2bis. TopoTwin Openings: controlled passages on restricted/public boundaries
+  const storedOpenings = project.openings ?? [];
+  const detectedOpenings = detectOpenings(project, topoReport);
+  const categoryById = new Map(project.categories.map((c) => [c.id, c]));
+  const isPublicZone = (z: Zone) =>
+    z.accessRestriction === 'PUBLIC' || categoryById.get(z.categoryId)?.domain === 'LANDSIDE_PUBLIC';
+  const openingPairKey = (a: string, b: string | null) => [a, b ?? ''].sort().join('|');
+  const controlledPairKeys = new Set<string>();
+  for (const op of storedOpenings) {
+    if (!openingIsControlled(op)) continue;
+    if (evaluateOpeningPlacement(op, project).onBoundary) controlledPairKeys.add(openingPairKey(op.zoneAId, op.zoneBId));
+  }
+  for (const cand of detectedOpenings) {
+    if (openingIsControlled(cand)) controlledPairKeys.add(openingPairKey(cand.zoneAId, cand.zoneBId));
+  }
+
+  for (const op of storedOpenings) {
+    const zA = zoneById.get(op.zoneAId);
+    const zB = op.zoneBId ? zoneById.get(op.zoneBId) : undefined;
+    if (!zA || (op.zoneBId !== null && !zB)) {
+      const id = `val-opn-zone-${op.id}`;
+      issues.push({
+        id, code: 'OPENING_UNKNOWN_ZONE', category: 'ZONING', severity: 'warning',
+        levelId: op.levelId, targetRef: op.id, targetType: 'ZONE', locationWcs: op.position,
+        titleFr: `Ouverture sans zone valide : ${op.code}`,
+        titleEn: `Opening with unknown zone: ${op.code}`,
+        descriptionFr: `L’ouverture ${op.code} référence une zone introuvable (${op.zoneAId}${op.zoneBId ? ` / ${op.zoneBId}` : ''}).`,
+        descriptionEn: `Opening ${op.code} references a missing zone (${op.zoneAId}${op.zoneBId ? ` / ${op.zoneBId}` : ''}).`,
+        suggestedFixFr: 'Relier l’ouverture à deux zones existantes du même niveau, ou la supprimer.',
+        suggestedFixEn: 'Link the opening to two existing zones on the same level, or delete it.',
+        autoFixable: false, status: statusOf(id), detectedAt: now,
+      });
+      continue;
+    }
+    const placement = evaluateOpeningPlacement(op, project);
+    if (!placement.onBoundary) {
+      const id = `val-opn-off-${op.id}`;
+      issues.push({
+        id, code: 'OPENING_OFF_BOUNDARY', category: 'ZONING', severity: 'warning',
+        levelId: op.levelId, targetRef: op.id, targetType: 'ZONE', locationWcs: op.position,
+        titleFr: `Ouverture hors frontière : ${op.code}`,
+        titleEn: `Opening off boundary: ${op.code}`,
+        descriptionFr: `L’ouverture ${op.code} est à ${placement.distanceM.toFixed(2)} m de la frontière partagée entre ${zA.code}${zB ? ` et ${zB.code}` : ''} (tolérance 0,50 m).`,
+        descriptionEn: `Opening ${op.code} sits ${placement.distanceM.toFixed(2)} m from the shared boundary between ${zA.code}${zB ? ` and ${zB.code}` : ''} (0.50 m tolerance).`,
+        suggestedFixFr: 'Replacer l’ouverture sur la frontière commune des deux zones.',
+        suggestedFixEn: 'Move the opening onto the zones’ shared boundary.',
+        autoFixable: false, status: statusOf(id), detectedAt: now,
+      });
+    }
+    const width = op.widthMeters?.value ?? null;
+    const minWidth = op.kind === 'VEHICLE_GATE' ? 2.5 : 0.8;
+    if (width !== null && width < minWidth) {
+      const id = `val-opn-narrow-${op.id}`;
+      issues.push({
+        id, code: 'OPENING_NARROW', category: 'ZONING', severity: 'warning',
+        levelId: op.levelId, targetRef: op.id, targetType: 'ZONE', locationWcs: op.position,
+        titleFr: `Ouverture trop étroite : ${op.code}`,
+        titleEn: `Opening too narrow: ${op.code}`,
+        descriptionFr: `Largeur déclarée ${width.toFixed(2)} m < seuil ${minWidth.toFixed(1)} m pour ce type d’ouverture.`,
+        descriptionEn: `Declared width ${width.toFixed(2)} m < ${minWidth.toFixed(1)} m threshold for this opening type.`,
+        autoFixable: false, status: statusOf(id), detectedAt: now,
+      });
+    }
+  }
+
+  for (const boundary of topoReport.sharedBoundaries) {
+    if (boundary.sharedLengthM < 0.5) continue;
+    const zA = zoneById.get(boundary.zoneAId);
+    const zB = zoneById.get(boundary.zoneBId);
+    if (!zA || !zB) continue;
+    const restrictedPublicCross =
+      (isAirsideZone(zA, categoryById) && isPublicZone(zB)) || (isAirsideZone(zB, categoryById) && isPublicZone(zA));
+    if (!restrictedPublicCross) continue;
+    if (controlledPairKeys.has(openingPairKey(boundary.zoneAId, boundary.zoneBId))) continue;
+    const seg = boundary.segments[0];
+    const id = `val-opn-bnd-${openingPairKey(boundary.zoneAId, boundary.zoneBId)}`;
+    issues.push({
+      id, code: 'AIRSIDE_BOUNDARY_NO_CONTROLLED_OPENING', category: 'ZONING', severity: 'warning',
+      levelId: boundary.levelId, targetRef: boundary.zoneAId, targetType: 'ZONE',
+      locationWcs: seg ? { x: (seg[0].x + seg[1].x) / 2, y: (seg[0].y + seg[1].y) / 2 } : undefined,
+      titleFr: `Frontière sans ouverture contrôlée : ${zA.code} / ${zB.code}`,
+      titleEn: `Boundary without controlled opening: ${zA.code} / ${zB.code}`,
+      descriptionFr: `Ces zones partagent ${boundary.sharedLengthM.toFixed(1)} m de frontière, dont une restreinte et une publique, sans sas ni point de contrôle détecté ou enregistré.`,
+      descriptionEn: `These zones share ${boundary.sharedLengthM.toFixed(1)} m of boundary, one restricted and one public, with no detected or registered checkpoint/airlock.`,
+      suggestedFixFr: 'Enregistrer les ouvertures détectées (module Rapports → TopoTwin) ou créer un sas/point de contrôle sur cette frontière.',
+      suggestedFixEn: 'Register detected openings (Reports → TopoTwin) or create an airlock/checkpoint on this boundary.',
       autoFixable: false, status: statusOf(id), detectedAt: now,
     });
   }

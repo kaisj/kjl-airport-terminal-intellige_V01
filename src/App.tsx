@@ -65,6 +65,8 @@ import {
   logicalSplitZone,
   suggestCategoryId,
 } from './engines/zoneIntelligenceEngine';
+import { detectOpenings, registerDetectedOpenings } from './engines/openingEngine';
+import type { Opening } from './schema/types';
 import { DxfImportWizardModal } from './components/DxfImportWizardModal';
 import { ImportDrawingModal, type PrefilledDrawingFile } from './components/ImportDrawingModal';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
@@ -592,6 +594,39 @@ export default function App() {
           ];
       return { ...prev, progressRecords };
     });
+  };
+
+  const handleUpdateOpening = (id: string, patch: Partial<Opening>) => {
+    commitProject((prev) => ({
+      ...prev,
+      openings: (prev.openings ?? []).map((op) => (op.id === id ? { ...op, ...patch, updatedAt: new Date().toISOString() } : op)),
+    }));
+  };
+
+  const handleDeleteOpening = (id: string) => {
+    commitProject((prev) => ({ ...prev, openings: (prev.openings ?? []).filter((op) => op.id !== id) }));
+    setSelectedTargets((prev) => prev.filter((t) => !(t.kind === 'OPENING' && t.id === id)));
+  };
+
+  /** TopoTwin : enregistre les ouvertures détectées (portes/sas) non encore présentes. */
+  const handleRegisterDetectedOpenings = () => {
+    let createdCount = 0;
+    commitProject((prev) => {
+      const created = registerDetectedOpenings(prev, detectOpenings(prev));
+      createdCount = created.length;
+      if (created.length === 0) return prev;
+      return { ...prev, openings: [...(prev.openings ?? []), ...created] };
+    });
+    showToast(
+      createdCount > 0
+        ? ui.language === 'fr'
+          ? `${createdCount} ouverture(s) détectée(s) enregistrée(s) — visibles et cliquables en symbologie Couverture TopoTwin.`
+          : `${createdCount} detected opening(s) registered — visible and clickable in TopoTwin Coverage symbology.`
+        : ui.language === 'fr'
+          ? 'Aucune nouvelle ouverture détectée (toutes sont déjà enregistrées).'
+          : 'No new detected opening (all already registered).',
+      createdCount > 0 ? 'success' : 'info'
+    );
   };
 
   const handleUpdateNode = (id: string, patch: Partial<CirculationNode>) => {
@@ -1568,7 +1603,7 @@ export default function App() {
           )}
 
           {activeModule === 'reports' && (
-            <ReportsView project={project} activeLevelId={activeLevelId} activeScenarioId={activeScenarioId} svgRef={svgRef} lang={ui.language} />
+            <ReportsView project={project} activeLevelId={activeLevelId} activeScenarioId={activeScenarioId} svgRef={svgRef} lang={ui.language} onRegisterOpenings={handleRegisterDetectedOpenings} />
           )}
 
           {activeModule === 'settings' && (
@@ -1600,6 +1635,8 @@ export default function App() {
             onUpdateEquipment={handleUpdateEquipment}
             onDeleteEquipment={handleDeleteEquipment}
             onUpdateFlowLine={handleUpdateFlowLine}
+            onUpdateOpening={handleUpdateOpening}
+            onDeleteOpening={handleDeleteOpening}
             onDeleteFlowLine={handleDeleteFlowLine}
             onJumpToLevel={setActiveLevelId}
             domainFilter={domainFilter}

@@ -165,6 +165,7 @@ export function createBlankProject(name: string, options: CreateBlankProjectOpti
     categories: clone(DEFAULT_CATEGORIES),
     functions: [],
     zones: [],
+    openings: [],
     nodes: [],
     segments: [],
     routes: [],
@@ -221,7 +222,7 @@ export type ParseProjectFileResult =
 
 const CORE_ARRAY_FIELDS = ['levels', 'zones', 'drawings', 'categories', 'scenarios'] as const;
 const OPTIONAL_ARRAY_FIELDS = [
-  'layers', 'geometries', 'lots', 'functions', 'nodes', 'segments', 'routes',
+  'layers', 'geometries', 'lots', 'functions', 'openings', 'nodes', 'segments', 'routes',
   'passengerFlows', 'vehicleFlows', 'drawnFlowLines', 'equipment', 'baggageFlows',
   'simulationRuns', 'separationRules', 'classificationRules', 'constructionStatuses',
   'progressRecords', 'observations', 'layerPresets', 'validationIssues', 'auditLog',
