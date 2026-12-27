@@ -313,6 +313,9 @@ export default function App() {
       } else if (t.kind === 'EQUIPMENT') {
         const eq = proj.equipment.find((x) => x.id === t.id);
         if (eq?.code) handles.push(eq.code);
+      } else if (t.kind === 'GEOMETRY') {
+        const g = proj.geometries.find((x) => x.id === t.id);
+        if (g?.dwgHandle) handles.push(g.dwgHandle);
       }
     }
     if (handles.length > 0) {

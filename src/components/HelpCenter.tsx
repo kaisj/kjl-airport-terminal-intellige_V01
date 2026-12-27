@@ -191,6 +191,7 @@ export function HelpCenter({ open, onClose, activeModule, onStartTour, lang }: H
               {[
                 { key: 'Ctrl + Z / Y', desc: lang === 'fr' ? 'Annuler / Rétablir' : 'Undo / Redo' },
                 { key: 'Shift + Clic', desc: lang === 'fr' ? 'Sélection multiple de zones' : 'Multi-select zones' },
+                { key: 'Tab / Maj+Tab', desc: lang === 'fr' ? 'Basculer la sélection entre objets superposés (plusieurs couches au même point)' : 'Cycle selection between stacked objects (several layers at the same point)' },
                 { key: 'Molette', desc: lang === 'fr' ? 'Zoom fluide sur le plan SVG' : 'Smooth SVG zoom' },
                 { key: 'Échap', desc: lang === 'fr' ? 'Fermer les fenêtres / menus' : 'Close popovers & modals' },
               ].map((s) => (

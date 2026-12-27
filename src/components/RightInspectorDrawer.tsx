@@ -227,8 +227,8 @@ export function RightInspectorDrawer({
         <p className="text-xs font-semibold studio-ink">{lang === 'fr' ? 'Aucune sélection' : 'Nothing selected'}</p>
         <p className="text-[11px] studio-ink-muted mt-1 leading-relaxed">
           {lang === 'fr'
-            ? 'Cliquez sur une zone, un nœud, un segment ou un équipement BHS pour afficher et éditer ses propriétés.'
-            : 'Click any zone, node, segment, or BHS equipment to inspect and edit its properties.'}
+            ? 'Cliquez sur une zone, un nœud, un segment ou un équipement BHS pour afficher et éditer ses propriétés. Plusieurs objets superposés au même endroit ? Tab (Maj+Tab) bascule la sélection entre eux.'
+            : 'Click any zone, node, segment, or BHS equipment to inspect and edit its properties. Several objects stacked at the same spot? Tab (Shift+Tab) cycles the selection between them.'}
         </p>
       </aside>
     );
@@ -1073,6 +1073,60 @@ export function RightInspectorDrawer({
               {lang === 'fr' ? 'Supprimer cette ligne de flux' : 'Delete flow line'}
             </button>
           )}
+        </div>
+      </aside>
+    );
+  }
+
+  // GEOMETRY (entité CAD d'arrière-plan importée, lecture seule)
+  if (primary.kind === 'GEOMETRY') {
+    const geom = project.geometries.find((g) => g.id === primary.id);
+    if (!geom) return null;
+    const layer = project.layers.find((l) => l.id === geom.layerId);
+    const level = project.levels.find((l) => l.id === geom.levelId);
+    const rows: Array<[string, string]> = [
+      [lang === 'fr' ? 'Couche CAD' : 'CAD layer', layer ? `${layer.name}${layer.category ? ` · ${layer.category}` : ''}` : geom.layerId],
+      [lang === 'fr' ? 'Type d’entité' : 'Entity type', geom.entityType],
+      ['Handle DWG', geom.dwgHandle],
+      [lang === 'fr' ? 'Niveau' : 'Level', level ? `${level.code} — ${level.name}` : geom.levelId],
+      [lang === 'fr' ? 'Surface' : 'Area', geom.isClosed ? `${geom.areaMeters2.toFixed(2)} m²` : '—'],
+      [lang === 'fr' ? 'Périmètre / longueur' : 'Perimeter / length', `${geom.perimeterMeters.toFixed(2)} m`],
+      [lang === 'fr' ? 'Centroïde' : 'Centroid', `X ${geom.centroid.x.toFixed(2)} · Y ${geom.centroid.y.toFixed(2)} m`],
+      ['BBox', `X ${geom.bbox.minX.toFixed(1)}…${geom.bbox.maxX.toFixed(1)} · Y ${geom.bbox.minY.toFixed(1)}…${geom.bbox.maxY.toFixed(1)} m`],
+      [lang === 'fr' ? 'Couleur (vraie / ACI)' : 'Color (true / ACI)', `${geom.trueColorHex} · ${geom.aciColor}`],
+      [lang === 'fr' ? 'État de synchro' : 'Sync state', geom.syncStatus],
+    ];
+    if (geom.textValue) rows.push([lang === 'fr' ? 'Texte' : 'Text', geom.textValue]);
+    if (geom.blockName) rows.push(['Bloc', geom.blockName]);
+    return (
+      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+        <div className="px-4 py-3 border-b studio-border flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-bold studio-ink flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0 border studio-border" style={{ backgroundColor: geom.trueColorHex }} />
+              <span className="truncate">{layer?.name ?? geom.entityType}</span>
+            </div>
+            <div className="text-[10px] studio-ink-muted truncate">
+              {geom.entityType} · {geom.dwgHandle}
+              {geom.isClosed ? ` · ${geom.areaMeters2.toFixed(1)} m²` : ''}
+            </div>
+          </div>
+          <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+          <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-2 text-[11px] leading-relaxed studio-ink-2">
+            {lang === 'fr'
+              ? 'Géométrie en lecture seule (miroir du plan DWG/DXF importé). Objets superposés au même endroit : Tab / Maj+Tab pour basculer la sélection.'
+              : 'Read-only geometry (mirror of the imported DWG/DXF). Objects stacked at the same spot: Tab / Shift+Tab to cycle the selection.'}
+          </div>
+          <dl className="space-y-1.5">
+            {rows.map(([label, value]) => (
+              <div key={label} className="flex items-start justify-between gap-3 rounded-lg border studio-border studio-surface-alt px-2.5 py-1.5">
+                <dt className="text-[10px] font-semibold uppercase tracking-wide studio-ink-muted shrink-0">{label}</dt>
+                <dd className="font-mono text-[11px] studio-ink text-right break-words">{value}</dd>
+              </div>
+            ))}
+          </dl>
         </div>
       </aside>
     );

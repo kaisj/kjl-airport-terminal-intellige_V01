@@ -64,6 +64,7 @@ import {
   isAirsideZone,
   type SecurityBadgeTier,
 } from '../engines/airsideSecurityEngine';
+import { collectPickStackAtPoint, cyclePickTarget, pickTargetKey } from '../engines/selectionPick';
 import { FlowLineRenderer } from './canvas/FlowLineRenderer';
 import { FlowProcessSidebar } from './canvas/FlowProcessSidebar';
 import { VerticalCirculationTable } from './canvas/VerticalCirculationTable';
@@ -91,7 +92,7 @@ export type CanvasTool =
 export type SymbologyMode = 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP';
 
 export interface SelectionTarget {
-  kind: 'ZONE' | 'NODE' | 'SEGMENT' | 'EQUIPMENT' | 'ISSUE' | 'FLOW_LINE';
+  kind: 'ZONE' | 'NODE' | 'SEGMENT' | 'EQUIPMENT' | 'ISSUE' | 'FLOW_LINE' | 'GEOMETRY';
   id: string;
   multi?: boolean;
 }
@@ -217,6 +218,24 @@ export function PlanCanvas({
     dy: number;
   } | null>(null);
   const dragEntityMovedRef = useRef(false);
+
+  // Cyclage de sélection (Tab) : pile des objets superposés au dernier point
+  // cliqué/survolé, du premier plan vers l'arrière-plan (voir selectionPick).
+  const [pickStack, setPickStack] = useState<{
+    point: Point2D;
+    toleranceMeters: number;
+    candidates: SelectionTarget[];
+    index: number;
+  } | null>(null);
+  const pickStackRef = useRef(pickStack);
+  pickStackRef.current = pickStack;
+  const cursorWcsRef = useRef<Point2D | null>(null);
+  cursorWcsRef.current = cursorWcs;
+  const cycleSelectionRef = useRef<(direction: 1 | -1) => boolean>(() => false);
+
+  // La pile n'a de sens que pour le niveau/projet/outils courants.
+  useEffect(() => { setPickStack(null); }, [activeLevelId, project.id]);
+  useEffect(() => { if (tool !== 'select') setPickStack(null); }, [tool]);
 
   // CAD snapping & drawing studio state
   const [snapSettings, setSnapSettings] = useState<SnapSettings>(DEFAULT_SNAP_SETTINGS);
@@ -453,6 +472,7 @@ export function PlanCanvas({
     rectDraggingRef.current = false;
     setMeasurePts([]);
     setConnectStartNodeId(null);
+    setPickStack(null);
     setTool('select');
   }, []);
 
@@ -470,6 +490,10 @@ export function PlanCanvas({
       } else if (e.key === 'Backspace' && draftPts.length > 0 && (tool === 'draw-zone-poly' || tool === 'draw-flow-line')) {
         e.preventDefault();
         setDraftPts((prev) => prev.slice(0, -1));
+      } else if (e.key === 'Tab' && tool === 'select' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Cyclage entre les objets superposés au point cliqué/survolé.
+        // Sans candidat, on laisse le focus circuler normalement.
+        if (cycleSelectionRef.current(e.shiftKey ? -1 : 1)) e.preventDefault();
       } else if (e.key === 'o' || e.key === 'O') {
         setSnapSettings((prev) => ({ ...prev, ortho: !prev.ortho }));
       } else if (e.key === 's' || e.key === 'S') {
@@ -686,6 +710,125 @@ export function PlanCanvas({
     zoomBy(e.deltaY > 0 ? 1.15 : 0.87, e.clientX, e.clientY);
   };
 
+  const isFlowRelevant = (segDomain: string) => {
+    if (segDomain === 'LANDSIDE') return visibility.landside;
+    if (segDomain === 'AIRSIDE') return visibility.airside;
+    if (segDomain === 'VEHICLE') return visibility.vehicles;
+    if (segDomain === 'BHS') return visibility.bhs;
+    return true;
+  };
+
+  /** Tolérance de touché du cyclage de sélection, convertie depuis ~10 px écran. */
+  const pickToleranceMeters = (): number => {
+    const svg = svgRef.current;
+    if (!svg) return 1;
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return 1;
+    const metersPerPixel = Math.max(vb.w / rect.width, vb.h / rect.height);
+    return Math.max(0.35, Math.min(12, metersPerPixel * 10));
+  };
+
+  /** Pile des objets superposés à un point WCS (premier plan → arrière-plan). */
+  const computePickStackAt = (pt: Point2D): SelectionTarget[] =>
+    collectPickStackAtPoint(project, {
+      point: pt,
+      toleranceMeters: pickToleranceMeters(),
+      activeLevelId,
+      visibility,
+      zones: levelZones,
+      segments: levelSegments,
+      equipment: levelEquipment,
+      nodes: levelNodes,
+      flowLines: levelFlowLines,
+      nodeById,
+      geomById,
+      isFlowRelevant,
+    });
+
+  /** Enregistre la pile superposée au clic pour permettre le cyclage Tab. */
+  const registerPickSelection = (target: SelectionTarget, e: { clientX: number; clientY: number }) => {
+    const pt = clientToWcs(e.clientX, e.clientY);
+    if (!pt) return;
+    const candidates = computePickStackAt(pt);
+    const idx = candidates.findIndex((c) => c.kind === target.kind && c.id === target.id);
+    const stackCandidates = idx >= 0 ? candidates : [target, ...candidates];
+    setPickStack({
+      point: pt,
+      toleranceMeters: pickToleranceMeters(),
+      candidates: stackCandidates,
+      index: Math.max(0, idx),
+    });
+  };
+
+  /**
+   * Tab / Maj+Tab : passe à l'objet superposé suivant/précédent au point
+   * cliqué — ou, si le curseur a bougé depuis, au point survolé.
+   * Retourne true si la touche a été consommée par le cyclage.
+   */
+  const cycleSelection = (direction: 1 | -1): boolean => {
+    if (tool !== 'select') return false;
+    let stack = pickStackRef.current;
+    const cursor = cursorWcsRef.current;
+    const movedAway = cursor && (!stack || Math.hypot(cursor.x - stack.point.x, cursor.y - stack.point.y) > Math.max(2 * stack.toleranceMeters, 1.5));
+    if (cursor && movedAway) {
+      const candidates = computePickStackAt(cursor);
+      if (candidates.length === 0) {
+        if (stack) setPickStack(null);
+        return false;
+      }
+      stack = { point: cursor, toleranceMeters: pickToleranceMeters(), candidates, index: -1 };
+    }
+    if (!stack || stack.candidates.length === 0) return false;
+    const current: SelectionTarget | null =
+      selectedTargets.length === 1
+        ? selectedTargets[0]
+        : stack.index >= 0 && stack.index < stack.candidates.length
+          ? stack.candidates[stack.index]
+          : null;
+    const next = cyclePickTarget(stack.candidates, current, direction);
+    if (!next) return false;
+    const nextIndex = stack.candidates.findIndex((c) => pickTargetKey(c) === pickTargetKey(next));
+    setPickStack({ ...stack, index: nextIndex });
+    onSelect({ kind: next.kind, id: next.id } as SelectionTarget);
+    return true;
+  };
+  cycleSelectionRef.current = cycleSelection;
+
+  /** Libellé lisible d'un candidat de la pile (pastille de cyclage). */
+  const describePickTarget = (t: SelectionTarget): string => {
+    switch (t.kind) {
+      case 'ZONE': {
+        const z = project.zones.find((x) => x.id === t.id);
+        return z ? `${lang === 'fr' ? 'Zone' : 'Zone'} ${z.code}` : 'Zone';
+      }
+      case 'NODE': {
+        const n = nodeById.get(t.id);
+        return n ? `${lang === 'fr' ? 'Nœud' : 'Node'} ${n.code}` : 'Node';
+      }
+      case 'SEGMENT': {
+        const s = levelSegments.find((x) => x.id === t.id) ?? project.segments.find((x) => x.id === t.id);
+        return s ? `${lang === 'fr' ? 'Segment' : 'Segment'} ${s.code}` : 'Segment';
+      }
+      case 'EQUIPMENT': {
+        const eq = levelEquipment.find((x) => x.id === t.id);
+        return eq ? `${lang === 'fr' ? 'Équipement' : 'Equipment'} ${eq.code}` : 'Equipment';
+      }
+      case 'FLOW_LINE': {
+        const fl = levelFlowLines.find((x) => x.id === t.id);
+        return fl ? `${lang === 'fr' ? 'Flux' : 'Flow'} ${fl.code}` : 'Flow line';
+      }
+      case 'ISSUE': {
+        const iss = project.validationIssues.find((x) => x.id === t.id);
+        return iss ? `${lang === 'fr' ? 'Anomalie' : 'Issue'} ${iss.code}` : 'Issue';
+      }
+      case 'GEOMETRY': {
+        const g = geomById.get(t.id);
+        const layer = g ? project.layers.find((l) => l.id === g.layerId) : undefined;
+        return `${lang === 'fr' ? 'Géométrie CAD' : 'CAD geometry'}${layer ? ` · ${layer.name}` : ''}${g ? ` · ${g.entityType}` : ''}`;
+      }
+    }
+  };
+
   const snapWcsPoint = useCallback((raw: Point2D): SnapResult => {
     const anchor =
       rectStart ?? (draftPts.length > 0 ? draftPts[draftPts.length - 1] : null);
@@ -773,7 +916,18 @@ export function PlanCanvas({
     } else if (tool === 'place-bhs' && pendingBhsType) {
       onPlaceBhsEquipment(pendingBhsType, rawPt);
     } else if (tool === 'select' && e.target === svgRef.current) {
-      onSelect(null);
+      // Clic sur le fond apparent : une géométrie CAD d'arrière-plan (trait
+      // seul, pointer-events désactivés) ou une forme fermée peut en fait
+      // recouvrir ce point. On sélectionne alors le premier plan de la pile
+      // superposée (atteignable ensuite au Tab), sinon on désélectionne.
+      const candidates = computePickStackAt(rawPt);
+      if (candidates.length > 0) {
+        setPickStack({ point: rawPt, toleranceMeters: pickToleranceMeters(), candidates, index: 0 });
+        onSelect({ kind: candidates[0].kind, id: candidates[0].id });
+      } else {
+        onSelect(null);
+        setPickStack(null);
+      }
       setConnectStartNodeId(null);
     }
   };
@@ -918,14 +1072,6 @@ export function PlanCanvas({
   const activeLevel = project.levels.find((l) => l.id === activeLevelId);
   const scaleMeters = vb.w > 220 ? 50 : vb.w > 100 ? 20 : vb.w > 40 ? 10 : 5;
 
-  const isFlowRelevant = (segDomain: string) => {
-    if (segDomain === 'LANDSIDE') return visibility.landside;
-    if (segDomain === 'AIRSIDE') return visibility.airside;
-    if (segDomain === 'VEHICLE') return visibility.vehicles;
-    if (segDomain === 'BHS') return visibility.bhs;
-    return true;
-  };
-
   return (
     <div className="relative flex-1 min-w-0 h-full overflow-hidden studio-canvas-bg select-none">
       {/* Main Native Vector SVG Canvas */}
@@ -974,17 +1120,21 @@ export function PlanCanvas({
         {/* Layer 1: Read-only Architectural / CAD Background Entities */}
         {visibility.dwgGeometry && (
           <g opacity={project.graphicStyle.backgroundOpacity} pointerEvents="none">
-            {levelBgGeoms.map((g: EntityGeometry) => (
-              <path
-                key={g.id}
-                d={g.svgPath}
-                fill="none"
-                stroke={theme === 'dark' ? '#475569' : g.trueColorHex}
-                strokeWidth={g.strokeWidth ?? 0.5}
-                strokeDasharray={g.dashArray}
-                opacity={g.opacity ?? 0.75}
-              />
-            ))}
+            {levelBgGeoms.map((g: EntityGeometry) => {
+              const isSelGeom = selectedIds.has(`GEOMETRY:${g.id}`);
+              const inPickStack = !!pickStack && pickStack.candidates.some((c) => c.kind === 'GEOMETRY' && c.id === g.id);
+              return (
+                <path
+                  key={g.id}
+                  d={g.svgPath}
+                  fill="none"
+                  stroke={isSelGeom ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : inPickStack ? '#F59E0B' : theme === 'dark' ? '#475569' : g.trueColorHex}
+                  strokeWidth={isSelGeom ? Math.max(1.1, (g.strokeWidth ?? 0.5) * 2) : inPickStack ? Math.max(0.9, (g.strokeWidth ?? 0.5) * 1.6) : g.strokeWidth ?? 0.5}
+                  strokeDasharray={isSelGeom ? undefined : inPickStack ? '2.5 1.5' : g.dashArray}
+                  opacity={isSelGeom || inPickStack ? 1 : g.opacity ?? 0.75}
+                />
+              );
+            })}
           </g>
         )}
 
@@ -1044,6 +1194,8 @@ export function PlanCanvas({
                     e.stopPropagation();
                     if (dragEntityMovedRef.current) return;
                     onSelect({ kind: 'ZONE', id: z.id }, e.shiftKey);
+                    if (e.shiftKey) setPickStack(null); // sélection multiple : pas de cyclage
+                    else registerPickSelection({ kind: 'ZONE', id: z.id }, e);
                   }}
                   className={`${isDraggingThisZone ? 'cursor-grabbing' : tool === 'select' && onMoveZone ? 'cursor-grab' : 'cursor-pointer'} transition-opacity`}
                 >
@@ -1223,7 +1375,7 @@ export function PlanCanvas({
               project.graphicStyle.flowColors.public;
 
             return (
-              <g key={seg.id} onClick={(e) => { if (tool !== 'select') return; e.stopPropagation(); onSelect({ kind: 'SEGMENT', id: seg.id }); }} className="cursor-pointer">
+              <g key={seg.id} onClick={(e) => { if (tool !== 'select') return; e.stopPropagation(); onSelect({ kind: 'SEGMENT', id: seg.id }); registerPickSelection({ kind: 'SEGMENT', id: seg.id }, e); }} className="cursor-pointer">
                 <path d={d} fill="none" stroke="transparent" strokeWidth={3.5} />
                 <path
                   d={d}
@@ -1258,7 +1410,7 @@ export function PlanCanvas({
                 <g
                   key={eq.id}
                   transform={`translate(${eq.position.x}, ${-eq.position.y}) rotate(${eq.rotationDeg})`}
-                  onClick={(e) => { if (tool !== 'select') return; e.stopPropagation(); onSelect({ kind: 'EQUIPMENT', id: eq.id }); }}
+                  onClick={(e) => { if (tool !== 'select') return; e.stopPropagation(); onSelect({ kind: 'EQUIPMENT', id: eq.id }); registerPickSelection({ kind: 'EQUIPMENT', id: eq.id }, e); }}
                   className="cursor-pointer"
                 >
                   <rect
@@ -1301,6 +1453,7 @@ export function PlanCanvas({
                 if (tool !== 'select') return;
                 e.stopPropagation();
                 onSelect({ kind: 'FLOW_LINE', id: fl.id });
+                registerPickSelection({ kind: 'FLOW_LINE', id: fl.id }, e);
               }}
             />
           ))}
@@ -1379,7 +1532,10 @@ export function PlanCanvas({
                     }
                     return;
                   }
-                  if (tool === 'select') onSelect({ kind: 'NODE', id: n.id });
+                  if (tool === 'select') {
+                    onSelect({ kind: 'NODE', id: n.id });
+                    registerPickSelection({ kind: 'NODE', id: n.id }, e);
+                  }
                 }}
                 onDoubleClick={(e) => {
                   if (targetLvId) { e.stopPropagation(); onJumpToLevel(targetLvId); }
@@ -1464,7 +1620,7 @@ export function PlanCanvas({
                 <g
                   key={iss.id}
                   transform={`translate(${pt.x}, ${-pt.y})`}
-                  onClick={(e) => { e.stopPropagation(); onSelect({ kind: 'ISSUE', id: iss.id }); }}
+                  onClick={(e) => { e.stopPropagation(); onSelect({ kind: 'ISSUE', id: iss.id }); registerPickSelection({ kind: 'ISSUE', id: iss.id }, e); }}
                   className="cursor-pointer"
                 >
                   <circle r={3.1} fill={col} fillOpacity={0.2} stroke={col} strokeWidth={0.55} className="kjl-congestion-pulse" />
@@ -1663,7 +1819,7 @@ export function PlanCanvas({
       {/* Top-Left Floating CAD Tool Dock */}
       <div className="absolute top-3 left-3 flex items-center gap-0.5 p-1 rounded-xl border studio-border studio-glass shadow-lg z-10 max-w-[calc(100%-170px)] overflow-x-auto">
         {[
-          { id: 'select' as CanvasTool, icon: <MousePointer2 className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélectionner' : 'Select' },
+          { id: 'select' as CanvasTool, icon: <MousePointer2 className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélectionner (Tab : basculer entre objets superposés)' : 'Select (Tab: cycle stacked objects)' },
           { id: 'pan' as CanvasTool, icon: <Hand className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Déplacer (Pan)' : 'Pan' },
           { id: 'measure-dist' as CanvasTool, icon: <Ruler className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Mesurer distance' : 'Measure distance' },
           { id: 'measure-area' as CanvasTool, icon: <Square className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Mesurer surface' : 'Measure area' },
@@ -1865,6 +2021,20 @@ export function PlanCanvas({
           <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
           <span>{dragEntity.kind === 'ZONE' ? (lang === 'fr' ? 'Déplacement zone' : 'Moving zone') : (lang === 'fr' ? 'Déplacement nœud' : 'Moving node')}</span>
           <span className="text-sky-300">ΔX {dragEntity.dx >= 0 ? '+' : ''}{dragEntity.dx.toFixed(1)}m · ΔY {dragEntity.dy >= 0 ? '+' : ''}{dragEntity.dy.toFixed(1)}m</span>
+        </div>
+      )}
+
+      {/* Selection Cycling Pill (Tab) : objets superposés au point */}
+      {!dragEntity && pickStack && pickStack.candidates.length > 1 && tool === 'select' && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-amber-500 text-slate-950 border border-amber-300 shadow-lg text-[11px] font-semibold flex items-center gap-2 z-20 pointer-events-none max-w-[92%]">
+          <Layers className="w-3.5 h-3.5 shrink-0" />
+          <span className="whitespace-nowrap">
+            {lang === 'fr' ? 'Objets superposés' : 'Stacked objects'} {pickStack.index + 1}/{pickStack.candidates.length}
+          </span>
+          <span className="font-mono font-bold truncate">
+            {describePickTarget(pickStack.candidates[pickStack.index] ?? pickStack.candidates[0])}
+          </span>
+          <span className="opacity-70 whitespace-nowrap">Tab · ⇧Tab</span>
         </div>
       )}
 
