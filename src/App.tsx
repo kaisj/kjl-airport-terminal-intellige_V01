@@ -1360,6 +1360,8 @@ export default function App() {
         onRedo={handleRedo}
         mouseMoveEnabled={ui.mouseMoveEnabled}
         onChangeMouseMoveEnabled={(enabled) => setUi((u) => ({ ...u, mouseMoveEnabled: enabled }))}
+        snapEnabled={ui.snapEnabled}
+        onChangeSnapEnabled={(enabled) => setUi((u) => ({ ...u, snapEnabled: enabled }))}
         domainFilter={domainFilter}
         badgeTierFilter={badgeTierFilter}
         selectedZoneCode={selectedZone?.code}
@@ -1468,6 +1470,8 @@ export default function App() {
               onSelect={handleSelectTarget}
               onSelectMany={handleSelectManyTargets}
               mouseMoveEnabled={ui.mouseMoveEnabled}
+              snapEnabled={ui.snapEnabled}
+              onChangeSnapEnabled={(enabled) => setUi((u) => ({ ...u, snapEnabled: enabled }))}
               onJumpToLevel={setActiveLevelId}
               pendingBhsType={pendingBhsType}
               onPlaceNode={handlePlaceNode}

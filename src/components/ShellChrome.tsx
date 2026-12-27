@@ -17,6 +17,7 @@ import {
   LayoutDashboard,
   Lock,
   Luggage,
+  Magnet,
   Move,
   PanelLeft,
   PanelRight,
@@ -97,6 +98,9 @@ interface TopCommandBarProps {
   /** Case « Déplacer zones » : autorise (ou verrouille) le glisser-déplacer souris des zones/nœuds. */
   mouseMoveEnabled: boolean;
   onChangeMouseMoveEnabled: (enabled: boolean) => void;
+  /** Case « Accrochage » : interrupteur maître du système d'accrochage CAD (tracé + édition de poignées). */
+  snapEnabled: boolean;
+  onChangeSnapEnabled: (enabled: boolean) => void;
   domainFilter: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
   badgeTierFilter?: 'ALL' | SecurityBadgeTier;
   selectedZoneCode?: string;
@@ -119,6 +123,7 @@ export function TopCommandBar({
   leftOpen, onToggleLeft, rightOpen, onToggleRight,
   canUndo, canRedo, onUndo, onRedo,
   mouseMoveEnabled, onChangeMouseMoveEnabled,
+  snapEnabled, onChangeSnapEnabled,
   domainFilter, badgeTierFilter = 'ALL', selectedZoneCode, selectedZoneCount = 0, selectedAirsideCount = 0, selectedLandsideCount = 0,
   onToggleDomainFilter, onSetDomainFilter, onSetBadgeTierFilter,
 }: TopCommandBarProps) {
@@ -431,8 +436,26 @@ export function TopCommandBar({
         </div>
       </div>
 
-      {/* Right: Déplacer zones (case), Undo/Redo, Live CAD Switcher, QA, Help, Lang, Theme, Inspector */}
+      {/* Right: Accrochage (case), Déplacer zones (case), Undo/Redo, Live CAD Switcher, QA, Help, Lang, Theme, Inspector */}
       <div className="flex items-center gap-1.5 shrink-0">
+        <label
+          title={lang === 'fr'
+            ? 'Accrochage aux éléments du dessin (sommets des zones et du DWG, nœuds, milieux de côtés, grille) — actif pour le tracé comme pour l’édition des poignées (double-clic). Touche S pour basculer.'
+            : 'Snap to drawing elements (zone and DWG vertices, nodes, edge midpoints, grid) — active for drawing and handle editing (double-click). Press S to toggle.'}
+          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border cursor-pointer select-none transition-colors ${snapEnabled ? 'border-sky-600/40 bg-sky-600/10' : 'studio-border studio-surface-alt'}`}
+        >
+          <input
+            type="checkbox"
+            checked={snapEnabled}
+            onChange={(e) => onChangeSnapEnabled(e.target.checked)}
+            className="w-3.5 h-3.5 accent-sky-600 cursor-pointer shrink-0"
+          />
+          <Magnet className={`w-3.5 h-3.5 shrink-0 ${snapEnabled ? 'text-sky-600 dark:text-sky-400' : 'studio-ink-2'}`} />
+          <span className={`hidden xl:inline text-[10.5px] font-semibold whitespace-nowrap ${snapEnabled ? 'text-sky-700 dark:text-sky-300' : 'studio-ink-2'}`}>
+            {lang === 'fr' ? 'Accrochage' : 'Snap'}
+          </span>
+        </label>
+
         <label
           title={lang === 'fr'
             ? 'Déplacement par souris des zones et nœuds sur le plan. Décochez pour verrouiller les positions (évite les déplacements accidentels lors des sélections).'

@@ -16,6 +16,8 @@ export interface UiPreferences {
   railExpanded: boolean;
   /** Déplacement souris des zones/nœuds sur le plan (case à cocher barre supérieure). */
   mouseMoveEnabled: boolean;
+  /** Interrupteur maître d'accrochage CAD (sommets, nœuds, milieux, grille) — tracé et édition de poignées. */
+  snapEnabled: boolean;
 }
 
 export const DEFAULT_UI_PREFS: UiPreferences = {
@@ -25,6 +27,7 @@ export const DEFAULT_UI_PREFS: UiPreferences = {
   rightDrawerOpen: false,
   railExpanded: false,
   mouseMoveEnabled: true,
+  snapEnabled: true,
 };
 
 export function loadUiPrefs(): UiPreferences {

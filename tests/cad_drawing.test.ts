@@ -8,6 +8,7 @@ import {
   computeSnapPoint,
   instantiateFlowTemplate,
   polygonAreaAndPerimeter,
+  snapToleranceMeters,
 } from '../src/engines/cadDrawingEngine';
 import type { CirculationNode, EntityGeometry } from '../src/schema/types';
 import { createEntityGeometry } from '../src/engines/geometryEngine';
@@ -101,6 +102,46 @@ describe('cadDrawingEngine', () => {
     );
     expect(freeRes.kind).toBe('NONE');
     expect(freeRes.point).toEqual({ x: 3.14, y: 5.92 });
+  });
+
+  it('snaps dragged handles to other geometries vertices/midpoints within a pixel-sized tolerance', () => {
+    // Scénario édition de poignées : la géométrie éditée est exclue des
+    // candidats ; l'ouverture vient de snapToleranceMeters (ci-dessous).
+    const tol = snapToleranceMeters(800, 500, 1600, 1000, 12, 3.2); // 0,5 m/px -> 6 m
+    expect(tol).toBeCloseTo(6, 6);
+    const settings = { ...DEFAULT_SNAP_SETTINGS, snapToGrid: false, toleranceMeters: tol };
+
+    // Curseur à ~1,4 m du sommet (20,0) du rectangle voisin -> accroché.
+    const vert = computeSnapPoint({ x: 20.8, y: 1.2 }, settings, {
+      nodes: [], geometries: [sampleGeom], flowLines: [],
+    });
+    expect(vert.kind).toBe('VERTEX');
+    expect(vert.point).toEqual({ x: 20, y: 0 });
+
+    // Curseur à ~3,2 m du milieu du côté droit (20,5) -> accroché « MILIEU ».
+    const mid = computeSnapPoint({ x: 23, y: 5.6 }, settings, {
+      nodes: [], geometries: [sampleGeom], flowLines: [],
+    });
+    expect(mid.kind).toBe('MIDPOINT');
+    expect(mid.point).toEqual({ x: 20, y: 5 });
+
+    // Au-delà de l'ouverture et grille coupée -> mouvement libre (NONE).
+    const far = computeSnapPoint({ x: 60, y: 40 }, settings, {
+      nodes: [], geometries: [sampleGeom], flowLines: [],
+    });
+    expect(far.kind).toBe('NONE');
+    expect(far.point).toEqual({ x: 60, y: 40 });
+  });
+
+  it('sizes the snap aperture in screen pixels (constant on screen at any zoom or coordinate scale)', () => {
+    // Vue plan entier métrique (800 m / 1600 px) : 12 px = 6 m.
+    expect(snapToleranceMeters(800, 500, 1600, 1000)).toBeCloseTo(6, 6);
+    // Même plan en unités mm (800 000 / 1600 px) : 12 px à l'écran également.
+    expect(snapToleranceMeters(800_000, 500_000, 1600, 1000)).toBeCloseTo(6000, 6);
+    // Zoom avant (40 m) : toujours 12 px.
+    expect(snapToleranceMeters(40, 25, 1600, 1000)).toBeCloseTo(0.3, 6);
+    // Rect inconnu (premier rendu) : repli métrique borné.
+    expect(snapToleranceMeters(800, 500, 0, 0)).toBeCloseTo(3.2, 6);
   });
 
   it('builds SVG paths for straight, orthogonal, rounded, and bezier routing modes (Y inverted)', () => {
