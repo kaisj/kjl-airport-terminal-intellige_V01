@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
+  ChevronDown,
   Crosshair,
   FastForward,
   GitCommitHorizontal,
@@ -165,6 +166,8 @@ interface PlanCanvasProps {
   showSelectedZoneRestrictions?: boolean;
   onMoveZone?: (zoneId: string, dx: number, dy: number) => void;
   onMoveNode?: (nodeId: string, pos: Point2D) => void;
+  /** Case « Déplacer zones » (barre supérieure) : false = positions verrouillées, le glisser ne déplace plus rien. */
+  mouseMoveEnabled?: boolean;
 }
 
 interface ViewBox { x: number; y: number; w: number; h: number; }
@@ -206,13 +209,29 @@ export function PlanCanvas({
   isPlaying, onTogglePlay, onStopAnim, animSpeed, onChangeAnimSpeed,
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
   timelineMaxSec = 60, showTimelineBar, domainFilter = 'ALL', badgeTierFilter = 'ALL', showSelectedZoneRestrictions = true,
-  onMoveZone, onMoveNode,
+  onMoveZone, onMoveNode, mouseMoveEnabled = true,
 }: PlanCanvasProps) {
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
   const svgRef = svgRefExternal ?? internalSvgRef;
   const particleLayerRef = useRef<SVGGElement | null>(null);
   const [tool, setTool] = useState<CanvasTool>('select');
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const presetsRef = useRef<HTMLDivElement | null>(null);
+  // Fermeture du menu « Vues » au clic extérieur / Échap (le panneau est
+  // épinglé hors du conteneur scrollable du dock : plus de clipping).
+  useEffect(() => {
+    if (!presetsOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (presetsRef.current && !presetsRef.current.contains(e.target as Node)) setPresetsOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setPresetsOpen(false); };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [presetsOpen]);
   const [processPanelOpen, setProcessPanelOpen] = useState(false);
   const [verticalTableOpen, setVerticalTableOpen] = useState(false);
   const [connectStartNodeId, setConnectStartNodeId] = useState<string | null>(null);
@@ -1305,7 +1324,7 @@ export function PlanCanvas({
                   onMouseEnter={() => setHoverZone(z)}
                   onMouseLeave={() => setHoverZone(null)}
                   onPointerDown={(e) => {
-                    if (tool !== 'select' || !onMoveZone || e.button !== 0) return;
+                    if (tool !== 'select' || !onMoveZone || !mouseMoveEnabled || e.button !== 0) return;
                     const pt = clientToWcs(e.clientX, e.clientY);
                     if (!pt) return;
                     e.stopPropagation();
@@ -1327,7 +1346,7 @@ export function PlanCanvas({
                     if (e.shiftKey) setPickStack(null); // sélection multiple : pas de cyclage
                     else registerPickSelection({ kind: 'ZONE', id: z.id }, e);
                   }}
-                  className={`${isDraggingThisZone ? 'cursor-grabbing' : tool === 'select' && onMoveZone ? 'cursor-grab' : 'cursor-pointer'} transition-opacity`}
+                  className={`${isDraggingThisZone ? 'cursor-grabbing' : tool === 'select' && onMoveZone && mouseMoveEnabled ? 'cursor-grab' : 'cursor-pointer'} transition-opacity`}
                 >
                   {z.geometryRefs.map((ref) => {
                     const g = geomById.get(ref);
@@ -1636,7 +1655,7 @@ export function PlanCanvas({
                 key={n.id}
                 transform={`translate(${nodeX}, ${-nodeY})`}
                 onPointerDown={(e) => {
-                  if (tool !== 'select' || !onMoveNode || e.button !== 0) return;
+                  if (tool !== 'select' || !onMoveNode || !mouseMoveEnabled || e.button !== 0) return;
                   const pt = clientToWcs(e.clientX, e.clientY);
                   if (!pt) return;
                   e.stopPropagation();
@@ -1670,7 +1689,7 @@ export function PlanCanvas({
                 onDoubleClick={(e) => {
                   if (targetLvId) { e.stopPropagation(); onJumpToLevel(targetLvId); }
                 }}
-                className={isDraggingThisNode ? 'cursor-grabbing' : tool === 'select' && onMoveNode ? 'cursor-grab' : 'cursor-pointer'}
+                className={isDraggingThisNode ? 'cursor-grabbing' : tool === 'select' && onMoveNode && mouseMoveEnabled ? 'cursor-grab' : 'cursor-pointer'}
               >
                 {vertPreset ? (
                   <>
@@ -1966,8 +1985,9 @@ export function PlanCanvas({
         )}
       </svg>
 
-      {/* Top-Left Floating CAD Tool Dock */}
-      <div className="absolute top-3 left-3 flex items-center gap-0.5 p-1 rounded-xl border studio-border studio-glass shadow-lg z-10 max-w-[calc(100%-170px)] overflow-x-auto">
+      {/* Top-Left Floating CAD Tool Dock : outils scrollables + « Vues » épinglé à droite (menu jamais clippé) */}
+      <div className="absolute top-3 left-3 flex items-stretch gap-1 z-10 max-w-[calc(100%-170px)]">
+        <div className="flex items-center gap-0.5 p-1 rounded-xl border studio-border studio-glass shadow-lg overflow-x-auto min-w-0">
         {[
           { id: 'select' as CanvasTool, icon: <MousePointer2 className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélectionner (glisser fond = fenêtre · Tab = superposés · Ctrl+A = tout)' : 'Select (drag bg = window · Tab = stacked · Ctrl+A = all)' },
           { id: 'window-select' as CanvasTool, icon: <SquareDashed className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélection par fenêtre : gauche→droite = inclus, droite→gauche = croisement' : 'Window selection: left→right = inside, right→left = crossing' },
@@ -2121,20 +2141,23 @@ export function PlanCanvas({
           <Maximize2 className="w-3.5 h-3.5" />
         </button>
 
-        {/* Presets dropdown */}
-        <div className="relative">
+        </div>
+
+        {/* Presets dropdown : épinglé hors zone scrollable, aligné à droite (s'ouvre vers la gauche, jamais hors écran) */}
+        <div className="relative shrink-0 p-1 rounded-xl border studio-border studio-glass shadow-lg flex items-center" ref={presetsRef}>
           <button
             type="button"
+            aria-haspopup="menu"
+            aria-expanded={presetsOpen}
             onClick={() => setPresetsOpen((v) => !v)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg studio-ink-2 hover:bg-slate-500/10 text-[11px] font-medium cursor-pointer"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${presetsOpen ? 'bg-sky-600 text-white' : 'studio-ink-2 hover:bg-slate-500/10'}`}
           >
             <Layers className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{lang === 'fr' ? 'Vues' : 'Views'}</span>
+            <span>{lang === 'fr' ? 'Vues' : 'Views'}</span>
+            <ChevronDown className={`w-3 h-3 transition-transform ${presetsOpen ? 'rotate-180' : ''}`} />
           </button>
           {presetsOpen && (
-            <>
-              <div className="fixed inset-0 z-20" onClick={() => setPresetsOpen(false)} />
-              <div className="absolute left-0 mt-1.5 w-52 rounded-xl border studio-border studio-surface shadow-xl p-1.5 z-30">
+              <div className="kjl-popover-in absolute right-0 top-[calc(100%+6px)] w-56 max-w-[calc(100vw-24px)] rounded-xl border studio-border studio-surface shadow-xl p-1.5 z-40">
                 <div className="px-2 py-1 text-[10px] font-semibold tracking-wider studio-ink-muted">
                   {lang === 'fr' ? 'VUES PRÉDÉFINIES' : 'VIEW PRESETS'}
                 </div>
@@ -2161,7 +2184,6 @@ export function PlanCanvas({
                   </select>
                 </div>
               </div>
-            </>
           )}
         </div>
       </div>

@@ -467,6 +467,30 @@ export default function App() {
     setProject(next);
   };
 
+  // Raccourcis standard Ctrl+Z (annuler) / Ctrl+Y ou Ctrl+Maj+Z (rétablir),
+  // valables dans tous les modules — jamais dans un champ de saisie, où
+  // l'annulation de texte native doit continuer de fonctionner.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // handleUndo/handleRedo lisent project + les piles : réabonnement à chaque mutation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, undoStack, redoStack]);
+
   // Adapt default visibility/level smoothly when switching business domain modules
   const handleSelectModule = (id: ModuleId) => {
     setActiveModule(id);
@@ -1246,6 +1270,8 @@ export default function App() {
         canRedo={redoStack.length > 0}
         onUndo={handleUndo}
         onRedo={handleRedo}
+        mouseMoveEnabled={ui.mouseMoveEnabled}
+        onChangeMouseMoveEnabled={(enabled) => setUi((u) => ({ ...u, mouseMoveEnabled: enabled }))}
         domainFilter={domainFilter}
         badgeTierFilter={badgeTierFilter}
         selectedZoneCode={selectedZone?.code}
@@ -1353,6 +1379,7 @@ export default function App() {
               selectedTargets={selectedTargets}
               onSelect={handleSelectTarget}
               onSelectMany={handleSelectManyTargets}
+              mouseMoveEnabled={ui.mouseMoveEnabled}
               onJumpToLevel={setActiveLevelId}
               pendingBhsType={pendingBhsType}
               onPlaceNode={handlePlaceNode}

@@ -194,6 +194,7 @@ export function HelpCenter({ open, onClose, activeModule, onStartTour, lang }: H
                 { key: 'Tab / Maj+Tab', desc: lang === 'fr' ? 'Basculer la sélection entre objets superposés (plusieurs couches au même point)' : 'Cycle selection between stacked objects (several layers at the same point)' },
                 { key: lang === 'fr' ? 'Glisser (fond ou outil Fenêtre)' : 'Drag (background or Window tool)', desc: lang === 'fr' ? 'Fenêtre de sélection : gauche→droite = inclus (bleu), droite→gauche = croisement (vert) · Maj = ajouter' : 'Selection window: left→right = inside (blue), right→left = crossing (green) · Shift = add' },
                 { key: 'Ctrl+A', desc: lang === 'fr' ? 'Tout sélectionner sur le niveau actif' : 'Select all on the active level' },
+                { key: lang === 'fr' ? 'Case « Déplacer zones » (barre supérieure)' : '"Move zones" checkbox (top bar)', desc: lang === 'fr' ? 'Désactivée : les zones/nœuds ne se déplacent plus à la souris (positions verrouillées, sélections inchangées)' : 'Off: zones/nodes no longer move with the mouse (positions locked, selection unchanged)' },
                 { key: 'Molette', desc: lang === 'fr' ? 'Zoom fluide sur le plan SVG' : 'Smooth SVG zoom' },
                 { key: 'Échap', desc: lang === 'fr' ? 'Fermer les fenêtres / menus' : 'Close popovers & modals' },
               ].map((s) => (
