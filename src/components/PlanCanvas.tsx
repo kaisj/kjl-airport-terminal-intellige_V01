@@ -17,6 +17,7 @@ import {
   RectangleHorizontal,
   RotateCcw,
   Ruler,
+  ShieldAlert,
   Square,
   Table2,
   Tag,
@@ -79,6 +80,7 @@ export type CanvasTool =
   | 'place-bhs'
   | 'draw-zone-rect'
   | 'draw-zone-poly'
+  | 'draw-security-zone'
   | 'draw-flow-line'
   | 'place-vertical';
 export type SymbologyMode = 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP';
@@ -319,13 +321,21 @@ export function PlanCanvas({
   }, [activeLevelId, project.levels]);
 
   const isDrawingTool =
-    tool === 'draw-zone-rect' || tool === 'draw-zone-poly' || tool === 'draw-flow-line' || tool === 'place-vertical';
+    tool === 'draw-zone-rect' ||
+    tool === 'draw-zone-poly' ||
+    tool === 'draw-security-zone' ||
+    tool === 'draw-flow-line' ||
+    tool === 'place-vertical';
 
   const commitPolygonZone = useCallback((vertices: Point2D[]) => {
     if (vertices.length < 3) return;
-    const nextIdx = project.zones.filter((z) => z.syncState === 'APP_ONLY').length + 1;
-    const code = zoneDraft.code.trim() || `Z-W${String(nextIdx).padStart(2, '0')}`;
-    const name = zoneDraft.name.trim() || `${lang === 'fr' ? 'Zone' : 'Zone'} ${code}`;
+    const isSec = tool === 'draw-security-zone';
+    const nextIdx = isSec
+      ? project.zones.filter((z) => z.code.toUpperCase().startsWith('SEC-')).length + 1
+      : project.zones.filter((z) => z.syncState === 'APP_ONLY').length + 1;
+    const defaultCode = isSec ? `SEC-${String(nextIdx).padStart(2, '0')}` : `Z-W${String(nextIdx).padStart(2, '0')}`;
+    const code = zoneDraft.code.trim() || defaultCode;
+    const name = zoneDraft.name.trim() || (isSec ? (lang === 'fr' ? `Zone sûreté ${code}` : `Security Zone ${code}`) : `${lang === 'fr' ? 'Zone' : 'Zone'} ${code}`);
     onCreateDrawnZone({
       vertices,
       code,
@@ -336,11 +346,12 @@ export function PlanCanvas({
     });
     setZoneDraft((prev) => ({
       ...prev,
-      code: `Z-W${String(nextIdx + 1).padStart(2, '0')}`,
+      code: isSec ? `SEC-${String(nextIdx + 1).padStart(2, '0')}` : `Z-W${String(nextIdx + 1).padStart(2, '0')}`,
+      name: isSec ? (lang === 'fr' ? 'Zone sûreté restreinte' : 'Restricted Security Zone') : prev.name,
     }));
     setDraftPts([]);
     setRectStart(null);
-  }, [project.zones, zoneDraft, lang, onCreateDrawnZone]);
+  }, [tool, project.zones, zoneDraft, lang, onCreateDrawnZone]);
 
   const commitFlowLine = useCallback((pts: Point2D[]) => {
     if (pts.length < 2) return;
@@ -656,7 +667,7 @@ export function PlanCanvas({
       ? snapWcsPoint(rawPt).point
       : rawPt;
 
-    if (tool === 'draw-zone-rect') {
+    if (tool === 'draw-zone-rect' || tool === 'draw-security-zone') {
       if (!rectStart) {
         setRectStart(snapped);
         rectDraggingRef.current = true;
@@ -751,7 +762,7 @@ export function PlanCanvas({
 
   const handlePointerUp = () => {
     dragRef.current = null;
-    if (tool === 'draw-zone-rect' && rectDraggingRef.current && rectStart && cursorWcs) {
+    if ((tool === 'draw-zone-rect' || tool === 'draw-security-zone') && rectDraggingRef.current && rectStart && cursorWcs) {
       const w = Math.abs(cursorWcs.x - rectStart.x);
       const h = Math.abs(cursorWcs.y - rectStart.y);
       if (w >= 2 && h >= 2) {
@@ -874,6 +885,9 @@ export function PlanCanvas({
           <pattern id="kjl-cad-grid" width="20" height="20" patternUnits="userSpaceOnUse">
             <path d="M 20 0 L 0 0 0 20" fill="none" stroke={theme === 'dark' ? 'rgba(148,163,184,0.06)' : 'rgba(100,116,139,0.09)'} strokeWidth="0.25" />
           </pattern>
+          <pattern id="kjl-security-hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="4" stroke="#EF4444" strokeWidth="1" strokeOpacity="0.38" />
+          </pattern>
         </defs>
 
         {/* Subtle CAD Drafting Grid */}
@@ -926,17 +940,28 @@ export function PlanCanvas({
                   {z.geometryRefs.map((ref) => {
                     const g = geomById.get(ref);
                     if (!g) return null;
+                    const isSecZone = visibility.securityZones && (z.accessRestriction === 'SECURITY_RESTRICTED' || z.accessRestriction === 'FORBIDDEN');
                     return (
-                      <path
-                        key={ref}
-                        d={g.svgPath}
-                        fill={st.fill}
-                        fillOpacity={isSel ? Math.min(0.6, st.opacity + 0.24) : isHov ? st.opacity + 0.12 : st.opacity}
-                        fillRule={g.fillRule}
-                        stroke={isSel ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : isClosedInScn ? '#EF4444' : st.stroke}
-                        strokeWidth={isSel ? 1.15 : isClosedInScn ? 0.85 : 0.45}
-                        strokeDasharray={isClosedInScn ? '2 1.2' : undefined}
-                      />
+                      <React.Fragment key={ref}>
+                        <path
+                          d={g.svgPath}
+                          fill={st.fill}
+                          fillOpacity={isSel ? Math.min(0.6, st.opacity + 0.24) : isHov ? st.opacity + 0.12 : st.opacity}
+                          fillRule={g.fillRule}
+                          stroke={isSel ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : isClosedInScn || isSecZone ? '#EF4444' : st.stroke}
+                          strokeWidth={isSel ? 1.15 : isClosedInScn || isSecZone ? 0.8 : 0.45}
+                          strokeDasharray={isClosedInScn ? '2 1.2' : isSecZone ? '3 1.5' : undefined}
+                        />
+                        {isSecZone && (
+                          <path
+                            d={g.svgPath}
+                            fill="url(#kjl-security-hatch)"
+                            fillRule={g.fillRule}
+                            pointerEvents="none"
+                            opacity={0.75}
+                          />
+                        )}
+                      </React.Fragment>
                     );
                   })}
                   {visibility.labels && (
@@ -1254,16 +1279,18 @@ export function PlanCanvas({
           </g>
         )}
 
-        {/* Live Draft Preview: Rectangle Zone */}
-        {tool === 'draw-zone-rect' && rectStart && cursorWcs && (
+        {/* Live Draft Preview: Rectangle Zone / Restricted Security Zone */}
+        {(tool === 'draw-zone-rect' || tool === 'draw-security-zone') && rectStart && cursorWcs && (
           <g pointerEvents="none">
             {(() => {
+              const isSec = tool === 'draw-security-zone';
               const x1 = Math.min(rectStart.x, cursorWcs.x);
               const x2 = Math.max(rectStart.x, cursorWcs.x);
               const y1 = Math.min(rectStart.y, cursorWcs.y);
               const y2 = Math.max(rectStart.y, cursorWcs.y);
               const w = x2 - x1;
               const h = y2 - y1;
+              const col = isSec ? (zoneDraft.colorOverride || '#EF4444') : zoneDraft.colorOverride;
               return (
                 <>
                   <rect
@@ -1271,16 +1298,26 @@ export function PlanCanvas({
                     y={-y2}
                     width={w}
                     height={h}
-                    fill={zoneDraft.colorOverride}
-                    fillOpacity={0.22}
-                    stroke={zoneDraft.colorOverride}
-                    strokeWidth={0.75}
-                    strokeDasharray="2.4 1.4"
+                    fill={col}
+                    fillOpacity={0.2}
+                    stroke={col}
+                    strokeWidth={isSec ? 0.95 : 0.75}
+                    strokeDasharray={isSec ? '3 1.4' : '2.4 1.4'}
                   />
+                  {isSec && (
+                    <rect
+                      x={x1}
+                      y={-y2}
+                      width={w}
+                      height={h}
+                      fill="url(#kjl-security-hatch)"
+                      opacity={0.9}
+                    />
+                  )}
                   <g transform={`translate(${(x1 + x2) / 2}, ${-(y1 + y2) / 2})`}>
-                    <rect x={-12} y={-2.8} width={24} height={4.4} rx={0.9} fill="#0F172A" fillOpacity={0.9} />
-                    <text textAnchor="middle" y={0.1} fontSize={1.7} fontWeight={700} fill="#38BDF8" fontFamily="var(--font-mono)">
-                      {w.toFixed(1)}×{h.toFixed(1)}m · {Math.round(w * h)}m²
+                    <rect x={isSec ? -16 : -12} y={-2.8} width={isSec ? 32 : 24} height={4.4} rx={0.9} fill="#0F172A" fillOpacity={0.92} />
+                    <text textAnchor="middle" y={0.1} fontSize={1.7} fontWeight={700} fill={isSec ? '#F87171' : '#38BDF8'} fontFamily="var(--font-mono)">
+                      {isSec ? `SÛRETÉ · ` : ''}{w.toFixed(1)}×{h.toFixed(1)}m · {Math.round(w * h)}m²
                     </text>
                   </g>
                 </>
@@ -1458,10 +1495,65 @@ export function PlanCanvas({
 
         <div className="w-px h-5 bg-slate-500/20 mx-0.5 shrink-0" />
 
-        {/* Interactive Zoning, Animated Flow Lines & Vertical Circulation Drawing Tools */}
+        {/* Interactive Zoning, Quick Security Zone, Animated Flow Lines & Vertical Circulation Tools */}
         {[
           { id: 'draw-zone-rect' as CanvasTool, icon: <RectangleHorizontal className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Tracer zone (Rectangle)' : 'Draw Zone (Rect)' },
           { id: 'draw-zone-poly' as CanvasTool, icon: <Pentagon className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Tracer zone (Polygone)' : 'Draw Zone (Polygon)' },
+        ].map((bt) => (
+          <button
+            key={bt.id}
+            type="button"
+            title={bt.tip}
+            onClick={() => {
+              setTool(tool === bt.id ? 'select' : bt.id);
+              setDraftPts([]);
+              setRectStart(null);
+              setProcessPanelOpen(false);
+            }}
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+              tool === bt.id ? 'bg-emerald-600 text-white shadow-sm' : 'studio-ink-2 hover:bg-emerald-500/10 hover:text-emerald-600'
+            }`}
+          >
+            {bt.icon}
+          </button>
+        ))}
+
+        <button
+          type="button"
+          title={lang === 'fr' ? 'Zone de sécurité restreinte (vérif. auto accès Airside)' : 'Restricted Security Zone (auto Airside check)'}
+          onClick={() => {
+            if (tool === 'draw-security-zone') {
+              setTool('select');
+            } else {
+              const secIdx = project.zones.filter((z) => z.code.toUpperCase().startsWith('SEC-')).length + 1;
+              setZoneDraft({
+                code: `SEC-${String(secIdx).padStart(2, '0')}`,
+                name: lang === 'fr' ? 'Zone sûreté restreinte' : 'Restricted Security Zone',
+                categoryId: project.categories.some((c) => c.id === 'cat-security')
+                  ? 'cat-security'
+                  : (project.categories[0]?.id ?? 'cat-unclassified'),
+                accessRestriction: 'SECURITY_RESTRICTED',
+                colorOverride: '#EF4444',
+              });
+              setTool('draw-security-zone');
+            }
+            setDraftPts([]);
+            setRectStart(null);
+            setProcessPanelOpen(false);
+          }}
+          className={`inline-flex items-center gap-1 px-1.5 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+            tool === 'draw-security-zone'
+              ? 'bg-red-600 text-white shadow-sm ring-2 ring-red-400/50'
+              : 'text-red-500 hover:bg-red-500/10'
+          }`}
+        >
+          <ShieldAlert className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline text-[10.5px] font-semibold leading-none">
+            {lang === 'fr' ? 'Sûreté' : 'Security'}
+          </span>
+        </button>
+
+        {[
           { id: 'draw-flow-line' as CanvasTool, icon: <PenTool className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Dessiner flux animé (8 styles)' : 'Draw animated flow line' },
           { id: 'place-vertical' as CanvasTool, icon: <ArrowUpDown className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Marquer circulation verticale (PAX/STAFF/VVIP/URG)' : 'Mark vertical circulation' },
         ].map((bt) => (

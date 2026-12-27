@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, ArrowUpDown, Crosshair, Layers, Shield, Sparkles, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpDown, CheckCircle2, Crosshair, Layers, Shield, ShieldAlert, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import type {
   AccessRestriction,
   AirportProject,
@@ -22,6 +22,10 @@ import {
   TERMINAL_FLOW_PRESETS,
   VERTICAL_ELEMENT_PRESETS,
 } from '../engines/cadDrawingEngine';
+import {
+  RESTRICTED_ACCESS_LEVELS,
+  verifyAirsideZoneAccess,
+} from '../engines/airsideSecurityEngine';
 import type { SelectionTarget } from './PlanCanvas';
 import { ACCESS_LABELS } from '../i18n';
 
@@ -133,6 +137,49 @@ export function RightInspectorDrawer({
               <div className="font-mono text-sm font-bold studio-ink tabular-nums">{zone.perimeterMeters.toFixed(2)} m</div>
             </div>
           </div>
+
+          {RESTRICTED_ACCESS_LEVELS.has(zone.accessRestriction) && (() => {
+            const check = verifyAirsideZoneAccess(zone, project);
+            const tone =
+              check.status === 'COMPLIANT'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                : check.status === 'CRITICAL'
+                  ? 'bg-red-500/10 border-red-500/35 text-red-700 dark:text-red-300'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300';
+            return (
+              <div className={`p-2.5 rounded-lg border space-y-1.5 ${tone}`}>
+                <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                  {check.status === 'COMPLIANT' && <ShieldCheck className="w-3.5 h-3.5 shrink-0" />}
+                  {check.status === 'WARNING' && <Shield className="w-3.5 h-3.5 shrink-0" />}
+                  {check.status === 'CRITICAL' && <ShieldAlert className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{lang === 'fr' ? 'Accès Airside' : 'Airside Access'}</span>
+                  <span className="ml-auto font-mono text-[9.5px] uppercase tracking-wider">
+                    {check.status === 'COMPLIANT' ? (lang === 'fr' ? 'Conforme' : 'OK') : check.status}
+                  </span>
+                </div>
+                <div className="text-[10.5px] leading-snug">{lang === 'fr' ? check.summaryFr : check.summaryEn}</div>
+                <div className="space-y-0.5 text-[10px] font-mono">
+                  <div className="flex items-center gap-1">
+                    <CheckCircle2 className={`w-3 h-3 shrink-0 ${check.hasCheckpoint ? 'text-emerald-500' : 'opacity-40'}`} />
+                    <span>
+                      {check.hasCheckpoint
+                        ? `PIF: ${check.checkpointCodes.join(', ')}`
+                        : (lang === 'fr' ? 'Aucun PIF / Checkpoint proche' : 'No nearby PIF / Checkpoint')}
+                    </span>
+                  </div>
+                  {check.unscreenedSegmentCodes.length > 0 && (
+                    <div>{lang === 'fr' ? 'Entrées non filtrées' : 'Unscreened'}: {check.unscreenedSegmentCodes.join(', ')}</div>
+                  )}
+                  {check.overlappingPublicZoneCodes.length > 0 && (
+                    <div>{lang === 'fr' ? 'Chevauchement public' : 'Public overlap'}: {check.overlappingPublicZoneCodes.join(', ')}</div>
+                  )}
+                  {check.crossingFlowLineCodes.length > 0 && (
+                    <div>{lang === 'fr' ? 'Flux en conflit' : 'Flow breaches'}: {check.crossingFlowLineCodes.join(', ')}</div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {issues.length > 0 && (
             <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-1">

@@ -13,6 +13,7 @@ import {
 import { analyzeBhsSystem } from './bhsEngine';
 import { bboxesOverlap, SpatialIndex } from './geometryEngine';
 import { applyScenarioOverrides } from './scenarioEngine';
+import { runAirsideSecurityChecks } from './airsideSecurityEngine';
 
 export function runProjectValidation(project: AirportProject, activeScenarioId: string): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
@@ -222,6 +223,13 @@ export function runProjectValidation(project: AirportProject, activeScenarioId: 
       autoFixable: false, status: statusOf(id), detectedAt: now,
     });
   }
+
+  // 5. Automatic Airside Security Access Checks
+  const airsideIssues = runAirsideSecurityChecks(project, {
+    statusOf,
+    activeSegments: eff.segments,
+  });
+  issues.push(...airsideIssues);
 
   // Sort critical first
   const rank = { critical: 0, warning: 1, info: 2 };

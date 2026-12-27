@@ -8,6 +8,8 @@ import {
   Pentagon,
   RectangleHorizontal,
   RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
   X,
@@ -70,7 +72,7 @@ export interface FlowLineDraftConfig {
 }
 
 interface DrawingStudioBarProps {
-  tool: 'draw-zone-rect' | 'draw-zone-poly' | 'draw-flow-line' | 'place-vertical';
+  tool: 'draw-zone-rect' | 'draw-zone-poly' | 'draw-security-zone' | 'draw-flow-line' | 'place-vertical';
   project: AirportProject;
   activeLevelId: string;
   snap: SnapSettings;
@@ -156,7 +158,8 @@ export function DrawingStudioBar({
   onCancelDraft,
   lang,
 }: DrawingStudioBarProps) {
-  const isZone = tool === 'draw-zone-rect' || tool === 'draw-zone-poly';
+  const isSecurity = tool === 'draw-security-zone';
+  const isZone = tool === 'draw-zone-rect' || tool === 'draw-zone-poly' || isSecurity;
   const isFlow = tool === 'draw-flow-line';
   const isVert = tool === 'place-vertical';
 
@@ -169,15 +172,17 @@ export function DrawingStudioBar({
   return (
     <div className="kjl-drawer-in absolute top-14 left-3 w-[308px] max-w-[calc(100vw-24px)] max-h-[calc(100%-96px)] rounded-xl border studio-border studio-glass shadow-2xl flex flex-col overflow-hidden z-20 text-xs">
       {/* Header */}
-      <div className="px-3 py-2 border-b studio-border flex items-center justify-between gap-2 shrink-0">
+      <div className={`px-3 py-2 border-b studio-border flex items-center justify-between gap-2 shrink-0 ${isSecurity ? 'bg-red-500/10' : ''}`}>
         <div className="flex items-center gap-1.5 font-display font-bold studio-ink text-[11.5px] truncate">
           {tool === 'draw-zone-rect' && <RectangleHorizontal className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />}
           {tool === 'draw-zone-poly' && <Pentagon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />}
+          {isSecurity && <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-red-500" />}
           {tool === 'draw-flow-line' && <PenTool className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />}
           {tool === 'place-vertical' && <ArrowUpDown className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />}
           <span>
             {tool === 'draw-zone-rect' && (lang === 'fr' ? 'Tracer une zone (Rectangle)' : 'Draw Zone (Rectangle)')}
             {tool === 'draw-zone-poly' && (lang === 'fr' ? 'Tracer une zone (Polygone)' : 'Draw Zone (Polygon)')}
+            {isSecurity && (lang === 'fr' ? 'Zone de sécurité restreinte' : 'Restricted Security Zone')}
             {tool === 'draw-flow-line' && (lang === 'fr' ? 'Dessiner un flux animé' : 'Draw Animated Flow Line')}
             {tool === 'place-vertical' && (lang === 'fr' ? 'Circulation verticale' : 'Vertical Circulation')}
           </span>
@@ -274,8 +279,21 @@ export function DrawingStudioBar({
         {/* === ZONE DRAWING CONFIG === */}
         {isZone && (
           <div className="space-y-2.5">
-            <div className="text-[10.5px] studio-ink-muted leading-snug bg-sky-500/8 border border-sky-500/20 rounded-lg px-2.5 py-1.5">
-              {tool === 'draw-zone-rect'
+            <div className={`text-[10.5px] leading-snug rounded-lg px-2.5 py-1.5 border ${
+              isSecurity
+                ? 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
+                : 'studio-ink-muted bg-sky-500/8 border-sky-500/20'
+            }`}>
+              {isSecurity ? (
+                <span className="flex items-start gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    {lang === 'fr'
+                      ? 'Tracez la zone (glisser ou 2 clics) : contrôle automatique des accès Airside, points PIF et conflits publics.'
+                      : 'Frame the zone (drag or 2 clicks): automatic Airside access, checkpoint, and public-zone conflict check.'}
+                  </span>
+                </span>
+              ) : tool === 'draw-zone-rect'
                 ? (lang === 'fr'
                   ? 'Cliquez-glissez ou cliquez 2 coins opposés pour cadrer la zone.'
                   : 'Click-drag or click 2 opposite corners to frame the zone.')
@@ -283,6 +301,32 @@ export function DrawingStudioBar({
                   ? `Clics successifs (${draftPointCount} pts). Fermez sur le 1er sommet ou appuyez sur Entrée.`
                   : `Click points (${draftPointCount} pts). Click first vertex or press Enter to close.`)}
             </div>
+
+            {isSecurity && (
+              <div className="grid grid-cols-2 gap-1.5">
+                {([
+                  { id: 'SECURITY_RESTRICTED' as AccessRestriction, labelFr: 'Sûreté restreinte', labelEn: 'Security Restr.', color: '#EF4444' },
+                  { id: 'AIRSIDE_STERILE' as AccessRestriction, labelFr: 'Airside stérile', labelEn: 'Airside Sterile', color: '#6366F1' },
+                  { id: 'INTERNATIONAL_TRANSIT' as AccessRestriction, labelFr: 'Transit Int.', labelEn: 'Int. Transit', color: '#8B5CF6' },
+                  { id: 'FORBIDDEN' as AccessRestriction, labelFr: 'Accès interdit', labelEn: 'Forbidden', color: '#991B1B' },
+                ]).map((opt) => {
+                  const active = zoneDraft.accessRestriction === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onChangeZoneDraft({ ...zoneDraft, accessRestriction: opt.id, colorOverride: opt.color })}
+                      className={`px-2 py-1.5 rounded-lg border text-[10px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+                        active ? 'ring-2 ring-red-500/50 border-red-500/60 studio-surface' : 'studio-border hover:bg-slate-500/5'
+                      }`}
+                    >
+                      <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: opt.color }} />
+                      <span className="truncate studio-ink">{lang === 'fr' ? opt.labelFr : opt.labelEn}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="grid grid-cols-[1fr_1.4fr] gap-2">
               <div>

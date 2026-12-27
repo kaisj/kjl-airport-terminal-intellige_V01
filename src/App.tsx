@@ -29,6 +29,10 @@ import {
   instantiateFlowTemplate,
   type FlowProcessTemplate,
 } from './engines/cadDrawingEngine';
+import {
+  RESTRICTED_ACCESS_LEVELS,
+  verifyAirsideZoneAccess,
+} from './engines/airsideSecurityEngine';
 import { computeSegmentLength } from './engines/circulationEngine';
 import type { DxfImportResult } from './engines/dxfParser';
 import { duplicateScenario } from './engines/scenarioEngine';
@@ -558,7 +562,20 @@ export default function App() {
     }));
     setSelectedTargets([{ kind: 'ZONE', id: zone.id }]);
     setUi((u) => ({ ...u, rightDrawerOpen: true }));
-    showToast(`Zone ${zone.code} tracée (${Math.round(zone.areaMeters2)} m²).`, 'success');
+    if (RESTRICTED_ACCESS_LEVELS.has(zone.accessRestriction)) {
+      const check = verifyAirsideZoneAccess(zone, {
+        ...project,
+        geometries: [...project.geometries, geometry],
+        zones: [...project.zones, zone],
+      });
+      const toastKind = check.status === 'COMPLIANT' ? 'success' : check.status === 'CRITICAL' ? 'error' : 'warning';
+      showToast(
+        `Zone ${zone.code} (${Math.round(zone.areaMeters2)} m²) — ${check.summaryFr}`,
+        toastKind
+      );
+    } else {
+      showToast(`Zone ${zone.code} tracée (${Math.round(zone.areaMeters2)} m²).`, 'success');
+    }
   };
 
   const handleDeleteZone = (id: string) => {
