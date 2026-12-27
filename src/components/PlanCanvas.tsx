@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
+  Check,
   ChevronDown,
   Crosshair,
   FastForward,
@@ -11,6 +12,7 @@ import {
   Maximize2,
   MousePointer2,
   Pause,
+  Pencil,
   PenTool,
   Pentagon,
   Play,
@@ -33,6 +35,7 @@ import type {
   AirportProject,
   AppLanguage,
   BhsEquipmentType,
+  CadVertex,
   CirculationNode,
   DrawnFlowLine,
   EntityGeometry,
@@ -40,13 +43,22 @@ import type {
   ModuleId,
   NodeType,
   Point2D,
+  RawGeometry,
   ThemeMode,
   VerticalElementCategory,
   Zone,
 } from '../schema/types';
 import { buildRouteGeometry, getSegmentPolyline } from '../engines/circulationEngine';
 import { computeParticlesAtTime, type AnimatedTrack } from '../engines/animationEngine';
-import { mergeBBoxes, wcsBBoxToSvgViewBox } from '../engines/geometryEngine';
+import { contourToSvgPath, mergeBBoxes, wcsBBoxToSvgViewBox } from '../engines/geometryEngine';
+import {
+  buildEditedRawGeometry,
+  getEditableZoneContour,
+  insertVertexOnEdge,
+  moveVertex,
+  removeVertex,
+  type EditableZoneContour,
+} from '../engines/zoneEditor';
 import { applyScenarioOverrides } from '../engines/scenarioEngine';
 import { analyzePassengerFlows } from '../engines/passengerFlowEngine';
 import { analyzeBhsSystem } from '../engines/bhsEngine';
@@ -168,9 +180,25 @@ interface PlanCanvasProps {
   onMoveNode?: (nodeId: string, pos: Point2D) => void;
   /** Case « Déplacer zones » (barre supérieure) : false = positions verrouillées, le glisser ne déplace plus rien. */
   mouseMoveEnabled?: boolean;
+  /** Édition directe de sommets (double-clic) : remplace la géométrie d'une zone au relâchement. */
+  onReplaceZoneGeometry?: (zoneId: string, geometryId: string, rawGeometry: RawGeometry) => void;
+  /** Édition de sommets d'une ligne de flux : déplace/supprime un point au relâchement / Alt+clic. */
+  onMoveFlowLinePoint?: (lineId: string, index: number, pos: Point2D) => void;
+  onRemoveFlowLinePoint?: (lineId: string, index: number) => void;
 }
 
 interface ViewBox { x: number; y: number; w: number; h: number; }
+
+/** Glisser d'un sommet en mode édition (zone ou ligne de flux) : aperçu via baseVertices + delta. */
+interface VertexDragState {
+  target: 'ZONE' | 'FLOW_LINE';
+  id: string;
+  index: number;
+  baseVertices: CadVertex[];
+  origin: Point2D;
+  dx: number;
+  dy: number;
+}
 
 function progressColor(pct: number): string {
   if (pct <= 0) return '#94A3B8';
@@ -210,6 +238,7 @@ export function PlanCanvas({
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
   timelineMaxSec = 60, showTimelineBar, domainFilter = 'ALL', badgeTierFilter = 'ALL', showSelectedZoneRestrictions = true,
   onMoveZone, onMoveNode, mouseMoveEnabled = true,
+  onReplaceZoneGeometry, onMoveFlowLinePoint, onRemoveFlowLinePoint,
 }: PlanCanvasProps) {
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
   const svgRef = svgRefExternal ?? internalSvgRef;
@@ -281,9 +310,29 @@ export function PlanCanvas({
   } | null>(null);
   const selectAllRef = useRef<() => boolean>(() => false);
 
+  // Édition directe CAD (double-clic) : zone/ligne en mode édition de sommets.
+  const [editingZoneId, setEditingZoneId] = useState<string | null>(null);
+  const [editingFlowLineId, setEditingFlowLineId] = useState<string | null>(null);
+  const [vertexDrag, setVertexDrag] = useState<VertexDragState | null>(null);
+  const vertexDragRef = useRef<VertexDragState | null>(null);
+  const [editUnsupportedMsg, setEditUnsupportedMsg] = useState<string | null>(null);
+  useEffect(() => {
+    if (!editUnsupportedMsg) return;
+    const t = window.setTimeout(() => setEditUnsupportedMsg(null), 4200);
+    return () => window.clearTimeout(t);
+  }, [editUnsupportedMsg]);
+
   // La pile n'a de sens que pour le niveau/projet/outils courants.
-  useEffect(() => { setPickStack(null); setWindowSelect(null); windowDragRef.current = null; }, [activeLevelId, project.id]);
-  useEffect(() => { if (tool !== 'select') setPickStack(null); }, [tool]);
+  useEffect(() => {
+    setPickStack(null); setWindowSelect(null); windowDragRef.current = null;
+    setEditingZoneId(null); setEditingFlowLineId(null); setVertexDrag(null); vertexDragRef.current = null;
+  }, [activeLevelId, project.id]);
+  useEffect(() => {
+    if (tool !== 'select') {
+      setPickStack(null);
+      setEditingZoneId(null); setEditingFlowLineId(null); setVertexDrag(null); vertexDragRef.current = null;
+    }
+  }, [tool]);
   useEffect(() => { if (tool !== 'select' && tool !== 'window-select') setWindowSelect(null); }, [tool]);
 
   // CAD snapping & drawing studio state
@@ -522,6 +571,7 @@ export function PlanCanvas({
     setMeasurePts([]);
     setConnectStartNodeId(null);
     setPickStack(null);
+    setEditingZoneId(null); setEditingFlowLineId(null); setVertexDrag(null); vertexDragRef.current = null;
     setTool('select');
   }, []);
 
@@ -802,6 +852,11 @@ export function PlanCanvas({
   const registerPickSelection = (target: SelectionTarget, e: { clientX: number; clientY: number }) => {
     const pt = clientToWcs(e.clientX, e.clientY);
     if (!pt) return;
+    // Cliquer un autre objet termine l'édition de sommets en cours.
+    if (!(target.kind === 'ZONE' && target.id === editingZoneId) && !(target.kind === 'FLOW_LINE' && target.id === editingFlowLineId)) {
+      setEditingZoneId(null);
+      setEditingFlowLineId(null);
+    }
     const candidates = computePickStackAt(pt);
     const idx = candidates.findIndex((c) => c.kind === target.kind && c.id === target.id);
     const stackCandidates = idx >= 0 ? candidates : [target, ...candidates];
@@ -879,6 +934,68 @@ export function PlanCanvas({
         const layer = g ? project.layers.find((l) => l.id === g.layerId) : undefined;
         return `${lang === 'fr' ? 'Géométrie CAD' : 'CAD geometry'}${layer ? ` · ${layer.name}` : ''}${g ? ` · ${g.entityType}` : ''}`;
       }
+    }
+  };
+
+  // --- Édition directe de sommets (double-clic) ---
+  const clearVertexEdit = () => {
+    setEditingZoneId(null);
+    setEditingFlowLineId(null);
+    setVertexDrag(null);
+    vertexDragRef.current = null;
+  };
+
+  const draggedPoint = (vd: VertexDragState): Point2D => ({ x: vd.origin.x + vd.dx, y: vd.origin.y + vd.dy });
+
+  const effectiveZoneVertices = (info: EditableZoneContour, drag: VertexDragState | null): CadVertex[] =>
+    drag && drag.target === 'ZONE' ? moveVertex(drag.baseVertices, drag.index, draggedPoint(drag)) : info.vertices;
+
+  const enterZoneEdit = (zone: Zone) => {
+    const info = getEditableZoneContour(zone, geomById);
+    if (!info) {
+      setEditUnsupportedMsg(lang === 'fr'
+        ? `Édition de sommets non disponible pour la zone ${zone.code} (géométrie multi-parties) — déplacez-la en bloc par glisser.`
+        : `Vertex editing unavailable for zone ${zone.code} (multi-part geometry) — drag it as a whole instead.`);
+      return;
+    }
+    setEditingFlowLineId(null);
+    setEditingZoneId(zone.id);
+    onSelect({ kind: 'ZONE', id: zone.id });
+  };
+
+  const enterFlowLineEdit = (fl: DrawnFlowLine) => {
+    setEditingZoneId(null);
+    setEditingFlowLineId(fl.id);
+    onSelect({ kind: 'FLOW_LINE', id: fl.id });
+  };
+
+  const startVertexDrag = (e: React.PointerEvent, vd: Omit<VertexDragState, 'dx' | 'dy'>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const state: VertexDragState = { ...vd, dx: 0, dy: 0 };
+    vertexDragRef.current = state;
+    setVertexDrag(state);
+  };
+
+  const commitVertexDrag = (vd: VertexDragState) => {
+    if (Math.hypot(vd.dx, vd.dy) < 0.01) return;
+    const rawPt = draggedPoint(vd);
+    const pt: Point2D = { x: Number(rawPt.x.toFixed(2)), y: Number(rawPt.y.toFixed(2)) };
+    if (vd.target === 'ZONE') {
+      const zone = project.zones.find((z) => z.id === vd.id);
+      const info = zone ? getEditableZoneContour(zone, geomById) : null;
+      if (!zone || !info || !onReplaceZoneGeometry) return;
+      const vertices = moveVertex(vd.baseVertices, vd.index, pt);
+      onReplaceZoneGeometry(zone.id, info.geometry.id, buildEditedRawGeometry(info.geometry, info.contourIndex, vertices));
+    } else {
+      onMoveFlowLinePoint?.(vd.id, vd.index, pt);
+    }
+  };
+
+  const deleteZoneVertex = (zone: Zone, info: EditableZoneContour, index: number) => {
+    const next = removeVertex(info.vertices, index);
+    if (next && onReplaceZoneGeometry) {
+      onReplaceZoneGeometry(zone.id, info.geometry.id, buildEditedRawGeometry(info.geometry, info.contourIndex, next));
     }
   };
 
@@ -1065,6 +1182,18 @@ export function PlanCanvas({
         return;
       }
     }
+    if (vertexDragRef.current && rawPt) {
+      const vd = vertexDragRef.current;
+      let pt = rawPt;
+      if (snapSettings.enabled && snapSettings.snapToGrid && snapSettings.gridStep > 0) {
+        const step = snapSettings.gridStep;
+        pt = { x: Math.round(pt.x / step) * step, y: Math.round(pt.y / step) * step };
+      }
+      vd.dx = pt.x - vd.origin.x;
+      vd.dy = pt.y - vd.origin.y;
+      setVertexDrag({ ...vd });
+      return;
+    }
     if (windowDragRef.current && rawPt) {
       const drag = windowDragRef.current;
       drag.currentWcs = rawPt;
@@ -1096,6 +1225,13 @@ export function PlanCanvas({
   };
 
   const handlePointerUp = (e?: React.PointerEvent<SVGSVGElement>) => {
+    if (vertexDragRef.current) {
+      const vd = vertexDragRef.current;
+      vertexDragRef.current = null;
+      setVertexDrag(null);
+      commitVertexDrag(vd);
+      return;
+    }
     if (windowDragRef.current) {
       const drag = windowDragRef.current;
       windowDragRef.current = null;
@@ -1109,6 +1245,8 @@ export function PlanCanvas({
       } else {
         // Simple clic sur le fond : premier plan de la pile superposée
         // (atteignable au Tab) ou désélection si rien n'y est accroché.
+        // Un clic dans le vide termine aussi l'édition de sommets en cours.
+        clearVertexEdit();
         const candidates = computePickStackAt(drag.startWcs);
         if (candidates.length > 0) {
           setPickStack({ point: drag.startWcs, toleranceMeters: pickToleranceMeters(), candidates, index: 0 });
@@ -1221,6 +1359,14 @@ export function PlanCanvas({
   const activeLevel = project.levels.find((l) => l.id === activeLevelId);
   const scaleMeters = vb.w > 220 ? 50 : vb.w > 100 ? 20 : vb.w > 40 ? 10 : 5;
 
+  // Mode édition de sommets (double-clic) : cible + géométrie éditable courantes.
+  const editingZone = editingZoneId ? (project.zones.find((z) => z.id === editingZoneId) ?? null) : null;
+  const editingZoneInfo = editingZone ? getEditableZoneContour(editingZone, geomById) : null;
+  const editingFlowLine = editingFlowLineId ? ((project.drawnFlowLines ?? []).find((f) => f.id === editingFlowLineId) ?? null) : null;
+  const zoneVertexDrag = vertexDrag?.target === 'ZONE' && editingZone && vertexDrag.id === editingZone.id ? vertexDrag : null;
+  const flowVertexDrag = vertexDrag?.target === 'FLOW_LINE' && editingFlowLine && vertexDrag.id === editingFlowLine.id ? vertexDrag : null;
+  const vertexHandleHalf = Math.max(0.55, Math.min(2.4, vb.w * 0.0075));
+
   return (
     <div className="relative flex-1 min-w-0 h-full overflow-hidden studio-canvas-bg select-none">
       {/* Main Native Vector SVG Canvas */}
@@ -1324,7 +1470,7 @@ export function PlanCanvas({
                   onMouseEnter={() => setHoverZone(z)}
                   onMouseLeave={() => setHoverZone(null)}
                   onPointerDown={(e) => {
-                    if (tool !== 'select' || !onMoveZone || !mouseMoveEnabled || e.button !== 0) return;
+                    if (tool !== 'select' || !onMoveZone || !mouseMoveEnabled || editingZoneId === z.id || e.button !== 0) return;
                     const pt = clientToWcs(e.clientX, e.clientY);
                     if (!pt) return;
                     e.stopPropagation();
@@ -1346,11 +1492,21 @@ export function PlanCanvas({
                     if (e.shiftKey) setPickStack(null); // sélection multiple : pas de cyclage
                     else registerPickSelection({ kind: 'ZONE', id: z.id }, e);
                   }}
+                  onDoubleClick={(e) => {
+                    if (tool !== 'select') return;
+                    e.stopPropagation();
+                    enterZoneEdit(z);
+                  }}
                   className={`${isDraggingThisZone ? 'cursor-grabbing' : tool === 'select' && onMoveZone && mouseMoveEnabled ? 'cursor-grab' : 'cursor-pointer'} transition-opacity`}
                 >
                   {z.geometryRefs.map((ref) => {
                     const g = geomById.get(ref);
                     if (!g) return null;
+                    const thisZoneEditInfo = editingZoneId === z.id ? getEditableZoneContour(z, geomById) : null;
+                    const thisZoneVertexDrag = vertexDrag?.target === 'ZONE' && vertexDrag.id === z.id ? vertexDrag : null;
+                    const thisZonePreviewD = thisZoneEditInfo && thisZoneVertexDrag
+                      ? contourToSvgPath({ closed: true, vertices: effectiveZoneVertices(thisZoneEditInfo, thisZoneVertexDrag) })
+                      : null;
                     const hideSelRestriction = isSel && !showSelectedZoneRestrictions;
                     const isSecZone =
                       !hideSelRestriction &&
@@ -1359,7 +1515,7 @@ export function PlanCanvas({
                     return (
                       <React.Fragment key={ref}>
                         <path
-                          d={g.svgPath}
+                          d={ref === thisZoneEditInfo?.geometry.id && thisZonePreviewD ? thisZonePreviewD : g.svgPath}
                           fill={st.fill}
                           fillOpacity={isSel ? Math.min(0.62, st.opacity + 0.24) : isHov ? st.opacity + 0.12 : st.opacity}
                           fillRule={g.fillRule}
@@ -1590,22 +1746,37 @@ export function PlanCanvas({
 
         {/* Drawn Modern Animated Flow Lines (Passenger / Transfer / Goods / Waste / Crew / VVIP / Emergency) */}
         <g>
-          {levelFlowLines.map((fl) => (
-            <FlowLineRenderer
-              key={fl.id}
-              line={fl}
-              selected={selectedIds.has(`FLOW_LINE:${fl.id}`)}
-              isPlaying={isPlaying}
-              globalSpeed={animSpeed}
-              dark={theme === 'dark'}
-              onSelect={(e) => {
-                if (tool !== 'select') return;
-                e.stopPropagation();
-                onSelect({ kind: 'FLOW_LINE', id: fl.id });
-                registerPickSelection({ kind: 'FLOW_LINE', id: fl.id }, e);
-              }}
-            />
-          ))}
+          {levelFlowLines.map((fl) => {
+            const flDrag = vertexDrag?.target === 'FLOW_LINE' && vertexDrag.id === fl.id ? vertexDrag : null;
+            const previewLine = flDrag
+              ? {
+                  ...fl,
+                  points: fl.points.map((p, i) => (i === flDrag.index ? draggedPoint(flDrag) : p)),
+                  steps: fl.steps.map((s, i) => (i === flDrag.index ? { ...s, position: draggedPoint(flDrag) } : s)),
+                }
+              : fl;
+            return (
+              <FlowLineRenderer
+                key={fl.id}
+                line={previewLine}
+                selected={selectedIds.has(`FLOW_LINE:${fl.id}`)}
+                isPlaying={isPlaying}
+                globalSpeed={animSpeed}
+                dark={theme === 'dark'}
+                onSelect={(e) => {
+                  if (tool !== 'select') return;
+                  e.stopPropagation();
+                  onSelect({ kind: 'FLOW_LINE', id: fl.id });
+                  registerPickSelection({ kind: 'FLOW_LINE', id: fl.id }, e);
+                }}
+                onDoubleClick={(e) => {
+                  if (tool !== 'select') return;
+                  e.stopPropagation();
+                  enterFlowLineEdit(fl);
+                }}
+              />
+            );
+          })}
         </g>
 
         {/* Decoupled 60fps Particle Layer (direct DOM updates, zero React churn!) */}
@@ -1948,6 +2119,121 @@ export function PlanCanvas({
           </g>
         )}
 
+        {/* Vertex Edit Handles (double-clic) : coins = sommets, milieux = insertion, Alt+clic = suppression */}
+        {editingZone && editingZoneInfo && (
+          <g>
+            {effectiveZoneVertices(editingZoneInfo, zoneVertexDrag).map((v, i) => {
+              const isActiveHandle = !!zoneVertexDrag && zoneVertexDrag.index === i;
+              return (
+                <g
+                  key={`zv-${i}`}
+                  transform={`translate(${v.x}, ${-v.y})`}
+                  className="cursor-move"
+                  onPointerDown={(e) => {
+                    if (e.button !== 0) return;
+                    e.stopPropagation();
+                    if (e.altKey) {
+                      deleteZoneVertex(editingZone, editingZoneInfo, i);
+                      return;
+                    }
+                    startVertexDrag(e, {
+                      target: 'ZONE',
+                      id: editingZone.id,
+                      index: i,
+                      baseVertices: zoneVertexDrag ? zoneVertexDrag.baseVertices : editingZoneInfo.vertices,
+                      origin: { x: editingZoneInfo.vertices[i]?.x ?? v.x, y: editingZoneInfo.vertices[i]?.y ?? v.y },
+                    });
+                  }}
+                >
+                  <circle r={vertexHandleHalf * 2.1} fill="transparent" />
+                  <rect
+                    x={-vertexHandleHalf}
+                    y={-vertexHandleHalf}
+                    width={vertexHandleHalf * 2}
+                    height={vertexHandleHalf * 2}
+                    fill={isActiveHandle ? '#F59E0B' : theme === 'dark' ? '#0F172A' : '#FFFFFF'}
+                    stroke={isActiveHandle ? '#D97706' : '#0284C7'}
+                    strokeWidth={Math.max(0.35, vertexHandleHalf * 0.3)}
+                  />
+                </g>
+              );
+            })}
+            {effectiveZoneVertices(editingZoneInfo, zoneVertexDrag).map((v, i, verts) => {
+              const next = verts[(i + 1) % verts.length];
+              const mx = (v.x + next.x) / 2;
+              const my = (v.y + next.y) / 2;
+              return (
+                <g
+                  key={`zm-${i}`}
+                  transform={`translate(${mx}, ${-my})`}
+                  className="cursor-move"
+                  onPointerDown={(e) => {
+                    if (e.button !== 0) return;
+                    e.stopPropagation();
+                    const ins = insertVertexOnEdge(editingZoneInfo.vertices, i);
+                    if (ins.index < 0) return;
+                    const origin = ins.vertices[ins.index];
+                    startVertexDrag(e, {
+                      target: 'ZONE',
+                      id: editingZone.id,
+                      index: ins.index,
+                      baseVertices: ins.vertices,
+                      origin: { x: origin.x, y: origin.y },
+                    });
+                  }}
+                >
+                  <circle r={vertexHandleHalf * 1.7} fill="transparent" />
+                  <circle
+                    r={vertexHandleHalf * 0.62}
+                    fill="#F59E0B"
+                    stroke={theme === 'dark' ? '#0F172A' : '#FFFFFF'}
+                    strokeWidth={Math.max(0.3, vertexHandleHalf * 0.25)}
+                  />
+                </g>
+              );
+            })}
+          </g>
+        )}
+
+        {editingFlowLine && (
+          <g>
+            {editingFlowLine.points.map((p, i) => {
+              const isActiveHandle = !!flowVertexDrag && flowVertexDrag.index === i;
+              const pos = isActiveHandle && flowVertexDrag ? draggedPoint(flowVertexDrag) : p;
+              return (
+                <g
+                  key={`flv-${i}`}
+                  transform={`translate(${pos.x}, ${-pos.y})`}
+                  className="cursor-move"
+                  onPointerDown={(e) => {
+                    if (e.button !== 0) return;
+                    e.stopPropagation();
+                    if (e.altKey) {
+                      if (editingFlowLine.points.length > 2) onRemoveFlowLinePoint?.(editingFlowLine.id, i);
+                      return;
+                    }
+                    startVertexDrag(e, {
+                      target: 'FLOW_LINE',
+                      id: editingFlowLine.id,
+                      index: i,
+                      baseVertices: editingFlowLine.points.map((q) => ({ x: q.x, y: q.y })),
+                      origin: { x: p.x, y: p.y },
+                    });
+                  }}
+                >
+                  <circle r={vertexHandleHalf * 2} fill="transparent" />
+                  <circle
+                    r={vertexHandleHalf * 0.95}
+                    fill={isActiveHandle ? '#F59E0B' : editingFlowLine.colorHex}
+                    stroke={theme === 'dark' ? '#0F172A' : '#FFFFFF'}
+                    strokeWidth={Math.max(0.35, vertexHandleHalf * 0.3)}
+                  />
+                </g>
+              );
+            })}
+          </g>
+        )}
+
         {/* Selection Window Preview (bleu = inclus, vert tireté = croisement) */}
         {windowSelect && (() => {
           const rect = normalizeWindowRect(windowSelect.start, windowSelect.current);
@@ -2213,8 +2499,39 @@ export function PlanCanvas({
         </div>
       )}
 
+      {/* Vertex Edit Banner (double-clic) + message zone non éditable */}
+      {editUnsupportedMsg && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-amber-600 text-white border border-amber-300 shadow-lg text-[11px] font-semibold z-20 pointer-events-none max-w-[92%]">
+          {editUnsupportedMsg}
+        </div>
+      )}
+      {(editingZoneInfo || editingFlowLine) && !editUnsupportedMsg && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-violet-700 text-white border border-violet-300 shadow-lg text-[11px] font-semibold flex items-center gap-2 z-20 pointer-events-none max-w-[94%]">
+          <Pencil className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {editingZone && editingZoneInfo
+              ? (lang === 'fr'
+                  ? `Modification ${editingZone.code} — coin : glisser · milieu de côté orange : ajouter un sommet · Alt+clic coin : supprimer · Échap : terminer`
+                  : `Editing ${editingZone.code} — corner: drag · orange edge midpoint: add vertex · Alt+click corner: delete · Esc: done`)
+              : editingFlowLine
+                ? (lang === 'fr'
+                    ? `Modification du flux ${editingFlowLine.code} — point : glisser · Alt+clic : supprimer le point · Échap : terminer`
+                    : `Editing flow ${editingFlowLine.code} — point: drag · Alt+click: delete point · Esc: done`)
+                : ''}
+          </span>
+          <button
+            type="button"
+            onClick={clearVertexEdit}
+            className="pointer-events-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/20 hover:bg-white/35 text-[10px] font-bold cursor-pointer shrink-0"
+          >
+            <Check className="w-3 h-3" />
+            {lang === 'fr' ? 'Terminer' : 'Done'}
+          </button>
+        </div>
+      )}
+
       {/* Selection Cycling Pill (Tab) : objets superposés au point */}
-      {!dragEntity && !windowSelect && pickStack && pickStack.candidates.length > 1 && tool === 'select' && (
+      {!dragEntity && !windowSelect && !editingZoneId && !editingFlowLineId && pickStack && pickStack.candidates.length > 1 && tool === 'select' && (
         <div className="absolute top-14 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-amber-500 text-slate-950 border border-amber-300 shadow-lg text-[11px] font-semibold flex items-center gap-2 z-20 pointer-events-none max-w-[92%]">
           <Layers className="w-3.5 h-3.5 shrink-0" />
           <span className="whitespace-nowrap">

@@ -9,6 +9,8 @@ interface FlowLineRendererProps {
   globalSpeed: number;
   dark: boolean;
   onSelect: (e: React.MouseEvent) => void;
+  /** Double-clic : passer la ligne en édition de sommets (canvas). */
+  onDoubleClick?: (e: React.MouseEvent) => void;
 }
 
 function markerUrlFor(head: FlowArrowHead, idPrefix: string): string | undefined {
@@ -58,7 +60,7 @@ function renderCustomHead(head: FlowArrowHead, pt: Point2D, angleDeg: number, co
  * solid | dashed | dotted | double | chevron | neon | beads | arrows
  */
 export function FlowLineRenderer({
-  line, selected, isPlaying, globalSpeed, dark, onSelect,
+  line, selected, isPlaying, globalSpeed, dark, onSelect, onDoubleClick,
 }: FlowLineRendererProps) {
   if (!line.visible || line.points.length < 2) return null;
 
@@ -79,7 +81,7 @@ export function FlowLineRenderer({
   const startAngle = computeEndpointAngleDeg(line.points, false);
 
   return (
-    <g onClick={onSelect} className="cursor-pointer" opacity={line.opacity}>
+    <g onClick={onSelect} onDoubleClick={onDoubleClick} className="cursor-pointer" opacity={line.opacity}>
       {/* Wide invisible hit target for easy selection */}
       <path d={d} fill="none" stroke="transparent" strokeWidth={Math.max(4.5, baseW * 3)} />
 

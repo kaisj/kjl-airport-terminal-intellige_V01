@@ -405,6 +405,9 @@ export function RightInspectorDrawer({
               <ProvenanceBadge src={zone.identificationSource} />
             </div>
             <div className="text-[11px] studio-ink-muted truncate mt-0.5">{zone.name}</div>
+            <div className="text-[10px] text-violet-600 dark:text-violet-300 mt-0.5">
+              {lang === 'fr' ? 'Double-cliquez la zone sur le plan pour modifier ses coins.' : 'Double-click the zone on the plan to edit its corners.'}
+            </div>
           </div>
           <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>
         </div>
