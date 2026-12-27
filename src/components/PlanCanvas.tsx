@@ -19,6 +19,7 @@ import {
   Ruler,
   ShieldAlert,
   Square,
+  SquareDashed,
   Table2,
   Tag,
   Waypoints,
@@ -64,7 +65,15 @@ import {
   isAirsideZone,
   type SecurityBadgeTier,
 } from '../engines/airsideSecurityEngine';
-import { collectPickStackAtPoint, cyclePickTarget, pickTargetKey } from '../engines/selectionPick';
+import {
+  collectAllSelectableTargets,
+  collectPickStackAtPoint,
+  collectSelectionInWindow,
+  cyclePickTarget,
+  normalizeWindowRect,
+  pickTargetKey,
+  type WindowSelectMode,
+} from '../engines/selectionPick';
 import { FlowLineRenderer } from './canvas/FlowLineRenderer';
 import { FlowProcessSidebar } from './canvas/FlowProcessSidebar';
 import { VerticalCirculationTable } from './canvas/VerticalCirculationTable';
@@ -78,6 +87,7 @@ import { ACCESS_LABELS } from '../i18n';
 
 export type CanvasTool =
   | 'select'
+  | 'window-select'
   | 'pan'
   | 'measure-dist'
   | 'measure-area'
@@ -109,6 +119,8 @@ interface PlanCanvasProps {
   onApplyPreset: (presetId: string) => void;
   selectedTargets: SelectionTarget[];
   onSelect: (target: SelectionTarget | null, additive?: boolean) => void;
+  /** Sélection multiple (fenêtre de sélection, Ctrl+A). Fallback : premier élément via onSelect. */
+  onSelectMany?: (targets: SelectionTarget[]) => void;
   onJumpToLevel: (levelId: string) => void;
   pendingBhsType: BhsEquipmentType | null;
   onPlaceNode: (pos: Point2D) => void;
@@ -187,7 +199,7 @@ function domainColor(domain: string): string {
 export function PlanCanvas({
   project, activeModule, activeLevelId, activeScenarioId,
   visibility, symbology, onChangeSymbology, onToggleVisibility, onApplyPreset,
-  selectedTargets, onSelect, onJumpToLevel, pendingBhsType,
+  selectedTargets, onSelect, onSelectMany, onJumpToLevel, pendingBhsType,
   onPlaceNode, onConnectNodes, onPlaceBhsEquipment,
   onCreateDrawnZone, onCreateVerticalNode, onCreateFlowLine, onDeployFlowTemplate,
   focusPointTrigger, svgRefExternal, lang, theme,
@@ -233,9 +245,27 @@ export function PlanCanvas({
   cursorWcsRef.current = cursorWcs;
   const cycleSelectionRef = useRef<(direction: 1 | -1) => boolean>(() => false);
 
+  // Sélection par fenêtre (AutoCAD) : glisser en cours (rectangle + mode),
+  // amorcée depuis le fond en mode Sélection ou partout en mode Fenêtre.
+  const [windowSelect, setWindowSelect] = useState<{
+    start: Point2D;
+    current: Point2D;
+    mode: WindowSelectMode;
+  } | null>(null);
+  const windowDragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startWcs: Point2D;
+    currentWcs: Point2D;
+    activated: boolean;
+  } | null>(null);
+  const selectAllRef = useRef<() => boolean>(() => false);
+
   // La pile n'a de sens que pour le niveau/projet/outils courants.
-  useEffect(() => { setPickStack(null); }, [activeLevelId, project.id]);
+  useEffect(() => { setPickStack(null); setWindowSelect(null); windowDragRef.current = null; }, [activeLevelId, project.id]);
   useEffect(() => { if (tool !== 'select') setPickStack(null); }, [tool]);
+  useEffect(() => { if (tool !== 'select' && tool !== 'window-select') setWindowSelect(null); }, [tool]);
 
   // CAD snapping & drawing studio state
   const [snapSettings, setSnapSettings] = useState<SnapSettings>(DEFAULT_SNAP_SETTINGS);
@@ -490,6 +520,10 @@ export function PlanCanvas({
       } else if (e.key === 'Backspace' && draftPts.length > 0 && (tool === 'draw-zone-poly' || tool === 'draw-flow-line')) {
         e.preventDefault();
         setDraftPts((prev) => prev.slice(0, -1));
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A') && (tool === 'select' || tool === 'window-select')) {
+        // Ctrl+A : tout sélectionner sur le niveau actif (façon AutoCAD).
+        e.preventDefault();
+        selectAllRef.current();
       } else if (e.key === 'Tab' && tool === 'select' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         // Cyclage entre les objets superposés au point cliqué/survolé.
         // Sans candidat, on laisse le focus circuler normalement.
@@ -829,6 +863,62 @@ export function PlanCanvas({
     }
   };
 
+  /** Paramètres communs de collecte (pile Tab, fenêtre, Ctrl+A). */
+  const selectionCollectOpts = () => ({
+    activeLevelId,
+    visibility,
+    zones: levelZones,
+    segments: levelSegments,
+    equipment: levelEquipment,
+    nodes: levelNodes,
+    flowLines: levelFlowLines,
+    nodeById,
+    geomById,
+    isFlowRelevant,
+  });
+
+  const collectWindowTargets = (a: Point2D, b: Point2D, mode: WindowSelectMode): SelectionTarget[] =>
+    collectSelectionInWindow(project, { ...selectionCollectOpts(), rect: normalizeWindowRect(a, b), mode });
+
+  /** Applique une sélection multiple (fenêtre / Ctrl+A), additive si Maj maintenu au relâchement. */
+  const applySelectionTargets = (targets: SelectionTarget[], additive: boolean) => {
+    const final = additive
+      ? Array.from(new Map([...selectedTargets, ...targets].map((t) => [pickTargetKey(t), t])).values())
+      : targets;
+    setPickStack(null);
+    if (onSelectMany) onSelectMany(final);
+    else onSelect(final[0] ?? null);
+  };
+
+  /** Ctrl+A : tous les objets sélectionnables du niveau actif. */
+  const selectAllOnLevel = (): boolean => {
+    const targets = collectAllSelectableTargets(project, selectionCollectOpts());
+    if (targets.length === 0) return false;
+    applySelectionTargets(targets, false);
+    return true;
+  };
+  selectAllRef.current = selectAllOnLevel;
+
+  /** Aperçu en direct du nombre d'objets que la fenêtre en cours sélectionnerait. */
+  const windowPreviewCount = useMemo(() => {
+    if (!windowSelect) return 0;
+    return collectWindowTargets(windowSelect.start, windowSelect.current, windowSelect.mode).length;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowSelect, project, activeLevelId, visibility, levelZones, levelSegments, levelEquipment, levelNodes, levelFlowLines, geomById, nodeById]);
+
+  /** Amorce un glisser de sélection par fenêtre (clic simple différé au relâchement). */
+  const startWindowDrag = (e: React.PointerEvent<SVGSVGElement>, pt: Point2D) => {
+    windowDragRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startWcs: pt,
+      currentWcs: pt,
+      activated: false,
+    };
+    try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch { /* capture optionnelle */ }
+  };
+
   const snapWcsPoint = useCallback((raw: Point2D): SnapResult => {
     const anchor =
       rectStart ?? (draftPts.length > 0 ? draftPts[draftPts.length - 1] : null);
@@ -853,6 +943,13 @@ export function PlanCanvas({
     const snapped = isDrawingTool || tool === 'add-node' || tool.startsWith('measure')
       ? snapWcsPoint(rawPt).point
       : rawPt;
+
+    if (tool === 'window-select') {
+      // Fenêtre de sélection depuis n'importe quel point (les clics objets
+      // sont neutralisés par leurs gardes tool==='select').
+      startWindowDrag(e, rawPt);
+      return;
+    }
 
     if (tool === 'draw-zone-rect' || tool === 'draw-security-zone') {
       if (!rectStart) {
@@ -916,18 +1013,11 @@ export function PlanCanvas({
     } else if (tool === 'place-bhs' && pendingBhsType) {
       onPlaceBhsEquipment(pendingBhsType, rawPt);
     } else if (tool === 'select' && e.target === svgRef.current) {
-      // Clic sur le fond apparent : une géométrie CAD d'arrière-plan (trait
-      // seul, pointer-events désactivés) ou une forme fermée peut en fait
-      // recouvrir ce point. On sélectionne alors le premier plan de la pile
-      // superposée (atteignable ensuite au Tab), sinon on désélectionne.
-      const candidates = computePickStackAt(rawPt);
-      if (candidates.length > 0) {
-        setPickStack({ point: rawPt, toleranceMeters: pickToleranceMeters(), candidates, index: 0 });
-        onSelect({ kind: candidates[0].kind, id: candidates[0].id });
-      } else {
-        onSelect(null);
-        setPickStack(null);
-      }
+      // Fond apparent : un simple clic y sélectionne le premier plan de la
+      // pile superposée (géométrie CAD en traits seuls, etc.) ou désélectionne
+      // — mais un glisser y devient une fenêtre de sélection (AutoCAD) :
+      // l'action du clic est donc différée au relâchement (handlePointerUp).
+      startWindowDrag(e, rawPt);
       setConnectStartNodeId(null);
     }
   };
@@ -956,6 +1046,22 @@ export function PlanCanvas({
         return;
       }
     }
+    if (windowDragRef.current && rawPt) {
+      const drag = windowDragRef.current;
+      drag.currentWcs = rawPt;
+      if (!drag.activated && Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 6) {
+        drag.activated = true;
+      }
+      if (drag.activated) {
+        // Gauche→droite : fenêtre « inclus » ; droite→gauche : « croisement ».
+        setWindowSelect({
+          start: drag.startWcs,
+          current: drag.currentWcs,
+          mode: drag.currentWcs.x >= drag.startWcs.x ? 'IN' : 'CROSS',
+        });
+      }
+      return;
+    }
     if (!dragRef.current?.active) return;
     const svg = svgRef.current;
     if (!svg) return;
@@ -970,7 +1076,31 @@ export function PlanCanvas({
     });
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent<SVGSVGElement>) => {
+    if (windowDragRef.current) {
+      const drag = windowDragRef.current;
+      windowDragRef.current = null;
+      setWindowSelect(null);
+      if (drag.activated) {
+        const mode: WindowSelectMode = drag.currentWcs.x >= drag.startWcs.x ? 'IN' : 'CROSS';
+        applySelectionTargets(
+          collectWindowTargets(drag.startWcs, drag.currentWcs, mode),
+          !!e?.shiftKey
+        );
+      } else {
+        // Simple clic sur le fond : premier plan de la pile superposée
+        // (atteignable au Tab) ou désélection si rien n'y est accroché.
+        const candidates = computePickStackAt(drag.startWcs);
+        if (candidates.length > 0) {
+          setPickStack({ point: drag.startWcs, toleranceMeters: pickToleranceMeters(), candidates, index: 0 });
+          onSelect({ kind: candidates[0].kind, id: candidates[0].id });
+        } else {
+          onSelect(null);
+          setPickStack(null);
+        }
+      }
+      return;
+    }
     if (dragEntity) {
       const moved = Math.hypot(dragEntity.dx, dragEntity.dy) > 0.35;
       if (moved) {
@@ -1079,7 +1209,7 @@ export function PlanCanvas({
         ref={svgRef}
         viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
         preserveAspectRatio="xMidYMid meet"
-        className={`w-full h-full block ${tool === 'pan' ? 'cursor-grab active:cursor-grabbing' : isDrawingTool || tool === 'add-node' || tool === 'place-bhs' || tool.startsWith('measure') ? 'cursor-crosshair' : 'cursor-default'}`}
+        className={`w-full h-full block ${tool === 'pan' ? 'cursor-grab active:cursor-grabbing' : isDrawingTool || tool === 'add-node' || tool === 'place-bhs' || tool === 'window-select' || tool.startsWith('measure') ? 'cursor-crosshair' : 'cursor-default'}`}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -1799,6 +1929,26 @@ export function PlanCanvas({
           </g>
         )}
 
+        {/* Selection Window Preview (bleu = inclus, vert tireté = croisement) */}
+        {windowSelect && (() => {
+          const rect = normalizeWindowRect(windowSelect.start, windowSelect.current);
+          const cross = windowSelect.mode === 'CROSS';
+          const dash = Math.max(1, vb.w * 0.007);
+          return (
+            <rect
+              x={rect.minX}
+              y={-rect.maxY}
+              width={Math.max(0, rect.maxX - rect.minX)}
+              height={Math.max(0, rect.maxY - rect.minY)}
+              fill={cross ? 'rgba(34,197,94,0.10)' : 'rgba(14,165,233,0.10)'}
+              stroke={cross ? '#22C55E' : '#0EA5E9'}
+              strokeWidth={Math.max(0.35, vb.w * 0.0012)}
+              strokeDasharray={cross ? `${dash} ${dash * 0.65}` : undefined}
+              pointerEvents="none"
+            />
+          );
+        })()}
+
         {/* Measurement Overlay */}
         {measurePts.length > 0 && (
           <g pointerEvents="none">
@@ -1819,7 +1969,8 @@ export function PlanCanvas({
       {/* Top-Left Floating CAD Tool Dock */}
       <div className="absolute top-3 left-3 flex items-center gap-0.5 p-1 rounded-xl border studio-border studio-glass shadow-lg z-10 max-w-[calc(100%-170px)] overflow-x-auto">
         {[
-          { id: 'select' as CanvasTool, icon: <MousePointer2 className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélectionner (Tab : basculer entre objets superposés)' : 'Select (Tab: cycle stacked objects)' },
+          { id: 'select' as CanvasTool, icon: <MousePointer2 className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélectionner (glisser fond = fenêtre · Tab = superposés · Ctrl+A = tout)' : 'Select (drag bg = window · Tab = stacked · Ctrl+A = all)' },
+          { id: 'window-select' as CanvasTool, icon: <SquareDashed className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélection par fenêtre : gauche→droite = inclus, droite→gauche = croisement' : 'Window selection: left→right = inside, right→left = crossing' },
           { id: 'pan' as CanvasTool, icon: <Hand className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Déplacer (Pan)' : 'Pan' },
           { id: 'measure-dist' as CanvasTool, icon: <Ruler className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Mesurer distance' : 'Measure distance' },
           { id: 'measure-area' as CanvasTool, icon: <Square className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Mesurer surface' : 'Measure area' },
@@ -2024,8 +2175,24 @@ export function PlanCanvas({
         </div>
       )}
 
+      {/* Selection Window Pill : mode + compteur en direct pendant le glisser */}
+      {windowSelect && (
+        <div className={`absolute top-14 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full text-white border shadow-lg text-[11px] font-semibold flex items-center gap-2 z-20 pointer-events-none max-w-[92%] ${windowSelect.mode === 'CROSS' ? 'bg-emerald-600 border-emerald-300' : 'bg-sky-600 border-sky-300'}`}>
+          <SquareDashed className="w-3.5 h-3.5 shrink-0" />
+          <span className="whitespace-nowrap">
+            {windowSelect.mode === 'CROSS'
+              ? (lang === 'fr' ? 'Croisement' : 'Crossing')
+              : (lang === 'fr' ? 'Fenêtre (inclus)' : 'Window (inside)')}
+            {' · '}{windowPreviewCount} {lang === 'fr' ? 'objet(s)' : 'object(s)'}
+          </span>
+          <span className="opacity-75 whitespace-nowrap hidden sm:inline">
+            {lang === 'fr' ? 'Relâchez pour sélectionner · Maj = ajouter' : 'Release to select · Shift = add'}
+          </span>
+        </div>
+      )}
+
       {/* Selection Cycling Pill (Tab) : objets superposés au point */}
-      {!dragEntity && pickStack && pickStack.candidates.length > 1 && tool === 'select' && (
+      {!dragEntity && !windowSelect && pickStack && pickStack.candidates.length > 1 && tool === 'select' && (
         <div className="absolute top-14 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-amber-500 text-slate-950 border border-amber-300 shadow-lg text-[11px] font-semibold flex items-center gap-2 z-20 pointer-events-none max-w-[92%]">
           <Layers className="w-3.5 h-3.5 shrink-0" />
           <span className="whitespace-nowrap">
@@ -2039,8 +2206,9 @@ export function PlanCanvas({
       )}
 
       {/* Active Tool Helper Banner (non-drawing tools) */}
-      {(tool === 'add-node' || tool === 'add-segment' || tool === 'place-bhs' || measureReadout) && (
+      {(tool === 'add-node' || tool === 'add-segment' || tool === 'place-bhs' || tool === 'window-select' || measureReadout) && (
         <div className="absolute top-14 left-3 px-3 py-1.5 rounded-lg bg-sky-600 text-white text-[11px] font-medium shadow-md flex items-center gap-2 z-10">
+          {tool === 'window-select' && (lang === 'fr' ? 'Glissez : gauche→droite = fenêtre (inclus), droite→gauche = croisement. Maj = ajouter à la sélection.' : 'Drag: left→right = window (inside), right→left = crossing. Shift = add to selection.')}
           {tool === 'add-node' && (lang === 'fr' ? 'Cliquez sur le plan pour placer un nœud.' : 'Click plan to place a node.')}
           {tool === 'add-segment' && (connectStartNodeId ? (lang === 'fr' ? 'Cliquez le nœud de destination.' : 'Click destination node.') : (lang === 'fr' ? 'Cliquez le nœud de départ.' : 'Click start node.'))}
           {tool === 'place-bhs' && pendingBhsType && (lang === 'fr' ? `Placement BHS (${pendingBhsType}) : cliquez sur le plan.` : `Place BHS (${pendingBhsType}): click plan.`)}
@@ -2237,6 +2405,11 @@ export function PlanCanvas({
           <span className="hidden md:inline">
             {levelZones.length} zones · {levelNodes.length} nœuds · {levelFlowLines.length} flux · {levelEquipment.length} BHS
           </span>
+          {(tool === 'select' || tool === 'window-select') && (
+            <span className="hidden xl:inline text-sky-500 font-semibold">
+              {lang === 'fr' ? 'Glisser = fenêtre · Ctrl+A = tout · Tab = superposés' : 'Drag = window · Ctrl+A = all · Tab = stacked'}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-3">
           <span className="hidden md:inline-flex items-center gap-1.5">

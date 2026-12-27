@@ -24,7 +24,7 @@ Le serveur démarre simultanément l’interface web et le hub bridge REST/WebSo
 - `npm run dev` : lance le Studio + Hub Bridge WebSocket sur le port dynamique.
 - `npm run build` : compile le build de production dans `dist/`.
 - `npm run lint` : vérification TypeScript (`tsc --noEmit`).
-- `npm test` : suite de tests unitaires Vitest (80 tests, dont le flux Import Drawing DWG via Bridge, les scripts/chemins du Bridge et la gestion de projets fichiers).
+- `npm test` : suite de tests unitaires Vitest (85 tests, dont le flux Import Drawing DWG via Bridge, les scripts/chemins du Bridge et la gestion de projets fichiers).
 - `npm run zip` : empaquetage archive ZIP.
 - `npm run deploy:plugin` : compile, vérifie (10 gates) et déploie le Bridge AutoCAD (Windows + AutoCAD requis ; options transmises après `--`, ex. `npm run deploy:plugin -- --targets 2026 --verify-only`). Équivalent : `scripts/deploy-bridge.bat`.
 - `npm run deploy:plugin:tests` : tests C# TCP/HTTP du plugin (`dotnet` requis).
@@ -44,6 +44,8 @@ Aucune de ces opérations n’exige le Bridge AutoCAD. **Sans Bridge**, le gesti
 ## Sélection par superposition (touche Tab)
 
 Quand plusieurs objets se recouvrent au même endroit (zones, segments, nœuds, équipements BHS, flux, anomalies, géométries CAD importées sur différentes couches), un clic ordinaire ne sélectionne que l’objet du dessus. Cliquez ce point, puis **Tab** (ou **Maj+Tab**) bascule la sélection vers l’objet situé en dessous / au-dessus, en boucle. Une pastille indique « Objet 2/5 — Zone Z-01 · Tab / Maj+Tab ». Les géométries d’arrière-plan des couches DWG/DXF sont incluses dans la pile (inspecteur en lecture seule : couche CAD, type, handle, surface, centroïde) ; survoler un point puis Tab démarre aussi le cyclage. Seuls les objets visibles (réglages de couches) participent au cycle.
+
+Dans le même esprit AutoCAD : **glisser** pour sélectionner par **fenêtre** — depuis le fond du plan en outil Sélection, ou avec l’outil dédié *Sélection par fenêtre*. Gauche→droite = fenêtre **inclus** (bleu, objets entièrement contenus) ; droite→gauche = **croisement** (vert, tout objet touché). Le compteur s’affiche en direct pendant le glisser ; **Maj** au relâchement ajoute à la sélection courante. **Ctrl+A** sélectionne tous les objets du niveau actif (mêmes règles de visibilité des couches). Un clic simple sur le fond garde son comportement (premier plan de la pile, Tab ensuite, ou désélection).
 
 ## Connexion AutoCAD réelle (Windows)
 
