@@ -40,6 +40,8 @@ export default defineConfig(() => {
       },
     },
     server: {
+      // Allow the Arena live-preview host (and other dev hosts) in development.
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

@@ -57,6 +57,7 @@ import {
   suggestCategoryId,
 } from './engines/zoneIntelligenceEngine';
 import { DxfImportWizardModal } from './components/DxfImportWizardModal';
+import { ImportDrawingModal, type PrefilledDrawingFile } from './components/ImportDrawingModal';
 import { GuidedTour } from './components/GuidedTour';
 import { HelpCenter } from './components/HelpCenter';
 import { LeftContextDrawer } from './components/LeftContextDrawer';
@@ -135,6 +136,8 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [dxfWizardOpen, setDxfWizardOpen] = useState(false);
+  const [importDrawingOpen, setImportDrawingOpen] = useState(false);
+  const [dxfPrefill, setDxfPrefill] = useState<{ fileName: string; content: string; nonce: number } | null>(null);
   const [themeId, setThemeId] = useState<string>(() => loadSavedThemeId());
   const [overviewMode, setOverviewMode] = useState<'dashboard' | 'plan'>('dashboard');
 
@@ -849,6 +852,15 @@ export default function App() {
     showToast('Classification automatique appliquée selon vos règles.');
   };
 
+  // Import Drawing (DWG & DXF) : le DXF — direct ou converti via le Bridge
+  // V01 (document/open + export-dxf/DxfOut) — est chargé dans l'assistant
+  // d'import existant (unités, calques, niveaux), sans dupliquer sa logique.
+  const handleDrawingReady = useCallback((file: PrefilledDrawingFile) => {
+    setDxfPrefill({ fileName: file.fileName, content: file.content, nonce: Date.now() });
+    setImportDrawingOpen(false);
+    setDxfWizardOpen(true);
+  }, []);
+
   const handleCompleteDxfImport = (result: DxfImportResult, autoDetectZones: boolean, newLevelsCreated: Level[]) => {
     commitProject((prev) => {
       const levelsMerged = [...prev.levels, ...newLevelsCreated];
@@ -1294,7 +1306,7 @@ export default function App() {
               onAddLevel={(lv) => { commitProject((p) => ({ ...p, levels: [...p.levels, lv] })); setActiveLevelId(lv.id); showToast(`Niveau ${lv.code} créé.`, 'success'); }}
               onUpdateLevel={(id, patch) => commitProject((p) => ({ ...p, levels: p.levels.map((l) => (l.id === id ? { ...l, ...patch } : l)) }))}
               onDeleteLevel={(id) => commitProject((p) => ({ ...p, levels: p.levels.filter((l) => l.id !== id) }))}
-              onOpenDxfWizard={() => setDxfWizardOpen(true)}
+              onImportDrawing={() => setImportDrawingOpen(true)}
               bridgeConnected={bridgeConnected}
               onBridgeStatusChange={setBridgeConnected}
               bridgeSnapshot={bridgeSnapshot}
@@ -1398,14 +1410,31 @@ export default function App() {
         lang={ui.language}
       />
 
+      <ImportDrawingModal
+        open={importDrawingOpen}
+        onClose={() => setImportDrawingOpen(false)}
+        lang={ui.language}
+        bridgePort={
+          bridgeSnapshot?.sessions.find((s) => s.id === bridgeSnapshot.activeSessionId)?.port ??
+          bridgeSnapshot?.sessions[0]?.port
+        }
+        simulationMode={Boolean(bridgeSnapshot?.simulationMode)}
+        bridgeConnected={bridgeConnected}
+        onReady={handleDrawingReady}
+      />
+
       <DxfImportWizardModal
         open={dxfWizardOpen}
-        onClose={() => setDxfWizardOpen(false)}
+        onClose={() => {
+          setDxfWizardOpen(false);
+          setDxfPrefill(null);
+        }}
         levels={project.levels}
         activeLevelId={activeLevelId}
         lang={ui.language}
         onCompleteImport={handleCompleteDxfImport}
         onImportProjectJson={handleImportProjectJson}
+        prefilledFile={dxfPrefill}
       />
       <HelpCenter
         open={helpOpen}

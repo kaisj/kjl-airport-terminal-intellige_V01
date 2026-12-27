@@ -24,7 +24,7 @@ Le serveur démarre simultanément l’interface web et le hub bridge REST/WebSo
 - `npm run dev` : lance le Studio + Hub Bridge WebSocket sur le port dynamique.
 - `npm run build` : compile le build de production dans `dist/`.
 - `npm run lint` : vérification TypeScript (`tsc --noEmit`).
-- `npm test` : suite de tests unitaires Vitest (21 tests).
+- `npm test` : suite de tests unitaires Vitest (43 tests, dont le flux Import Drawing DWG via Bridge).
 - `npm run zip` : empaquetage archive ZIP.
 
 ## Connexion AutoCAD réelle (Windows)
@@ -32,5 +32,6 @@ Le serveur démarre simultanément l’interface web et le hub bridge REST/WebSo
 1. Exécutez `scripts/deploy-bridge.bat` (ou `scripts/Build-Verify-Deploy-Bridge.ps1`).
 2. Lancez AutoCAD et tapez `STARTDASHBOARD` si l’autoloader ne s’est pas activé automatiquement.
 3. Cliquez sur le sélecteur **Bridge AutoCAD** en haut à droite de l’interface pour scanner, lancer une variante ou basculer en temps réel entre vos instances et plans ouverts.
+4. Dans le gestionnaire de plans (module **Plans**), cliquez l’unique bouton **Import Drawing (DWG & DXF)** : un `.dxf` est importé directement ; un `.dwg` est ouvert en lecture seule via le Bridge (`POST /api/v1/document/open`), exporté en DXF (`POST /api/v1/document/export-dxf`, `Database.DxfOut`, fichier `<nom>.kjl-import.dxf`), relu par `server.ts` (même hôte Windows que le Bridge) puis chargé dans l’assistant d’import. Le DWG doit exister sur l’hôte AutoCAD Windows : saisissez son chemin complet (ex. `C:\Plans\Terminal_T1.dwg`). En DEMO SIMULATION, aucune conversion n’est simulée : le flux l’indique explicitement.
 
 > Sur Linux / environnement cloud (sans `acad.exe`), le mode matériel réel reste honnêtement inactif. Un mode **DEMO SIMULATION** clairement identifié permet de tester le basculement temps réel et la synchronisation bidirectionnelle.

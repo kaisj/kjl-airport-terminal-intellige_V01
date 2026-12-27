@@ -35,7 +35,8 @@ interface PlansManagerViewProps {
   onAddLevel: (lv: Level) => void;
   onUpdateLevel: (id: string, patch: Partial<Level>) => void;
   onDeleteLevel: (id: string) => void;
-  onOpenDxfWizard: () => void;
+  /** Bouton unique Import Drawing (DWG & DXF) — conversion DWG via le Bridge V01. */
+  onImportDrawing: () => void;
   bridgeConnected: boolean;
   onBridgeStatusChange: (connected: boolean) => void;
   bridgeSnapshot: BridgeSnapshot | null;
@@ -58,7 +59,7 @@ type StudioTab = 'hub' | 'tester' | 'deploy' | 'levels';
 
 export function PlansManagerView({
   project, activeLevelId, onSelectLevel, onAddLevel, onUpdateLevel, onDeleteLevel,
-  onOpenDxfWizard, bridgeConnected, onBridgeStatusChange,
+  onImportDrawing, bridgeConnected, onBridgeStatusChange,
   bridgeSnapshot, wsConnected, latencyMs, scanning, launchingId,
   onScanBridge, onRunSequence, onToggleAutoScan, onToggleSimulation,
   onSwitchSession, onFocusSession, onLaunchVersion, onSimulateCadToApp,
@@ -181,14 +182,18 @@ export function PlansManagerView({
               <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
               {lang === 'fr' ? 'Scanner' : 'Scan'}
             </button>
+            {/* Seul bouton d'import de dessin du gestionnaire de plans :
+                .dxf en direct, .dwg converti via le Bridge V01
+                (document/open + export-dxf/DxfOut) puis même assistant. */}
             <button
               type="button"
-              onClick={onOpenDxfWizard}
+              onClick={onImportDrawing}
+              title={lang === 'fr' ? 'Importer un dessin DWG ou DXF (DWG converti via le Bridge AutoCAD)' : 'Import a DWG or DXF drawing (DWG converted via the AutoCAD Bridge)'}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-white text-xs font-semibold hover:opacity-90 cursor-pointer"
               style={{ backgroundColor: 'var(--accent)' }}
             >
               <FileUp className="w-4 h-4" />
-              {lang === 'fr' ? 'Assistant DXF / JSON' : 'DXF / JSON Wizard'}
+              Import Drawing (DWG &amp; DXF)
             </button>
           </div>
         </div>
