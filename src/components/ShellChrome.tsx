@@ -22,11 +22,13 @@ import {
   Plus,
   Redo2,
   Settings2,
+  Shield,
   Truck,
   Undo2,
   Users,
 } from 'lucide-react';
 import { GROUP_LABELS, MODULE_NAV, type ModuleNavItem } from '../i18n';
+import { getRequiredSecurityBadgeForZone, isAirsideZone, SECURITY_BADGE_META, type SecurityBadgeTier } from '../engines/airsideSecurityEngine';
 import type { AirportProject, AppLanguage, Level, ModuleId, Scenario } from '../schema/types';
 import type { BridgeSnapshot, InstalledCadVersion, LiveCadSession } from '../services/bridgeClient';
 import { CadSessionSwitcher } from './CadSessionSwitcher';
@@ -85,6 +87,15 @@ interface TopCommandBarProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  domainFilter: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
+  badgeTierFilter?: 'ALL' | SecurityBadgeTier;
+  selectedZoneCode?: string;
+  selectedZoneCount?: number;
+  selectedAirsideCount?: number;
+  selectedLandsideCount?: number;
+  onToggleDomainFilter: () => void;
+  onSetDomainFilter?: (next: 'ALL' | 'AIRSIDE' | 'LANDSIDE') => void;
+  onSetBadgeTierFilter?: (next: 'ALL' | SecurityBadgeTier) => void;
 }
 
 export function TopCommandBar({
@@ -96,9 +107,32 @@ export function TopCommandBar({
   lang, onChangeLang, themeId, onSelectTheme,
   leftOpen, onToggleLeft, rightOpen, onToggleRight,
   canUndo, canRedo, onUndo, onRedo,
+  domainFilter, badgeTierFilter = 'ALL', selectedZoneCode, selectedZoneCount = 0, selectedAirsideCount = 0, selectedLandsideCount = 0,
+  onToggleDomainFilter, onSetDomainFilter, onSetBadgeTierFilter,
 }: TopCommandBarProps) {
   const [scnMenuOpen, setScnMenuOpen] = useState(false);
   const sortedLevels = [...project.levels].sort((a, b) => a.order - b.order);
+  const catById = new Map(project.categories.map((c) => [c.id, c]));
+  const activeZones = project.zones.filter((z) => z.levelId === activeLevelId);
+  let levelAirsideCount = 0;
+  let levelLandsideCount = 0;
+  const tierCounts: Record<'AIRSIDE_ALPHA' | 'AIRSIDE_BRAVO' | 'AIRSIDE_CHARLIE', number> = {
+    AIRSIDE_ALPHA: 0,
+    AIRSIDE_BRAVO: 0,
+    AIRSIDE_CHARLIE: 0,
+  };
+  for (const z of activeZones) {
+    if (isAirsideZone(z, catById)) levelAirsideCount += 1;
+    else levelLandsideCount += 1;
+    const t = getRequiredSecurityBadgeForZone(z, catById).tier;
+    if (t === 'AIRSIDE_ALPHA' || t === 'AIRSIDE_BRAVO' || t === 'AIRSIDE_CHARLIE') {
+      tierCounts[t] += 1;
+    }
+  }
+  const hasMultiSelection = selectedZoneCount > 1;
+  const shownTotalCount = hasMultiSelection ? selectedZoneCount : activeZones.length;
+  const shownAirsideCount = hasMultiSelection ? selectedAirsideCount : levelAirsideCount;
+  const shownLandsideCount = hasMultiSelection ? selectedLandsideCount : levelLandsideCount;
 
   return (
     <header className="h-12 shrink-0 border-b studio-border studio-glass px-3 flex items-center justify-between gap-2 z-30 relative select-none">
@@ -170,6 +204,118 @@ export function TopCommandBar({
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
+          <div className="w-px h-4 bg-slate-500/20 mx-0.5" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => (onSetDomainFilter ? onSetDomainFilter('ALL') : onToggleDomainFilter())}
+            aria-pressed={domainFilter === 'ALL'}
+            data-testid="domain-filter-btn"
+            title={
+              lang === 'fr'
+                ? hasMultiSelection
+                  ? `Tout conserver dans la sélection (${selectedZoneCount} zones)`
+                  : selectedZoneCode
+                    ? `Afficher toutes les zones (sélection : ${selectedZoneCode})`
+                    : `Afficher toutes les zones (${activeZones.length})`
+                : hasMultiSelection
+                  ? `Keep all selected zones (${selectedZoneCount})`
+                  : selectedZoneCode
+                    ? `Show all zones (selected: ${selectedZoneCode})`
+                    : `Show all zones (${activeZones.length})`
+            }
+            className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+              domainFilter === 'ALL'
+                ? 'bg-slate-800 text-white shadow-sm dark:bg-slate-200 dark:text-slate-950'
+                : 'studio-ink-muted hover:studio-ink hover:bg-slate-500/10'
+            }`}
+          >
+            <Shield className="w-3 h-3" />
+            <span>{lang === 'fr' ? (hasMultiSelection ? 'Sél.' : 'Tous') : (hasMultiSelection ? 'Sel.' : 'All')}</span>
+            <span className={`text-[9.5px] tabular-nums ${domainFilter === 'ALL' ? 'opacity-80' : 'opacity-65'}`}>
+              {shownTotalCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => (onSetDomainFilter ? onSetDomainFilter(domainFilter === 'AIRSIDE' ? 'ALL' : 'AIRSIDE') : onToggleDomainFilter())}
+            aria-pressed={domainFilter === 'AIRSIDE'}
+            data-testid="domain-filter-airside"
+            title={
+              lang === 'fr'
+                ? hasMultiSelection
+                  ? `Filtrer la sélection : garder ${shownAirsideCount}/${selectedZoneCount} zone(s) Airside`
+                  : `Filtrer les ${shownAirsideCount} zones Airside / restreintes`
+                : hasMultiSelection
+                  ? `Filter selection: keep ${shownAirsideCount}/${selectedZoneCount} Airside zone(s)`
+                  : `Filter ${shownAirsideCount} Airside / restricted zones`
+            }
+            className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+              domainFilter === 'AIRSIDE'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'studio-ink-2 hover:bg-indigo-500/10 hover:text-indigo-600 dark:hover:text-indigo-300'
+            }`}
+          >
+            <PlaneTakeoff className="w-3 h-3 shrink-0" />
+            <span className="hidden lg:inline">Airside</span>
+            <span className={`text-[9.5px] tabular-nums ${domainFilter === 'AIRSIDE' ? 'text-indigo-100' : 'opacity-65'}`}>
+              {shownAirsideCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => (onSetDomainFilter ? onSetDomainFilter(domainFilter === 'LANDSIDE' ? 'ALL' : 'LANDSIDE') : onToggleDomainFilter())}
+            aria-pressed={domainFilter === 'LANDSIDE'}
+            data-testid="domain-filter-landside"
+            title={
+              lang === 'fr'
+                ? hasMultiSelection
+                  ? `Filtrer la sélection : garder ${shownLandsideCount}/${selectedZoneCount} zone(s) Landside`
+                  : `Filtrer les ${shownLandsideCount} zones Landside / publiques`
+                : hasMultiSelection
+                  ? `Filter selection: keep ${shownLandsideCount}/${selectedZoneCount} Landside zone(s)`
+                  : `Filter ${shownLandsideCount} Landside / public zones`
+            }
+            className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+              domainFilter === 'LANDSIDE'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'studio-ink-2 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-300'
+            }`}
+          >
+            <Car className="w-3 h-3 shrink-0" />
+            <span className="hidden lg:inline">Landside</span>
+            <span className={`text-[9.5px] tabular-nums ${domainFilter === 'LANDSIDE' ? 'text-slate-800' : 'opacity-65'}`}>
+              {shownLandsideCount}
+            </span>
+          </button>
+          {onSetBadgeTierFilter && (
+            <>
+              <div className="w-px h-4 bg-slate-500/20 mx-0.5 hidden sm:block" aria-hidden="true" />
+              {(['AIRSIDE_ALPHA', 'AIRSIDE_BRAVO', 'AIRSIDE_CHARLIE'] as const).map((tier) => {
+                const meta = SECURITY_BADGE_META[tier];
+                const active = badgeTierFilter === tier;
+                return (
+                  <button
+                    key={tier}
+                    type="button"
+                    onClick={() => onSetBadgeTierFilter(active ? 'ALL' : tier)}
+                    aria-pressed={active}
+                    data-testid={`badge-filter-${meta.code}`}
+                    title={`${lang === 'fr' ? 'Filtrer badge' : 'Filter badge'} ${meta.nameFr} (${tierCounts[tier]})`}
+                    className={`hidden sm:inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md text-[10px] font-mono font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      active ? 'text-white shadow-sm' : 'studio-ink-muted hover:studio-ink hover:bg-slate-500/10'
+                    }`}
+                    style={active ? { backgroundColor: meta.accentHex } : undefined}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: active ? '#FFFFFF' : meta.accentHex }}
+                    />
+                    {meta.code}
+                  </button>
+                );
+              })}
+            </>
+          )}
         </div>
 
         {/* Scenario Switcher */}

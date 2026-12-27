@@ -7,10 +7,12 @@ import type {
   AccessRestriction,
   AirportProject,
   BoundingBox,
+  Category,
   CirculationNode,
   CirculationSegment,
   DrawnFlowLine,
   EntityGeometry,
+  Equipment,
   Point2D,
   ValidationIssue,
   Zone,
@@ -24,6 +26,204 @@ export const RESTRICTED_ACCESS_LEVELS = new Set<AccessRestriction>([
   'INTERNATIONAL_TRANSIT',
   'FORBIDDEN',
 ]);
+
+export function isAirsideZone(
+  zone: Pick<Zone, 'accessRestriction' | 'categoryId'>,
+  catById: ReadonlyMap<string, Pick<Category, 'domain'>>
+): boolean {
+  const cat = catById.get(zone.categoryId);
+  return (
+    RESTRICTED_ACCESS_LEVELS.has(zone.accessRestriction) ||
+    cat?.domain === 'AIRSIDE_CONTROLLED' ||
+    cat?.domain === 'BHS'
+  );
+}
+
+export type SecurityBadgeTier =
+  | 'AIRSIDE_ALPHA'
+  | 'AIRSIDE_BRAVO'
+  | 'AIRSIDE_CHARLIE'
+  | 'LANDSIDE_PUBLIC';
+
+export interface SecurityBadgeInfo {
+  tier: SecurityBadgeTier;
+  code: 'A' | 'B' | 'C' | 'P';
+  rank: number; // 3 = Alpha (highest), 2 = Bravo, 1 = Charlie, 0 = Public
+  nameFr: string;
+  nameEn: string;
+  clearanceTagFr: string;
+  clearanceTagEn: string;
+  descFr: string;
+  descEn: string;
+  accentHex: string;
+  reasonFr?: string;
+  reasonEn?: string;
+}
+
+export const SECURITY_BADGE_META: Record<SecurityBadgeTier, SecurityBadgeInfo> = {
+  AIRSIDE_ALPHA: {
+    tier: 'AIRSIDE_ALPHA',
+    code: 'A',
+    rank: 3,
+    nameFr: 'Airside Alpha',
+    nameEn: 'Airside Alpha',
+    clearanceTagFr: 'Habilitation critique',
+    clearanceTagEn: 'Critical clearance',
+    descFr: 'Accès piste, zone interdite ou périmètre sûreté critique. Badge Alpha + contrôle biométrique / escorte obligatoires.',
+    descEn: 'Apron, forbidden, or critical security perimeter. Alpha pass + biometric check / escort required.',
+    accentHex: '#DC2626',
+  },
+  AIRSIDE_BRAVO: {
+    tier: 'AIRSIDE_BRAVO',
+    code: 'B',
+    rank: 2,
+    nameFr: 'Airside Bravo',
+    nameEn: 'Airside Bravo',
+    clearanceTagFr: 'PIF obligatoire',
+    clearanceTagEn: 'Screening required',
+    descFr: 'Zone stérile Airside, transit international ou tri bagages BHS. Badge Bravo permanent avec filtrage PIF requis.',
+    descEn: 'Sterile Airside, international transit, or BHS area. Permanent Bravo pass with security screening required.',
+    accentHex: '#4F46E5',
+  },
+  AIRSIDE_CHARLIE: {
+    tier: 'AIRSIDE_CHARLIE',
+    code: 'C',
+    rank: 1,
+    nameFr: 'Airside Charlie',
+    nameEn: 'Airside Charlie',
+    clearanceTagFr: 'Personnel autorisé',
+    clearanceTagEn: 'Authorized staff',
+    descFr: 'Zone opérationnelle, technique ou circulation service. Badge Charlie personnel requis pour l’accès.',
+    descEn: 'Operational, technical, or service corridor area. Charlie staff pass required for entry.',
+    accentHex: '#D97706',
+  },
+  LANDSIDE_PUBLIC: {
+    tier: 'LANDSIDE_PUBLIC',
+    code: 'P',
+    rank: 0,
+    nameFr: 'Public (Sans badge)',
+    nameEn: 'Public (No badge)',
+    clearanceTagFr: 'Accès libre',
+    clearanceTagEn: 'Open access',
+    descFr: 'Zone publique côté ville (Landside). Aucun badge de sécurité Airside obligatoire.',
+    descEn: 'Public landside area. No mandatory Airside security pass required.',
+    accentHex: '#059669',
+  },
+};
+
+export function getHighestSecurityBadgeTier(tiers: SecurityBadgeTier[]): SecurityBadgeTier {
+  let best: SecurityBadgeTier = 'LANDSIDE_PUBLIC';
+  for (const t of tiers) {
+    if (SECURITY_BADGE_META[t].rank > SECURITY_BADGE_META[best].rank) best = t;
+  }
+  return best;
+}
+
+export function getRequiredSecurityBadgeForZone(
+  zone: Pick<Zone, 'accessRestriction' | 'categoryId' | 'securityBadgeOverride'>,
+  catById: ReadonlyMap<string, Pick<Category, 'domain'>>
+): SecurityBadgeInfo {
+  if (zone.securityBadgeOverride) {
+    const base = SECURITY_BADGE_META[zone.securityBadgeOverride];
+    return {
+      ...base,
+      reasonFr: 'Défini manuellement',
+      reasonEn: 'Manual override',
+    };
+  }
+  const cat = catById.get(zone.categoryId);
+  if (
+    zone.accessRestriction === 'FORBIDDEN' ||
+    zone.accessRestriction === 'SECURITY_RESTRICTED' ||
+    zone.accessRestriction === 'VEHICLE_ONLY'
+  ) {
+    return SECURITY_BADGE_META.AIRSIDE_ALPHA;
+  }
+  if (
+    zone.accessRestriction === 'AIRSIDE_STERILE' ||
+    zone.accessRestriction === 'INTERNATIONAL_TRANSIT' ||
+    zone.accessRestriction === 'BHS_RESTRICTED' ||
+    cat?.domain === 'AIRSIDE_CONTROLLED' ||
+    cat?.domain === 'BHS'
+  ) {
+    return SECURITY_BADGE_META.AIRSIDE_BRAVO;
+  }
+  if (
+    zone.accessRestriction === 'STAFF_ONLY' ||
+    cat?.domain === 'OPERATIONAL' ||
+    cat?.domain === 'EXTERNAL_VEHICLE'
+  ) {
+    return SECURITY_BADGE_META.AIRSIDE_CHARLIE;
+  }
+  return SECURITY_BADGE_META.LANDSIDE_PUBLIC;
+}
+
+export function getRequiredSecurityBadgeForNode(
+  node: Pick<CirculationNode, 'type' | 'verticalCategory'>
+): SecurityBadgeInfo {
+  if (node.type === 'CHECKPOINT' || node.verticalCategory === 'EMERGENCY') {
+    return SECURITY_BADGE_META.AIRSIDE_ALPHA;
+  }
+  if (node.type === 'GATE' || node.type === 'BAGGAGE_CHUTE' || node.type === 'TRANSFER' || node.verticalCategory === 'VVIP') {
+    return SECURITY_BADGE_META.AIRSIDE_BRAVO;
+  }
+  if (node.verticalCategory === 'STAFF' || node.type === 'VEHICLE_ACCESS') {
+    return SECURITY_BADGE_META.AIRSIDE_CHARLIE;
+  }
+  return SECURITY_BADGE_META.LANDSIDE_PUBLIC;
+}
+
+export function getRequiredSecurityBadgeForSegment(
+  seg: Pick<CirculationSegment, 'flowDomain'>
+): SecurityBadgeInfo {
+  if (seg.flowDomain === 'VEHICLE') return SECURITY_BADGE_META.AIRSIDE_ALPHA;
+  if (seg.flowDomain === 'AIRSIDE' || seg.flowDomain === 'BHS') return SECURITY_BADGE_META.AIRSIDE_BRAVO;
+  return SECURITY_BADGE_META.LANDSIDE_PUBLIC;
+}
+
+export function getRequiredSecurityBadgeForEquipment(
+  eq: Pick<Equipment, 'type'>
+): SecurityBadgeInfo {
+  if (eq.type === 'SCREENING_EQUIPMENT' || eq.type === 'XRAY_SCREENING') {
+    return SECURITY_BADGE_META.AIRSIDE_ALPHA;
+  }
+  if (eq.type === 'CHECKIN_COUNTER' || eq.type === 'BAG_DROP') {
+    return SECURITY_BADGE_META.AIRSIDE_CHARLIE;
+  }
+  return SECURITY_BADGE_META.AIRSIDE_BRAVO;
+}
+
+export function getRequiredSecurityBadgeForFlowLine(
+  fl: Pick<DrawnFlowLine, 'domain' | 'category'>
+): SecurityBadgeInfo {
+  if (fl.category === 'EMERGENCY' || fl.domain === 'EMERGENCY') {
+    return SECURITY_BADGE_META.AIRSIDE_ALPHA;
+  }
+  if (
+    fl.category === 'GOODS' ||
+    fl.category === 'WASTE' ||
+    fl.category === 'CREW_STAFF' ||
+    fl.domain === 'GOODS' ||
+    fl.domain === 'WASTE' ||
+    fl.domain === 'CREW_STAFF'
+  ) {
+    return SECURITY_BADGE_META.AIRSIDE_CHARLIE;
+  }
+  if (
+    fl.category === 'VVIP' ||
+    fl.category === 'TRANSFER' ||
+    fl.domain === 'VVIP' ||
+    fl.domain === 'TRANSFER' ||
+    fl.category === 'OD_INT_DEP' ||
+    fl.category === 'OD_INT_DEP_BIZ' ||
+    fl.category === 'OD_INT_DEP_PF' ||
+    fl.category === 'OD_INT_ARR_CONTACT' ||
+    fl.category === 'OD_INT_ARR_REMOTE'
+  ) {
+    return SECURITY_BADGE_META.AIRSIDE_BRAVO;
+  }
+  return SECURITY_BADGE_META.LANDSIDE_PUBLIC;
+}
 
 export interface AirsideAccessCheckResult {
   zoneId: string;

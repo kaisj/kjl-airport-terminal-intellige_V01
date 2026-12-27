@@ -270,6 +270,7 @@ export interface Zone {
   targetCapacity: MeasuredValue<number>;
   colorOverride?: string;
   accessRestriction: AccessRestriction;
+  securityBadgeOverride?: 'AIRSIDE_ALPHA' | 'AIRSIDE_BRAVO' | 'AIRSIDE_CHARLIE' | 'LANDSIDE_PUBLIC';
   adjacentZoneIds: string[];
   connectedZoneIds: string[];
   groupTag?: string;

@@ -13,6 +13,11 @@ import type { AirportProject } from '../schema/types';
 import { computeProjectAnalytics } from './analyticsEngine';
 import { computeConstructionSummary } from './constructionProgressEngine';
 import { compareScenarios } from './scenarioEngine';
+import {
+  getRequiredSecurityBadgeForZone,
+  RESTRICTED_ACCESS_LEVELS,
+  verifyAirsideZoneAccess,
+} from './airsideSecurityEngine';
 
 function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -193,11 +198,182 @@ export function exportProjectXlsx(project: AirportProject, activeScenarioId: str
   }));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(issueRows), 'Anomalies_QA');
 
+  // Sheet 8: Security Compliance & Mandatory Badges (Alpha / Bravo / Charlie)
+  const securityRows = buildSecurityComplianceRows(project);
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(securityRows), 'Surete_Badges_ABC');
+
   const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   triggerDownload(
     new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
     `${project.code.toLowerCase()}-report.xlsx`
   );
+}
+
+function buildSecurityComplianceRows(project: AirportProject) {
+  const catById = new Map(project.categories.map((c) => [c.id, c]));
+  const lvById = new Map(project.levels.map((l) => [l.id, l]));
+  return project.zones.map((z) => {
+    const badge = getRequiredSecurityBadgeForZone(z, catById);
+    const isRestricted = RESTRICTED_ACCESS_LEVELS.has(z.accessRestriction);
+    const check = isRestricted ? verifyAirsideZoneAccess(z, project) : null;
+    return {
+      Code_Zone: z.code,
+      Nom: z.name,
+      Niveau: lvById.get(z.levelId)?.code ?? z.levelId,
+      Restriction_Acces: z.accessRestriction,
+      Badge_Obligatoire: badge.nameFr,
+      Code_Badge: badge.code,
+      Forcage_Manuel: z.securityBadgeOverride ? 'OUI' : 'NON',
+      Statut_Conformite: check ? check.status : 'LANDSIDE_LIBRE',
+      PIF_Detectes: check ? (check.checkpointCodes.join(', ') || 'AUCUN') : 'N/A',
+      Entrees_Non_Filtrees: check ? check.unscreenedSegmentCodes.join(', ') : '',
+      Chevauchements_Publics: check ? check.overlappingPublicZoneCodes.join(', ') : '',
+      Flux_En_Conflit: check ? check.crossingFlowLineCodes.join(', ') : '',
+      Synthese: check ? check.summaryFr : 'Zone publique ou côté ville sans barrière sûreté Airside.',
+    };
+  });
+}
+
+/** Standalone Security Compliance Excel Report (.xlsx) */
+export function exportSecurityComplianceXlsx(project: AirportProject, activeScenarioId: string): void {
+  const wb = XLSX.utils.book_new();
+  const rows = buildSecurityComplianceRows(project);
+  const alpha = rows.filter((r) => r.Code_Badge === 'A').length;
+  const bravo = rows.filter((r) => r.Code_Badge === 'B').length;
+  const charlie = rows.filter((r) => r.Code_Badge === 'C').length;
+  const pub = rows.filter((r) => r.Code_Badge === 'P').length;
+  const critical = rows.filter((r) => r.Statut_Conformite === 'CRITICAL').length;
+  const warning = rows.filter((r) => r.Statut_Conformite === 'WARNING').length;
+  const compliant = rows.filter((r) => r.Statut_Conformite === 'COMPLIANT').length;
+
+  const summaryRows = [
+    ['RAPPORT DE CONFORMITÉ SÛRETÉ & BADGES AIRSIDE'],
+    ['Projet', project.name],
+    ['Code', project.code],
+    ['Scénario actif', project.scenarios.find((s) => s.id === activeScenarioId)?.name ?? activeScenarioId],
+    ['Date', new Date().toISOString()],
+    ['Données démo', project.isDemoData ? 'OUI (FICTIF)' : 'NON'],
+    [],
+    ['Répartition Badges', 'Nb Zones'],
+    ['Airside Alpha (A)', alpha],
+    ['Airside Bravo (B)', bravo],
+    ['Airside Charlie (C)', charlie],
+    ['Public / Sans badge (P)', pub],
+    [],
+    ['Conformité Contrôles Airside', 'Nb Zones'],
+    ['Conformes', compliant],
+    ['Alertes (WARNING)', warning],
+    ['Critiques (CRITICAL)', critical],
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summaryRows), 'Synthese_Surete');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Zones_Badges_ABC');
+
+  const controls = rows.filter((r) => r.Statut_Conformite !== 'LANDSIDE_LIBRE');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(controls.length > 0 ? controls : [{ Note: 'Aucune zone restreinte active.' }]), 'Controles_Airside');
+
+  const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  triggerDownload(
+    new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    `${project.code.toLowerCase()}-security-compliance.xlsx`
+  );
+}
+
+/** Prints a formatted Security Compliance PDF report using a safe hidden iframe (no window.open). */
+export function printSecurityComplianceReport(project: AirportProject, activeScenarioId: string): void {
+  const esc = (s: unknown) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const rows = buildSecurityComplianceRows(project);
+  const scnName = project.scenarios.find((s) => s.id === activeScenarioId)?.name ?? activeScenarioId;
+  const alpha = rows.filter((r) => r.Code_Badge === 'A').length;
+  const bravo = rows.filter((r) => r.Code_Badge === 'B').length;
+  const charlie = rows.filter((r) => r.Code_Badge === 'C').length;
+  const critical = rows.filter((r) => r.Statut_Conformite === 'CRITICAL').length;
+
+  const badgeBg = (c: string) =>
+    c === 'A' ? '#DC2626' : c === 'B' ? '#4F46E5' : c === 'C' ? '#D97706' : '#059669';
+
+  const statusColor = (st: string) =>
+    st === 'CRITICAL' ? '#DC2626' : st === 'WARNING' ? '#D97706' : st === 'COMPLIANT' ? '#059669' : '#64748B';
+
+  const html = `<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<title>${esc(project.code)} — Rapport Conformité Sûreté</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0F172A; margin: 24px; font-size: 11px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .meta { color: #475569; font-size: 10px; margin-bottom: 16px; }
+  .kpis { display: flex; gap: 10px; margin-bottom: 16px; }
+  .kpi { border: 1px solid #CBD5E1; border-radius: 8px; padding: 8px 12px; min-width: 90px; }
+  .kpi .num { font-size: 18px; font-weight: 800; }
+  .kpi .lbl { font-size: 9px; color: #64748B; text-transform: uppercase; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { border: 1px solid #CBD5E1; padding: 5px 7px; text-align: left; vertical-align: top; }
+  th { background: #F1F5F9; font-size: 9.5px; text-transform: uppercase; color: #334155; }
+  .pill { display: inline-block; padding: 2px 6px; border-radius: 4px; color: #fff; font-weight: 700; font-size: 9px; }
+  @media print { body { margin: 12mm; } }
+</style>
+</head>
+<body>
+  <h1>Rapport de Conformité Sûreté &amp; Badges Airside</h1>
+  <div class="meta">${esc(project.name)} (${esc(project.code)}) · Scénario : ${esc(scnName)} · Date : ${esc(new Date().toLocaleString('fr-FR'))}${project.isDemoData ? ' · <strong>DONNÉES DÉMO</strong>' : ''}</div>
+  <div class="kpis">
+    <div class="kpi"><div class="num" style="color:#DC2626">${alpha}</div><div class="lbl">Alpha (A)</div></div>
+    <div class="kpi"><div class="num" style="color:#4F46E5">${bravo}</div><div class="lbl">Bravo (B)</div></div>
+    <div class="kpi"><div class="num" style="color:#D97706">${charlie}</div><div class="lbl">Charlie (C)</div></div>
+    <div class="kpi"><div class="num" style="color:${critical > 0 ? '#DC2626' : '#059669'}">${critical}</div><div class="lbl">Critiques</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Zone</th>
+        <th>Niv.</th>
+        <th>Badge</th>
+        <th>Conformité</th>
+        <th>PIF / Anomalies</th>
+        <th>Synthèse</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rows.map((r) => `
+      <tr>
+        <td><strong>${esc(r.Code_Zone)}</strong><br/><span style="color:#64748B">${esc(r.Nom)}</span></td>
+        <td>${esc(r.Niveau)}</td>
+        <td><span class="pill" style="background:${badgeBg(r.Code_Badge)}">${esc(r.Code_Badge)}</span> ${esc(r.Badge_Obligatoire)}${r.Forcage_Manuel === 'OUI' ? ' <em>(manuel)</em>' : ''}</td>
+        <td style="color:${statusColor(r.Statut_Conformite)};font-weight:700">${esc(r.Statut_Conformite)}</td>
+        <td>PIF: ${esc(r.PIF_Detectes)}${r.Entrees_Non_Filtrees ? `<br/>Non filtré: ${esc(r.Entrees_Non_Filtrees)}` : ''}${r.Flux_En_Conflit ? `<br/>Conflit flux: ${esc(r.Flux_En_Conflit)}` : ''}</td>
+        <td>${esc(r.Synthese)}</td>
+      </tr>`).join('')}
+    </tbody>
+  </table>
+</body>
+</html>`;
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (doc) {
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => iframe.remove(), 1000);
+    }, 120);
+  } else {
+    iframe.remove();
+  }
 }
 
 /** Wraps the live SVG element inside a clean A3-landscape vector sheet with professional cartouche. */

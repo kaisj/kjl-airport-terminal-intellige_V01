@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { BHS_EQUIPMENT_CATALOG } from '../schema/catalogs';
+import { getRequiredSecurityBadgeForZone, isAirsideZone, type SecurityBadgeTier } from '../engines/airsideSecurityEngine';
 import type {
   AirportProject,
   AppLanguage,
@@ -42,6 +43,8 @@ interface LeftContextDrawerProps {
   onToggleFlowVisible: (kind: 'PAX' | 'BHS' | 'VEH', id: string) => void;
   onDuplicateScenario: (scnId: string) => void;
   onSelectScenario: (scnId: string) => void;
+  domainFilter?: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
+  badgeTierFilter?: 'ALL' | SecurityBadgeTier;
   lang: AppLanguage;
 }
 
@@ -52,15 +55,28 @@ export function LeftContextDrawer({
   selectedTargets, onSelect, onJumpToLevel,
   onOpenDxfWizard, onMergeSelectedZones, onSplitSelectedZone, onRunAutoClassify,
   onPickBhsCatalog, pendingBhsType, onToggleFlowVisible,
-  onDuplicateScenario, onSelectScenario, lang,
+  onDuplicateScenario, onSelectScenario, domainFilter = 'ALL', badgeTierFilter = 'ALL', lang,
 }: LeftContextDrawerProps) {
   const [query, setQuery] = useState('');
   const [catFilter, setCatFilter] = useState('ALL');
 
+  const catById = new Map(project.categories.map((c) => [c.id, c]));
   const selectedZoneIds = selectedTargets.filter((t) => t.kind === 'ZONE').map((t) => t.id);
   const levelZones = project.zones
     .filter((z) => z.levelId === activeLevelId)
     .filter((z) => catFilter === 'ALL' || z.categoryId === catFilter)
+    .filter((z) =>
+      domainFilter === 'ALL'
+        ? true
+        : domainFilter === 'AIRSIDE'
+          ? isAirsideZone(z, catById)
+          : !isAirsideZone(z, catById)
+    )
+    .filter((z) =>
+      badgeTierFilter === 'ALL'
+        ? true
+        : getRequiredSecurityBadgeForZone(z, catById).tier === badgeTierFilter
+    )
     .filter((z) => !query.trim() || `${z.code} ${z.name}`.toLowerCase().includes(query.toLowerCase()));
 
   const layerToggles: Array<{ key: keyof LayerVisibilityState; fr: string; en: string }> = [

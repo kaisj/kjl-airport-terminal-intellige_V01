@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getHighestSecurityBadgeTier,
+  getRequiredSecurityBadgeForEquipment,
+  getRequiredSecurityBadgeForFlowLine,
+  getRequiredSecurityBadgeForNode,
+  getRequiredSecurityBadgeForSegment,
+  getRequiredSecurityBadgeForZone,
   runAirsideSecurityChecks,
   verifyAirsideZoneAccess,
 } from '../src/engines/airsideSecurityEngine';
-import { buildZoneFromPolygon } from '../src/engines/cadDrawingEngine';
+import { buildZoneFromPolygon, translateEntityGeometry } from '../src/engines/cadDrawingEngine';
 import type { Category, CirculationNode, CirculationSegment, DrawnFlowLine } from '../src/schema/types';
 
 describe('airsideSecurityEngine', () => {
@@ -108,5 +114,40 @@ describe('airsideSecurityEngine', () => {
     });
     expect(issues.some((i) => i.code === 'AIRSIDE_PUBLIC_OVERLAP')).toBe(true);
     expect(issues.some((i) => i.code === 'AIRSIDE_FLOW_BREACH' && i.severity === 'critical')).toBe(true);
+  });
+
+  it('maps mandatory security badge tiers (Alpha, Bravo, Charlie, Public) accurately', () => {
+    const catMap = new Map(categories.map((c) => [c.id, c]));
+    expect(getRequiredSecurityBadgeForZone({ accessRestriction: 'SECURITY_RESTRICTED', categoryId: 'cat-security' }, catMap).tier).toBe('AIRSIDE_ALPHA');
+    expect(getRequiredSecurityBadgeForZone({ accessRestriction: 'FORBIDDEN', categoryId: 'cat-security' }, catMap).tier).toBe('AIRSIDE_ALPHA');
+    expect(getRequiredSecurityBadgeForZone({ accessRestriction: 'AIRSIDE_STERILE', categoryId: 'cat-security' }, catMap).tier).toBe('AIRSIDE_BRAVO');
+    expect(getRequiredSecurityBadgeForZone({ accessRestriction: 'STAFF_ONLY', categoryId: 'cat-public' }, catMap).tier).toBe('AIRSIDE_CHARLIE');
+    expect(getRequiredSecurityBadgeForZone({ accessRestriction: 'PUBLIC', categoryId: 'cat-public' }, catMap).tier).toBe('LANDSIDE_PUBLIC');
+    expect(getRequiredSecurityBadgeForNode({ type: 'CHECKPOINT' }).tier).toBe('AIRSIDE_ALPHA');
+    expect(getRequiredSecurityBadgeForNode({ type: 'GATE' }).tier).toBe('AIRSIDE_BRAVO');
+    expect(getRequiredSecurityBadgeForNode({ type: 'STAIRCASE', verticalCategory: 'STAFF' }).tier).toBe('AIRSIDE_CHARLIE');
+    expect(getRequiredSecurityBadgeForSegment({ flowDomain: 'AIRSIDE' }).tier).toBe('AIRSIDE_BRAVO');
+    expect(getRequiredSecurityBadgeForEquipment({ type: 'XRAY_SCREENING' }).tier).toBe('AIRSIDE_ALPHA');
+    expect(getRequiredSecurityBadgeForFlowLine({ domain: 'CREW_STAFF', category: 'CREW_STAFF' }).tier).toBe('AIRSIDE_CHARLIE');
+    expect(getRequiredSecurityBadgeForFlowLine({ domain: 'EMERGENCY', category: 'EMERGENCY' }).tier).toBe('AIRSIDE_ALPHA');
+    expect(getHighestSecurityBadgeTier(['LANDSIDE_PUBLIC', 'AIRSIDE_CHARLIE', 'AIRSIDE_BRAVO'])).toBe('AIRSIDE_BRAVO');
+    expect(getHighestSecurityBadgeTier(['AIRSIDE_CHARLIE', 'AIRSIDE_ALPHA'])).toBe('AIRSIDE_ALPHA');
+  });
+
+  it('respects manual securityBadgeOverride and translates zone geometry losslessly', () => {
+    const catMap = new Map(categories.map((c) => [c.id, c]));
+    const overridden = getRequiredSecurityBadgeForZone(
+      { accessRestriction: 'PUBLIC', categoryId: 'cat-public', securityBadgeOverride: 'AIRSIDE_ALPHA' },
+      catMap
+    );
+    expect(overridden.tier).toBe('AIRSIDE_ALPHA');
+    expect(overridden.reasonEn).toBe('Manual override');
+
+    const built = makeRectZone('z-move', 'MV-01', 0, 0, 10, 10, 'PUBLIC', 'cat-public');
+    const moved = translateEntityGeometry(built.geometry, 5.5, -3.2);
+    expect(moved.centroid.x).toBeCloseTo(built.geometry.centroid.x + 5.5, 2);
+    expect(moved.centroid.y).toBeCloseTo(built.geometry.centroid.y - 3.2, 2);
+    expect(moved.bbox.minX).toBeCloseTo(5.5, 2);
+    expect(moved.bbox.minY).toBeCloseTo(-3.2, 2);
   });
 });

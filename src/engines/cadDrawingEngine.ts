@@ -12,11 +12,12 @@ import type {
   FlowRoutingMode,
   NodeType,
   Point2D,
+  RawGeometry,
   TerminalFlowCategory,
   VerticalElementCategory,
   Zone,
 } from '../schema/types';
-import { createEntityGeometry } from './geometryEngine';
+import { analyzeRawGeometry, createEntityGeometry } from './geometryEngine';
 
 export interface SnapSettings {
   enabled: boolean;
@@ -332,6 +333,46 @@ export function polygonAreaAndPerimeter(pts: Point2D[]): { area: number; perimet
     }
   }
   return { area: Math.abs(shoelace) * 0.5, perimeter };
+}
+
+/** Losslessly translates an EntityGeometry in WCS meters and recomputes svgPath, bbox, and centroid. */
+export function translateEntityGeometry(
+  geom: EntityGeometry,
+  dx: number,
+  dy: number
+): EntityGeometry {
+  if (dx === 0 && dy === 0) return geom;
+  const r = (v: number) => Number(v.toFixed(3));
+  const raw = geom.rawGeometry;
+  let nextRaw: RawGeometry;
+  if (raw.kind === 'Contours') {
+    nextRaw = {
+      kind: 'Contours',
+      contours: raw.contours.map((c) => ({
+        ...c,
+        vertices: c.vertices.map((v) => ({ ...v, x: r(v.x + dx), y: r(v.y + dy) })),
+      })),
+    };
+  } else if (raw.kind === 'Polyline') {
+    nextRaw = {
+      ...raw,
+      vertices: raw.vertices.map((v) => ({ ...v, x: r(v.x + dx), y: r(v.y + dy) })),
+    };
+  } else {
+    nextRaw = {
+      ...raw,
+      center: { x: r(raw.center.x + dx), y: r(raw.center.y + dy) },
+    };
+  }
+  const analyzed = analyzeRawGeometry(nextRaw);
+  return {
+    ...geom,
+    rawGeometry: nextRaw,
+    svgPath: analyzed.svgPath,
+    bbox: analyzed.bbox,
+    centroid: analyzed.centroid,
+    syncStatus: geom.syncStatus === 'APP_LOGICAL' ? 'APP_LOGICAL' : 'MODIFIED',
+  };
 }
 
 /** Exact Terminal Flow Mapping presets matching airport flow mapping standards & attached BIA diagrams */

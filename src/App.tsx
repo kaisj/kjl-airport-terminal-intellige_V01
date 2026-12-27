@@ -27,11 +27,16 @@ import type {
 import {
   buildZoneFromPolygon,
   instantiateFlowTemplate,
+  translateEntityGeometry,
   type FlowProcessTemplate,
 } from './engines/cadDrawingEngine';
 import {
+  getRequiredSecurityBadgeForZone,
+  isAirsideZone,
   RESTRICTED_ACCESS_LEVELS,
+  SECURITY_BADGE_META,
   verifyAirsideZoneAccess,
+  type SecurityBadgeTier,
 } from './engines/airsideSecurityEngine';
 import { computeSegmentLength } from './engines/circulationEngine';
 import type { DxfImportResult } from './engines/dxfParser';
@@ -119,6 +124,9 @@ export default function App() {
   const [activeScenarioId, setActiveScenarioId] = useState<string>(() => project.scenarios[0]?.id ?? 'scn-base');
   const [visibility, setVisibility] = useState<LayerVisibilityState>({ ...DEFAULT_VISIBILITY });
   const [symbology, setSymbology] = useState<SymbologyMode>('CATEGORY');
+  const [domainFilter, setDomainFilter] = useState<'ALL' | 'AIRSIDE' | 'LANDSIDE'>('ALL');
+  const [badgeTierFilter, setBadgeTierFilter] = useState<'ALL' | SecurityBadgeTier>('ALL');
+  const [showZoneRestrictions, setShowZoneRestrictions] = useState(true);
 
   const [selectedTargets, setSelectedTargets] = useState<SelectionTarget[]>([]);
   const [pendingBhsType, setPendingBhsType] = useState<BhsEquipmentType | null>(null);
@@ -139,6 +147,9 @@ export default function App() {
   const [switchingSessionId, setSwitchingSessionId] = useState<string | null>(null);
   const [launchingVersionId, setLaunchingVersionId] = useState<string | null>(null);
   const bridgeWsRef = useRef<ReturnType<typeof connectBridgeWebSocket> | null>(null);
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const skipNextCadPushRef = useRef(false);
 
   // Visual Animation State (strictly decoupled!)
   const [isPlaying, setIsPlaying] = useState(true);
@@ -193,7 +204,54 @@ export default function App() {
       },
       onSelectionSynced: ({ handles, fromCad }) => {
         if (!active || !fromCad || handles.length === 0) return;
-        toastBus.push('info', 'Sélection synchronisée depuis AutoCAD', `${handles.length} entité(s)`);
+        const proj = projectRef.current;
+        const upper = new Set(handles.map((h) => h.trim().toUpperCase()));
+        const geomIdsByHandle = new Set(
+          proj.geometries
+            .filter((g) => upper.has(g.dwgHandle.toUpperCase()) || upper.has(g.id.toUpperCase()))
+            .map((g) => g.id)
+        );
+        const matched: SelectionTarget[] = [];
+        let focusLvId: string | null = null;
+        let focusPt: Point2D | null = null;
+
+        for (const z of proj.zones) {
+          if (
+            upper.has(z.code.toUpperCase()) ||
+            upper.has(z.id.toUpperCase()) ||
+            z.geometryRefs.some((r) => geomIdsByHandle.has(r))
+          ) {
+            matched.push({ kind: 'ZONE', id: z.id });
+            if (!focusLvId) {
+              focusLvId = z.levelId;
+              const fg = proj.geometries.find((g) => g.id === z.geometryRefs[0]);
+              if (fg) focusPt = fg.centroid;
+            }
+          }
+        }
+        for (const n of proj.nodes) {
+          if (upper.has(n.code.toUpperCase()) || upper.has(n.id.toUpperCase())) {
+            matched.push({ kind: 'NODE', id: n.id });
+            if (!focusLvId) { focusLvId = n.levelId; focusPt = n.position; }
+          }
+        }
+        for (const eq of proj.equipment) {
+          if (upper.has(eq.code.toUpperCase()) || upper.has(eq.id.toUpperCase())) {
+            matched.push({ kind: 'EQUIPMENT', id: eq.id });
+            if (!focusLvId) { focusLvId = eq.levelId; focusPt = eq.position; }
+          }
+        }
+
+        if (matched.length > 0) {
+          skipNextCadPushRef.current = true;
+          setSelectedTargets(matched);
+          setUi((u) => ({ ...u, rightDrawerOpen: true }));
+          if (focusLvId) setActiveLevelId(focusLvId);
+          if (focusPt) setFocusPointTrigger({ point: focusPt, nonce: Date.now() });
+          toastBus.push('success', 'Sélection AutoCAD → Studio', `${matched.length} entité(s) synchronisée(s)`);
+        } else {
+          toastBus.push('info', 'Sélection synchronisée depuis AutoCAD', `${handles.length} handle(s)`);
+        }
       },
       onZoomSynced: ({ handles, fromCad }) => {
         if (!active || !fromCad || handles.length === 0) return;
@@ -217,6 +275,42 @@ export default function App() {
       bridgeWsRef.current = null;
     };
   }, []);
+
+  // Push web UI selection → AutoCAD Bridge in real time
+  useEffect(() => {
+    if (skipNextCadPushRef.current) {
+      skipNextCadPushRef.current = false;
+      return;
+    }
+    if (!wsConnected || !bridgeWsRef.current || selectedTargets.length === 0) return;
+    const handles: string[] = [];
+    const proj = projectRef.current;
+    for (const t of selectedTargets) {
+      if (t.kind === 'ZONE') {
+        const z = proj.zones.find((x) => x.id === t.id);
+        if (z) {
+          for (const ref of z.geometryRefs) {
+            const g = proj.geometries.find((x) => x.id === ref);
+            if (g?.dwgHandle) handles.push(g.dwgHandle);
+          }
+          if (z.code) handles.push(z.code);
+        }
+      } else if (t.kind === 'NODE') {
+        const n = proj.nodes.find((x) => x.id === t.id);
+        if (n?.code) handles.push(n.code);
+      } else if (t.kind === 'EQUIPMENT') {
+        const eq = proj.equipment.find((x) => x.id === t.id);
+        if (eq?.code) handles.push(eq.code);
+      }
+    }
+    if (handles.length > 0) {
+      const uniq = Array.from(new Set(handles)).slice(0, 24);
+      const timer = window.setTimeout(() => {
+        bridgeWsRef.current?.sendSelection(uniq);
+      }, 120);
+      return () => window.clearTimeout(timer);
+    }
+  }, [selectedTargets, wsConnected]);
 
   const handleScanBridge = useCallback(async () => {
     setScanningBridge(true);
@@ -455,6 +549,53 @@ export default function App() {
 
   const handleUpdateNode = (id: string, patch: Partial<CirculationNode>) => {
     commitProject((prev) => ({ ...prev, nodes: prev.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)) }));
+  };
+
+  const handleMoveZone = (zoneId: string, dx: number, dy: number) => {
+    if (dx === 0 && dy === 0) return;
+    commitProject((prev) => {
+      const z = prev.zones.find((x) => x.id === zoneId);
+      if (!z) return prev;
+      const refSet = new Set(z.geometryRefs);
+      return {
+        ...prev,
+        geometries: prev.geometries.map((g) => (refSet.has(g.id) ? translateEntityGeometry(g, dx, dy) : g)),
+        zones: prev.zones.map((x) =>
+          x.id === zoneId
+            ? {
+                ...x,
+                syncState: x.syncState === 'SYNCED' ? 'CONFLICT' : x.syncState,
+                updatedAt: new Date().toISOString(),
+              }
+            : x
+        ),
+      };
+    });
+    showToast(
+      ui.language === 'fr'
+        ? `Zone déplacée (ΔX ${dx >= 0 ? '+' : ''}${dx}m, ΔY ${dy >= 0 ? '+' : ''}${dy}m)`
+        : `Zone moved (ΔX ${dx >= 0 ? '+' : ''}${dx}m, ΔY ${dy >= 0 ? '+' : ''}${dy}m)`,
+      'success'
+    );
+  };
+
+  const handleMoveNode = (nodeId: string, pos: Point2D) => {
+    commitProject((prev) => {
+      const nextNodes = prev.nodes.map((n) => (n.id === nodeId ? { ...n, position: pos } : n));
+      const nodeMap = new Map(nextNodes.map((n) => [n.id, n]));
+      const levelsById = new Map(prev.levels.map((l) => [l.id, l]));
+      const nextSegments = prev.segments.map((s) => {
+        if (s.fromNodeId !== nodeId && s.toNodeId !== nodeId) return s;
+        return { ...s, lengthMeters: computeSegmentLength(s, nodeMap, levelsById) };
+      });
+      return { ...prev, nodes: nextNodes, segments: nextSegments };
+    });
+    showToast(
+      ui.language === 'fr'
+        ? `Nœud déplacé (X ${pos.x}m, Y ${pos.y}m)`
+        : `Node moved (X ${pos.x}m, Y ${pos.y}m)`,
+      'success'
+    );
   };
 
   const handleUpdateSegment = (id: string, patch: Partial<CirculationSegment>) => {
@@ -800,6 +941,175 @@ export default function App() {
   const openIssues = useMemo(() => project.validationIssues.filter((i) => i.status === 'OPEN'), [project.validationIssues]);
   const criticalCount = useMemo(() => openIssues.filter((i) => i.severity === 'critical').length, [openIssues]);
 
+  const selectedZones = useMemo(() => {
+    const ids = new Set(selectedTargets.filter((t) => t.kind === 'ZONE').map((t) => t.id));
+    if (ids.size === 0) return [];
+    return project.zones.filter((z) => ids.has(z.id));
+  }, [selectedTargets, project.zones]);
+
+  const selectedZone = selectedZones[0];
+
+  const catByIdMap = useMemo(
+    () => new Map(project.categories.map((c) => [c.id, c])),
+    [project.categories]
+  );
+
+  const selectedAirsideCount = useMemo(
+    () => selectedZones.filter((z) => isAirsideZone(z, catByIdMap)).length,
+    [selectedZones, catByIdMap]
+  );
+  const selectedLandsideCount = selectedZones.length - selectedAirsideCount;
+
+  const applyDomainFilter = useCallback((next: 'ALL' | 'AIRSIDE' | 'LANDSIDE') => {
+    setDomainFilter(next);
+
+    // Filter selected zones instantaneously when 1+ zones are selected
+    let keptCount: number | null = null;
+    if (next !== 'ALL' && selectedZones.length > 0) {
+      const matchingIds = new Set(
+        selectedZones
+          .filter((z) => (next === 'AIRSIDE' ? isAirsideZone(z, catByIdMap) : !isAirsideZone(z, catByIdMap)))
+          .map((z) => z.id)
+      );
+      keptCount = matchingIds.size;
+      if (matchingIds.size !== selectedZones.length) {
+        setSelectedTargets((prev) => prev.filter((t) => t.kind !== 'ZONE' || matchingIds.has(t.id)));
+      }
+    }
+
+    if (next === 'AIRSIDE') {
+      setShowZoneRestrictions(true);
+      setSymbology('ACCESS');
+      setVisibility((v) => ({
+        ...v,
+        airside: true,
+        paxDeparture: true,
+        paxArrival: true,
+        paxTransfer: true,
+        securityZones: true,
+        landside: false,
+        vehicles: false,
+      }));
+      if (activeModule === 'overview' && overviewMode === 'dashboard') setOverviewMode('plan');
+      showToast(
+        ui.language === 'fr'
+          ? keptCount !== null
+            ? `Filtre Airside : ${keptCount}/${selectedZones.length} zone(s) sélectionnée(s) conservée(s)`
+            : 'Filtre restrictions Airside actif'
+          : keptCount !== null
+            ? `Airside filter: kept ${keptCount}/${selectedZones.length} selected zone(s)`
+            : 'Airside restriction filter active',
+        'info'
+      );
+    } else if (next === 'LANDSIDE') {
+      setShowZoneRestrictions(true);
+      setSymbology('ACCESS');
+      setVisibility((v) => ({
+        ...v,
+        landside: true,
+        vehicles: true,
+        airside: false,
+        paxTransfer: false,
+        securityZones: false,
+      }));
+      if (activeModule === 'overview' && overviewMode === 'dashboard') setOverviewMode('plan');
+      showToast(
+        ui.language === 'fr'
+          ? keptCount !== null
+            ? `Filtre Landside : ${keptCount}/${selectedZones.length} zone(s) sélectionnée(s) conservée(s)`
+            : 'Filtre restrictions Landside actif'
+          : keptCount !== null
+            ? `Landside filter: kept ${keptCount}/${selectedZones.length} selected zone(s)`
+            : 'Landside restriction filter active',
+        'info'
+      );
+    } else {
+      setSymbology('CATEGORY');
+      setVisibility((v) => ({
+        ...v,
+        airside: true,
+        landside: true,
+        vehicles: true,
+        securityZones: true,
+        paxDeparture: true,
+        paxArrival: true,
+        paxTransfer: true,
+      }));
+      showToast(
+        ui.language === 'fr' ? 'Filtre Airside/Landside désactivé' : 'Airside/Landside filter cleared',
+        'info'
+      );
+    }
+  }, [selectedZones, catByIdMap, activeModule, overviewMode, ui.language]);
+
+  const handleToggleDomainFilter = useCallback(() => {
+    let next: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
+    if (domainFilter === 'ALL' && selectedZone) {
+      next = isAirsideZone(selectedZone, catByIdMap) ? 'AIRSIDE' : 'LANDSIDE';
+    } else if (domainFilter === 'ALL') {
+      next = 'AIRSIDE';
+    } else if (domainFilter === 'AIRSIDE') {
+      next = 'LANDSIDE';
+    } else {
+      next = 'ALL';
+    }
+    applyDomainFilter(next);
+  }, [domainFilter, selectedZone, catByIdMap, applyDomainFilter]);
+
+  const handleSetBadgeTierFilter = useCallback((tier: 'ALL' | SecurityBadgeTier) => {
+    setBadgeTierFilter(tier);
+    if (tier !== 'ALL' && selectedZones.length > 0) {
+      const matchingIds = new Set(
+        selectedZones
+          .filter((z) => getRequiredSecurityBadgeForZone(z, catByIdMap).tier === tier)
+          .map((z) => z.id)
+      );
+      if (matchingIds.size !== selectedZones.length) {
+        setSelectedTargets((prev) => prev.filter((t) => t.kind !== 'ZONE' || matchingIds.has(t.id)));
+      }
+      if (activeModule === 'overview' && overviewMode === 'dashboard') setOverviewMode('plan');
+      showToast(
+        ui.language === 'fr'
+          ? `Filtre badge ${SECURITY_BADGE_META[tier].nameFr} : ${matchingIds.size}/${selectedZones.length} sélectionnée(s)`
+          : `${SECURITY_BADGE_META[tier].nameEn} filter: ${matchingIds.size}/${selectedZones.length} selected`,
+        'info'
+      );
+      return;
+    }
+    if (tier !== 'ALL') {
+      if (activeModule === 'overview' && overviewMode === 'dashboard') setOverviewMode('plan');
+      showToast(
+        ui.language === 'fr'
+          ? `Filtre badge ${SECURITY_BADGE_META[tier].nameFr} actif`
+          : `${SECURITY_BADGE_META[tier].nameEn} filter active`,
+        'info'
+      );
+    } else {
+      showToast(ui.language === 'fr' ? 'Filtre badge A/B/C désactivé' : 'A/B/C badge filter cleared', 'info');
+    }
+  }, [selectedZones, catByIdMap, activeModule, overviewMode, ui.language]);
+
+  const handleToggleZoneRestrictions = useCallback(() => {
+    setShowZoneRestrictions((prev) => {
+      const next = !prev;
+      showToast(
+        ui.language === 'fr'
+          ? next
+            ? selectedZone
+              ? `Restrictions Airside/Landside affichées (${selectedZone.code})`
+              : 'Restrictions Airside/Landside affichées'
+            : selectedZone
+              ? `Restrictions Airside/Landside masquées (${selectedZone.code})`
+              : 'Restrictions Airside/Landside masquées'
+          : next
+            ? 'Airside/Landside restrictions shown'
+            : 'Airside/Landside restrictions hidden',
+        'info'
+      );
+      return next;
+    });
+  }, [selectedZone, ui.language]);
+
   const showCanvas = CANVAS_MODULES.has(activeModule);
   const showTimeline = TIMELINE_MODULES.has(activeModule);
 
@@ -839,6 +1149,15 @@ export default function App() {
         canRedo={redoStack.length > 0}
         onUndo={handleUndo}
         onRedo={handleRedo}
+        domainFilter={domainFilter}
+        badgeTierFilter={badgeTierFilter}
+        selectedZoneCode={selectedZone?.code}
+        selectedZoneCount={selectedZones.length}
+        selectedAirsideCount={selectedAirsideCount}
+        selectedLandsideCount={selectedLandsideCount}
+        onToggleDomainFilter={handleToggleDomainFilter}
+        onSetDomainFilter={applyDomainFilter}
+        onSetBadgeTierFilter={handleSetBadgeTierFilter}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -876,6 +1195,8 @@ export default function App() {
             onToggleFlowVisible={handleToggleFlowVisible}
             onDuplicateScenario={handleDuplicateScenario}
             onSelectScenario={handleSelectScenario}
+            domainFilter={domainFilter}
+            badgeTierFilter={badgeTierFilter}
             lang={ui.language}
           />
         )}
@@ -957,6 +1278,11 @@ export default function App() {
               densityFactor={densityFactor}
               onChangeDensity={setDensityFactor}
               showTimelineBar={showTimeline}
+              domainFilter={domainFilter}
+              badgeTierFilter={badgeTierFilter}
+              showSelectedZoneRestrictions={showZoneRestrictions}
+              onMoveZone={handleMoveZone}
+              onMoveNode={handleMoveNode}
             />
           )}
 
@@ -1054,6 +1380,10 @@ export default function App() {
             onUpdateFlowLine={handleUpdateFlowLine}
             onDeleteFlowLine={handleDeleteFlowLine}
             onJumpToLevel={setActiveLevelId}
+            domainFilter={domainFilter}
+            onSetDomainFilter={applyDomainFilter}
+            showZoneRestrictions={showZoneRestrictions}
+            onToggleZoneRestrictions={handleToggleZoneRestrictions}
             lang={ui.language}
           />
         )}

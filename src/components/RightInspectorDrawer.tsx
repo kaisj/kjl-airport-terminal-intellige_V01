@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, ArrowUpDown, CheckCircle2, Crosshair, Layers, Shield, ShieldAlert, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpDown, BadgeCheck, Car, CheckCircle2, Crosshair, Eye, EyeOff, Layers, PlaneTakeoff, Shield, ShieldAlert, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import type {
   AccessRestriction,
   AirportProject,
@@ -23,8 +23,17 @@ import {
   VERTICAL_ELEMENT_PRESETS,
 } from '../engines/cadDrawingEngine';
 import {
+  getHighestSecurityBadgeTier,
+  getRequiredSecurityBadgeForEquipment,
+  getRequiredSecurityBadgeForFlowLine,
+  getRequiredSecurityBadgeForNode,
+  getRequiredSecurityBadgeForSegment,
+  getRequiredSecurityBadgeForZone,
+  isAirsideZone,
   RESTRICTED_ACCESS_LEVELS,
+  SECURITY_BADGE_META,
   verifyAirsideZoneAccess,
+  type SecurityBadgeInfo,
 } from '../engines/airsideSecurityEngine';
 import type { SelectionTarget } from './PlanCanvas';
 import { ACCESS_LABELS } from '../i18n';
@@ -43,6 +52,10 @@ interface RightInspectorDrawerProps {
   onUpdateFlowLine?: (id: string, patch: Partial<DrawnFlowLine>) => void;
   onDeleteFlowLine?: (id: string) => void;
   onJumpToLevel: (lvId: string) => void;
+  domainFilter?: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
+  onSetDomainFilter?: (next: 'ALL' | 'AIRSIDE' | 'LANDSIDE') => void;
+  showZoneRestrictions?: boolean;
+  onToggleZoneRestrictions?: () => void;
   lang: AppLanguage;
 }
 
@@ -57,10 +70,153 @@ function ProvenanceBadge({ src }: { src: string }) {
   return <span className={`px-1.5 py-0.5 rounded border text-[9px] font-mono font-semibold ${col}`}>{src.replace('_', ' ')}</span>;
 }
 
+function MandatorySecurityBadgeCard({
+  badge,
+  lang,
+  subtitle,
+  isOverridden,
+  onOverrideTier,
+}: {
+  badge: SecurityBadgeInfo;
+  lang: AppLanguage;
+  subtitle?: string;
+  isOverridden?: boolean;
+  onOverrideTier?: (tier: 'AIRSIDE_ALPHA' | 'AIRSIDE_BRAVO' | 'AIRSIDE_CHARLIE' | 'LANDSIDE_PUBLIC' | undefined) => void;
+}) {
+  const surfaceCls =
+    badge.tier === 'AIRSIDE_ALPHA'
+      ? 'border-red-500/40 bg-red-500/8'
+      : badge.tier === 'AIRSIDE_BRAVO'
+        ? 'border-indigo-500/40 bg-indigo-500/8'
+        : badge.tier === 'AIRSIDE_CHARLIE'
+          ? 'border-amber-500/40 bg-amber-500/10'
+          : 'border-emerald-500/30 bg-emerald-500/8';
+
+  const emblemCls =
+    badge.tier === 'AIRSIDE_ALPHA'
+      ? 'bg-red-600 text-white'
+      : badge.tier === 'AIRSIDE_BRAVO'
+        ? 'bg-indigo-600 text-white'
+        : badge.tier === 'AIRSIDE_CHARLIE'
+          ? 'bg-amber-500 text-slate-950'
+          : 'bg-emerald-600 text-white';
+
+  const tagCls =
+    badge.tier === 'AIRSIDE_ALPHA'
+      ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+      : badge.tier === 'AIRSIDE_BRAVO'
+        ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+        : badge.tier === 'AIRSIDE_CHARLIE'
+          ? 'bg-amber-500/20 text-amber-900 dark:text-amber-300'
+          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+
+  return (
+    <div
+      data-testid="mandatory-security-badge"
+      data-badge-tier={badge.tier}
+      className={`rounded-xl border overflow-hidden shadow-xs ${surfaceCls}`}
+    >
+      {/* Top pass lanyard strip */}
+      <div
+        className="px-2.5 py-1 flex items-center justify-between text-[9px] font-mono font-bold tracking-wider uppercase text-white"
+        style={{ backgroundColor: badge.accentHex }}
+      >
+        <span className="inline-flex items-center gap-1">
+          <BadgeCheck className="w-3 h-3 shrink-0" />
+          {lang === 'fr' ? 'Badge de sécurité obligatoire' : 'Mandatory security badge'}
+        </span>
+        {isOverridden ? (
+          <span className="px-1 py-0.2 rounded bg-white/25 text-[8px] font-bold">
+            {lang === 'fr' ? 'FORÇAGE' : 'OVERRIDE'}
+          </span>
+        ) : (
+          <span className="w-4 h-1 rounded-full bg-white/45" aria-hidden="true" />
+        )}
+      </div>
+
+      {/* Pass body */}
+      <div className="p-2.5 flex items-start gap-2.5">
+        <div
+          className={`w-10 h-10 rounded-lg shrink-0 flex flex-col items-center justify-center shadow-sm font-mono leading-none ${emblemCls}`}
+        >
+          <span className="text-[17px] font-black">{badge.code}</span>
+        </div>
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <span className="text-xs font-bold studio-ink">
+              {lang === 'fr' ? badge.nameFr : badge.nameEn}
+            </span>
+            <span className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold uppercase tracking-wide ${tagCls}`}>
+              {lang === 'fr' ? badge.clearanceTagFr : badge.clearanceTagEn}
+            </span>
+          </div>
+          {subtitle && (
+            <div className="text-[10px] font-mono studio-ink-muted">{subtitle}</div>
+          )}
+          <div className="text-[10.5px] leading-snug studio-ink-2">
+            {lang === 'fr' ? badge.descFr : badge.descEn}
+          </div>
+          <div className="flex items-center gap-1 pt-0.5 flex-wrap" aria-label={lang === 'fr' ? 'Niveaux de badge' : 'Badge tiers'}>
+            {onOverrideTier && (
+              <button
+                type="button"
+                onClick={() => onOverrideTier(undefined)}
+                data-testid="badge-override-auto"
+                className={`px-1.5 py-0.5 rounded font-mono text-[8.5px] font-bold border transition-colors cursor-pointer ${
+                  !isOverridden
+                    ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-200 dark:text-slate-950 dark:border-slate-200'
+                    : 'studio-border studio-ink-muted hover:studio-ink'
+                }`}
+              >
+                Auto
+              </button>
+            )}
+            {(['AIRSIDE_ALPHA', 'AIRSIDE_BRAVO', 'AIRSIDE_CHARLIE', 'LANDSIDE_PUBLIC'] as const).map((t) => {
+              const meta = SECURITY_BADGE_META[t];
+              const active = badge.tier === t;
+              if (onOverrideTier) {
+                return (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => onOverrideTier(t)}
+                    data-testid={`badge-override-${meta.code}`}
+                    title={lang === 'fr' ? `Forcer badge ${meta.nameFr}` : `Force ${meta.nameEn} badge`}
+                    className={`px-1.5 py-0.5 rounded font-mono text-[8.5px] font-bold border transition-all cursor-pointer ${
+                      active ? 'text-white border-transparent shadow-xs' : 'studio-border studio-ink-muted hover:studio-ink opacity-70 hover:opacity-100'
+                    }`}
+                    style={active ? { backgroundColor: meta.accentHex } : undefined}
+                  >
+                    {meta.code}
+                  </button>
+                );
+              }
+              if (t === 'LANDSIDE_PUBLIC') return null;
+              return (
+                <span
+                  key={t}
+                  className={`px-1.5 py-0.5 rounded font-mono text-[8.5px] font-bold border transition-opacity ${
+                    active ? 'text-white border-transparent' : 'studio-border studio-ink-muted opacity-40'
+                  }`}
+                  style={active ? { backgroundColor: meta.accentHex } : undefined}
+                >
+                  {meta.code} · {t === 'AIRSIDE_ALPHA' ? 'Alpha' : t === 'AIRSIDE_BRAVO' ? 'Bravo' : 'Charlie'}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function RightInspectorDrawer({
   project, selectedTargets, onClose, onUpdateZone, onDeleteZone, onUpdateProgress,
   onUpdateNode, onUpdateSegment, onUpdateEquipment, onDeleteEquipment,
-  onUpdateFlowLine, onDeleteFlowLine, onJumpToLevel, lang,
+  onUpdateFlowLine, onDeleteFlowLine, onJumpToLevel,
+  domainFilter = 'ALL', onSetDomainFilter, showZoneRestrictions = true, onToggleZoneRestrictions,
+  lang,
 }: RightInspectorDrawerProps) {
   const primary = selectedTargets[0];
 
@@ -80,8 +236,14 @@ export function RightInspectorDrawer({
 
   // Multi-zone summary
   if (selectedTargets.length > 1 && selectedTargets.every((t) => t.kind === 'ZONE')) {
+    const catById = new Map(project.categories.map((c) => [c.id, c]));
     const zones = selectedTargets.map((t) => project.zones.find((z) => z.id === t.id)).filter(Boolean) as Zone[];
     const totalArea = zones.reduce((s, z) => s + z.areaMeters2, 0);
+    const airCount = zones.filter((z) => isAirsideZone(z, catById)).length;
+    const landCount = zones.length - airCount;
+    const highestBadge = SECURITY_BADGE_META[
+      getHighestSecurityBadgeTier(zones.map((z) => getRequiredSecurityBadgeForZone(z, catById).tier))
+    ];
     return (
       <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-center justify-between">
@@ -91,13 +253,65 @@ export function RightInspectorDrawer({
           </div>
           <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>
         </div>
-        <div className="p-3 overflow-y-auto space-y-1.5">
-          {zones.map((z) => (
-            <div key={z.id} className="px-2.5 py-1.5 rounded-lg border studio-border studio-surface-alt flex items-center justify-between text-[11px]">
-              <span className="font-mono font-semibold studio-ink">{z.code}</span>
-              <span className="font-mono studio-ink-muted">{z.areaMeters2.toFixed(1)} m²</span>
+        <div className="px-3 pt-3">
+          <MandatorySecurityBadgeCard
+            badge={highestBadge}
+            lang={lang}
+            subtitle={lang === 'fr' ? 'Niveau max requis sur la sélection' : 'Highest tier required across selection'}
+          />
+        </div>
+        {onSetDomainFilter && (
+          <div className="px-3 pt-3 pb-1">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg border studio-border studio-surface-alt">
+              <button
+                type="button"
+                onClick={() => onSetDomainFilter('ALL')}
+                className={`py-1 px-1.5 rounded-md text-[10px] font-mono font-semibold cursor-pointer ${
+                  domainFilter === 'ALL' ? 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-950' : 'studio-ink-2 hover:bg-slate-500/10'
+                }`}
+              >
+                {lang === 'fr' ? 'Tout' : 'All'} {zones.length}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetDomainFilter('AIRSIDE')}
+                className={`inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded-md text-[10px] font-mono font-semibold cursor-pointer ${
+                  domainFilter === 'AIRSIDE' ? 'bg-indigo-600 text-white' : 'studio-ink-2 hover:bg-indigo-500/10'
+                }`}
+              >
+                <PlaneTakeoff className="w-2.5 h-2.5" />
+                {airCount}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetDomainFilter('LANDSIDE')}
+                className={`inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded-md text-[10px] font-mono font-semibold cursor-pointer ${
+                  domainFilter === 'LANDSIDE' ? 'bg-amber-500 text-slate-950' : 'studio-ink-2 hover:bg-amber-500/10'
+                }`}
+              >
+                <Car className="w-2.5 h-2.5" />
+                {landCount}
+              </button>
             </div>
-          ))}
+          </div>
+        )}
+        <div className="p-3 overflow-y-auto space-y-1.5">
+          {zones.map((z) => {
+            const isAir = isAirsideZone(z, catById);
+            return (
+              <div key={z.id} className="px-2.5 py-1.5 rounded-lg border studio-border studio-surface-alt flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-mono font-semibold studio-ink truncate">{z.code}</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className={`px-1 py-0.2 rounded font-mono text-[9px] font-bold ${
+                    isAir ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300' : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                  }`}>
+                    {isAir ? 'AIR' : 'LND'}
+                  </span>
+                  <span className="font-mono studio-ink-muted">{z.areaMeters2.toFixed(1)} m²</span>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </aside>
     );
@@ -138,7 +352,100 @@ export function RightInspectorDrawer({
             </div>
           </div>
 
-          {RESTRICTED_ACCESS_LEVELS.has(zone.accessRestriction) && (() => {
+          {/* Mandatory Security Badge (Airside Alpha / Bravo / Charlie) */}
+          <MandatorySecurityBadgeCard
+            badge={getRequiredSecurityBadgeForZone(zone, new Map(project.categories.map((c) => [c.id, c])))}
+            lang={lang}
+            isOverridden={Boolean(zone.securityBadgeOverride)}
+            onOverrideTier={(tier) => onUpdateZone(zone.id, { securityBadgeOverride: tier })}
+          />
+
+          {/* Quick Airside / Landside Restriction Filter */}
+          {(onToggleZoneRestrictions || onSetDomainFilter) && (() => {
+            const zCat = project.categories.find((c) => c.id === zone.categoryId);
+            const isAirsideZone =
+              RESTRICTED_ACCESS_LEVELS.has(zone.accessRestriction) ||
+              zCat?.domain === 'AIRSIDE_CONTROLLED' ||
+              zCat?.domain === 'BHS';
+            const zoneDomainLabel = isAirsideZone ? 'AIRSIDE' : 'LANDSIDE';
+            return (
+              <div className="p-2 rounded-lg border studio-border studio-surface-alt space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold studio-ink-muted">
+                    <Shield className="w-3 h-3" />
+                    <span>{lang === 'fr' ? 'Restrictions A/L' : 'A/L Restrictions'}</span>
+                    <span className={`px-1 py-0.2 rounded font-mono text-[9px] font-bold ${
+                      isAirsideZone
+                        ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                        : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    }`}>
+                      {zoneDomainLabel}
+                    </span>
+                  </div>
+                  {onToggleZoneRestrictions && (
+                    <button
+                      type="button"
+                      onClick={onToggleZoneRestrictions}
+                      aria-pressed={showZoneRestrictions}
+                      data-testid="zone-restrictions-toggle"
+                      title={
+                        lang === 'fr'
+                          ? showZoneRestrictions
+                            ? `Masquer les restrictions Airside/Landside sur ${zone.code}`
+                            : `Afficher les restrictions Airside/Landside sur ${zone.code}`
+                          : showZoneRestrictions
+                            ? `Hide Airside/Landside restrictions on ${zone.code}`
+                            : `Show Airside/Landside restrictions on ${zone.code}`
+                      }
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium border transition-colors cursor-pointer ${
+                        showZoneRestrictions
+                          ? 'bg-sky-500/15 border-sky-500/35 text-sky-700 dark:text-sky-300'
+                          : 'studio-surface studio-border studio-ink-muted hover:studio-ink'
+                      }`}
+                    >
+                      {showZoneRestrictions ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                      <span>{showZoneRestrictions ? (lang === 'fr' ? 'Visibles' : 'Shown') : (lang === 'fr' ? 'Masquées' : 'Hidden')}</span>
+                    </button>
+                  )}
+                </div>
+                {onSetDomainFilter && (
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['ALL', 'AIRSIDE', 'LANDSIDE'] as const).map((mode) => {
+                      const active = domainFilter === mode;
+                      const cls =
+                        mode === 'AIRSIDE'
+                          ? active
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                            : 'studio-surface studio-border studio-ink-2 hover:border-indigo-500/40'
+                          : mode === 'LANDSIDE'
+                            ? active
+                              ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-xs'
+                              : 'studio-surface studio-border studio-ink-2 hover:border-amber-500/40'
+                            : active
+                              ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-200 dark:text-slate-950 dark:border-slate-200'
+                              : 'studio-surface studio-border studio-ink-2 hover:border-slate-500/40';
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => onSetDomainFilter(mode)}
+                          aria-pressed={active}
+                          data-testid={`zone-domain-filter-${mode.toLowerCase()}`}
+                          className={`inline-flex items-center justify-center gap-1 py-1 px-1.5 rounded-md border text-[10px] font-mono font-semibold transition-all cursor-pointer ${cls}`}
+                        >
+                          {mode === 'AIRSIDE' && <PlaneTakeoff className="w-2.5 h-2.5" />}
+                          {mode === 'LANDSIDE' && <Car className="w-2.5 h-2.5" />}
+                          <span>{mode === 'ALL' ? (lang === 'fr' ? 'Tout' : 'All') : mode === 'AIRSIDE' ? 'Airside' : 'Landside'}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {showZoneRestrictions && RESTRICTED_ACCESS_LEVELS.has(zone.accessRestriction) && (() => {
             const check = verifyAirsideZoneAccess(zone, project);
             const tone =
               check.status === 'COMPLIANT'
@@ -180,6 +487,23 @@ export function RightInspectorDrawer({
               </div>
             );
           })()}
+
+          {showZoneRestrictions && !RESTRICTED_ACCESS_LEVELS.has(zone.accessRestriction) && (
+            <div className="p-2.5 rounded-lg border bg-amber-500/8 border-amber-500/25 text-amber-800 dark:text-amber-300 space-y-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                <Car className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'fr' ? 'Restriction Landside' : 'Landside Restriction'}</span>
+                <span className="ml-auto font-mono text-[9.5px] uppercase tracking-wider">
+                  {lang === 'fr' ? ACCESS_LABELS[zone.accessRestriction]?.fr : ACCESS_LABELS[zone.accessRestriction]?.en}
+                </span>
+              </div>
+              <div className="text-[10.5px] leading-snug opacity-90">
+                {lang === 'fr'
+                  ? 'Zone publique ou côté ville. Aucune barrière sûreté Airside active sur ce périmètre.'
+                  : 'Public or landside zone. No active Airside security barrier on this perimeter.'}
+              </div>
+            </div>
+          )}
 
           {issues.length > 0 && (
             <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-1">
@@ -340,6 +664,7 @@ export function RightInspectorDrawer({
           <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>
         </div>
         <div className="p-4 space-y-3 text-xs overflow-y-auto">
+          <MandatorySecurityBadgeCard badge={getRequiredSecurityBadgeForNode(node)} lang={lang} />
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="text-[10px] font-semibold studio-ink-muted block mb-1">Code</label>
@@ -457,6 +782,7 @@ export function RightInspectorDrawer({
           <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>
         </div>
         <div className="p-4 space-y-3 text-xs overflow-y-auto">
+          <MandatorySecurityBadgeCard badge={getRequiredSecurityBadgeForSegment(seg)} lang={lang} />
           <div>
             <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Sens de circulation' : 'Direction'}</label>
             <select value={seg.direction} onChange={(e) => onUpdateSegment(seg.id, { direction: e.target.value as CirculationSegment['direction'] })} className="studio-input w-full px-2.5 py-1.5">
@@ -508,6 +834,7 @@ export function RightInspectorDrawer({
           <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>
         </div>
         <div className="p-4 space-y-3 text-xs overflow-y-auto">
+          <MandatorySecurityBadgeCard badge={getRequiredSecurityBadgeForEquipment(eq)} lang={lang} />
           <div>
             <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Nom' : 'Name'}</label>
             <input value={eq.name} onChange={(e) => onUpdateEquipment(eq.id, { name: e.target.value })} className="studio-input w-full px-2.5 py-1.5" />
@@ -580,6 +907,7 @@ export function RightInspectorDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+          <MandatorySecurityBadgeCard badge={getRequiredSecurityBadgeForFlowLine(fl)} lang={lang} />
           <div>
             <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Nom du flux' : 'Flow name'}</label>
             <input value={fl.name} onChange={(e) => onUpdateFlowLine(fl.id, { name: e.target.value })} className="studio-input w-full px-2.5 py-1.5" />

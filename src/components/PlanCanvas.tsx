@@ -59,6 +59,11 @@ import {
   type SnapResult,
   type SnapSettings,
 } from '../engines/cadDrawingEngine';
+import {
+  getRequiredSecurityBadgeForZone,
+  isAirsideZone,
+  type SecurityBadgeTier,
+} from '../engines/airsideSecurityEngine';
 import { FlowLineRenderer } from './canvas/FlowLineRenderer';
 import { FlowProcessSidebar } from './canvas/FlowProcessSidebar';
 import { VerticalCirculationTable } from './canvas/VerticalCirculationTable';
@@ -142,6 +147,11 @@ interface PlanCanvasProps {
   onChangeDensity: (d: number) => void;
   timelineMaxSec?: number;
   showTimelineBar: boolean;
+  domainFilter?: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
+  badgeTierFilter?: 'ALL' | SecurityBadgeTier;
+  showSelectedZoneRestrictions?: boolean;
+  onMoveZone?: (zoneId: string, dx: number, dy: number) => void;
+  onMoveNode?: (nodeId: string, pos: Point2D) => void;
 }
 
 interface ViewBox { x: number; y: number; w: number; h: number; }
@@ -182,7 +192,8 @@ export function PlanCanvas({
   focusPointTrigger, svgRefExternal, lang, theme,
   isPlaying, onTogglePlay, onStopAnim, animSpeed, onChangeAnimSpeed,
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
-  timelineMaxSec = 60, showTimelineBar,
+  timelineMaxSec = 60, showTimelineBar, domainFilter = 'ALL', badgeTierFilter = 'ALL', showSelectedZoneRestrictions = true,
+  onMoveZone, onMoveNode,
 }: PlanCanvasProps) {
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
   const svgRef = svgRefExternal ?? internalSvgRef;
@@ -197,6 +208,15 @@ export function PlanCanvas({
   const [hoverZone, setHoverZone] = useState<Zone | null>(null);
   const [timelineSec, setTimelineSec] = useState(0);
   const animTimeRef = useRef(0);
+  const [dragEntity, setDragEntity] = useState<{
+    kind: 'ZONE' | 'NODE';
+    id: string;
+    startWcs: Point2D;
+    originWcs: Point2D;
+    dx: number;
+    dy: number;
+  } | null>(null);
+  const dragEntityMovedRef = useRef(false);
 
   // CAD snapping & drawing studio state
   const [snapSettings, setSnapSettings] = useState<SnapSettings>(DEFAULT_SNAP_SETTINGS);
@@ -745,6 +765,18 @@ export function PlanCanvas({
         setSnapState({ point: rawPt, kind: 'NONE' });
         setCursorWcs(rawPt);
       }
+      if (dragEntity) {
+        let nx = rawPt.x - dragEntity.startWcs.x;
+        let ny = rawPt.y - dragEntity.startWcs.y;
+        if (snapSettings.enabled && snapSettings.snapToGrid && snapSettings.gridStep > 0) {
+          const step = snapSettings.gridStep;
+          nx = Math.round(nx / step) * step;
+          ny = Math.round(ny / step) * step;
+        }
+        if (Math.hypot(nx, ny) > 0.35) dragEntityMovedRef.current = true;
+        setDragEntity((prev) => (prev ? { ...prev, dx: nx, dy: ny } : null));
+        return;
+      }
     }
     if (!dragRef.current?.active) return;
     const svg = svgRef.current;
@@ -761,6 +793,26 @@ export function PlanCanvas({
   };
 
   const handlePointerUp = () => {
+    if (dragEntity) {
+      const moved = Math.hypot(dragEntity.dx, dragEntity.dy) > 0.35;
+      if (moved) {
+        if (dragEntity.kind === 'ZONE' && onMoveZone) {
+          onMoveZone(dragEntity.id, Number(dragEntity.dx.toFixed(2)), Number(dragEntity.dy.toFixed(2)));
+        } else if (dragEntity.kind === 'NODE' && onMoveNode) {
+          onMoveNode(dragEntity.id, {
+            x: Number((dragEntity.originWcs.x + dragEntity.dx).toFixed(2)),
+            y: Number((dragEntity.originWcs.y + dragEntity.dy).toFixed(2)),
+          });
+        }
+      }
+      setDragEntity(null);
+      if (moved) {
+        setTimeout(() => { dragEntityMovedRef.current = false; }, 0);
+      } else {
+        dragEntityMovedRef.current = false;
+      }
+      return;
+    }
     dragRef.current = null;
     if ((tool === 'draw-zone-rect' || tool === 'draw-security-zone') && rectDraggingRef.current && rectStart && cursorWcs) {
       const w = Math.abs(cursorWcs.x - rectStart.x);
@@ -924,32 +976,70 @@ export function PlanCanvas({
               const cx = firstG?.centroid.x ?? 0;
               const cy = -(firstG?.centroid.y ?? 0);
               const rec = progByZone.get(z.id);
+              const isAir = isAirsideZone(z, catById);
+              const isLand = !isAir;
+              const badge = getRequiredSecurityBadgeForZone(z, catById);
+              const domainMuted =
+                domainFilter === 'AIRSIDE'
+                  ? !isAir
+                  : domainFilter === 'LANDSIDE'
+                    ? !isLand
+                    : false;
+              const badgeMuted =
+                badgeTierFilter !== 'ALL' && badge.tier !== badgeTierFilter;
+              const muted = domainMuted || badgeMuted;
+              const isDraggingThisZone = dragEntity?.kind === 'ZONE' && dragEntity.id === z.id;
+              const zoneTransform = isDraggingThisZone
+                ? `translate(${dragEntity.dx}, ${-dragEntity.dy})`
+                : undefined;
 
               return (
                 <g
                   key={z.id}
+                  opacity={muted ? 0.14 : 1}
+                  transform={zoneTransform}
                   onMouseEnter={() => setHoverZone(z)}
                   onMouseLeave={() => setHoverZone(null)}
+                  onPointerDown={(e) => {
+                    if (tool !== 'select' || !onMoveZone || e.button !== 0) return;
+                    const pt = clientToWcs(e.clientX, e.clientY);
+                    if (!pt) return;
+                    e.stopPropagation();
+                    dragEntityMovedRef.current = false;
+                    setDragEntity({
+                      kind: 'ZONE',
+                      id: z.id,
+                      startWcs: pt,
+                      originWcs: firstG?.centroid ?? pt,
+                      dx: 0,
+                      dy: 0,
+                    });
+                  }}
                   onClick={(e) => {
                     if (tool !== 'select') return;
                     e.stopPropagation();
+                    if (dragEntityMovedRef.current) return;
                     onSelect({ kind: 'ZONE', id: z.id }, e.shiftKey);
                   }}
-                  className="cursor-pointer transition-opacity"
+                  className={`${isDraggingThisZone ? 'cursor-grabbing' : tool === 'select' && onMoveZone ? 'cursor-grab' : 'cursor-pointer'} transition-opacity`}
                 >
                   {z.geometryRefs.map((ref) => {
                     const g = geomById.get(ref);
                     if (!g) return null;
-                    const isSecZone = visibility.securityZones && (z.accessRestriction === 'SECURITY_RESTRICTED' || z.accessRestriction === 'FORBIDDEN');
+                    const hideSelRestriction = isSel && !showSelectedZoneRestrictions;
+                    const isSecZone =
+                      !hideSelRestriction &&
+                      visibility.securityZones &&
+                      (z.accessRestriction === 'SECURITY_RESTRICTED' || z.accessRestriction === 'FORBIDDEN');
                     return (
                       <React.Fragment key={ref}>
                         <path
                           d={g.svgPath}
                           fill={st.fill}
-                          fillOpacity={isSel ? Math.min(0.6, st.opacity + 0.24) : isHov ? st.opacity + 0.12 : st.opacity}
+                          fillOpacity={isSel ? Math.min(0.62, st.opacity + 0.24) : isHov ? st.opacity + 0.12 : st.opacity}
                           fillRule={g.fillRule}
-                          stroke={isSel ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : isClosedInScn || isSecZone ? '#EF4444' : st.stroke}
-                          strokeWidth={isSel ? 1.15 : isClosedInScn || isSecZone ? 0.8 : 0.45}
+                          stroke={isSel ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : isClosedInScn || isSecZone ? '#EF4444' : badgeTierFilter !== 'ALL' && !badgeMuted ? badge.accentHex : st.stroke}
+                          strokeWidth={isSel ? 1.25 : isDraggingThisZone ? 1.2 : badgeTierFilter !== 'ALL' && !badgeMuted ? 1.0 : isClosedInScn || isSecZone ? 0.8 : 0.45}
                           strokeDasharray={isClosedInScn ? '2 1.2' : isSecZone ? '3 1.5' : undefined}
                         />
                         {isSecZone && (
@@ -992,6 +1082,68 @@ export function PlanCanvas({
                         ? `${rec?.percentComplete ?? 0}%`
                         : `${Math.round(z.areaMeters2)} m²`}
                     </text>
+                  )}
+                  {/* Direct Airside Alpha/Bravo/Charlie Badge Chip on Zone */}
+                  {visibility.securityZones && badge.tier !== 'LANDSIDE_PUBLIC' && !(isSel && !showSelectedZoneRestrictions) && !muted && (
+                    <g
+                      pointerEvents="none"
+                      transform={`translate(${cx + (visibility.labels ? (z.areaMeters2 > 450 ? 7.2 : 5.4) : 0)}, ${cy - (visibility.areaLabels ? 1.8 : 0.8)})`}
+                    >
+                      <rect
+                        x={-2.0}
+                        y={-1.85}
+                        width={4.0}
+                        height={3.2}
+                        rx={0.75}
+                        fill={badge.accentHex}
+                        stroke={theme === 'dark' ? '#0F172A' : '#FFFFFF'}
+                        strokeWidth={0.45}
+                      />
+                      <text
+                        x={0}
+                        y={0.45}
+                        textAnchor="middle"
+                        fontSize={1.95}
+                        fontWeight={900}
+                        fontFamily="var(--font-mono)"
+                        fill="#FFFFFF"
+                      >
+                        {badge.code}
+                      </text>
+                      {z.securityBadgeOverride && (
+                        <circle
+                          cx={1.8}
+                          cy={-1.6}
+                          r={0.65}
+                          fill="#FACC15"
+                          stroke={theme === 'dark' ? '#0F172A' : '#FFFFFF'}
+                          strokeWidth={0.25}
+                        />
+                      )}
+                    </g>
+                  )}
+                  {isSel && showSelectedZoneRestrictions && !muted && (
+                    <g pointerEvents="none" transform={`translate(${cx}, ${cy + (visibility.areaLabels ? 4.4 : 2.6)})`}>
+                      <rect
+                        x={isAir ? -6.8 : -6.6}
+                        y={-1.4}
+                        width={isAir ? 13.6 : 13.2}
+                        height={2.5}
+                        rx={0.6}
+                        fill={badge.accentHex}
+                      />
+                      <text
+                        x={0}
+                        y={0.35}
+                        textAnchor="middle"
+                        fontSize={1.38}
+                        fontWeight={700}
+                        fontFamily="var(--font-mono)"
+                        fill="#FFFFFF"
+                      >
+                        {badge.tier === 'LANDSIDE_PUBLIC' ? 'LANDSIDE' : `${badge.code} · ${badge.tier.replace('AIRSIDE_', '')}`}
+                      </text>
+                    </g>
                   )}
                 </g>
               );
@@ -1168,12 +1320,32 @@ export function PlanCanvas({
                n.type === 'BUS_STOP' || n.type === 'TAXI_STAND' || n.type === 'PARKING_NODE' || n.type === 'VEHICLE_ACCESS' ? '#F97316' :
                '#10B981');
 
+            const isDraggingThisNode = dragEntity?.kind === 'NODE' && dragEntity.id === n.id;
+            const nodeX = n.position.x + (isDraggingThisNode ? dragEntity.dx : 0);
+            const nodeY = n.position.y + (isDraggingThisNode ? dragEntity.dy : 0);
+
             return (
               <g
                 key={n.id}
-                transform={`translate(${n.position.x}, ${-n.position.y})`}
+                transform={`translate(${nodeX}, ${-nodeY})`}
+                onPointerDown={(e) => {
+                  if (tool !== 'select' || !onMoveNode || e.button !== 0) return;
+                  const pt = clientToWcs(e.clientX, e.clientY);
+                  if (!pt) return;
+                  e.stopPropagation();
+                  dragEntityMovedRef.current = false;
+                  setDragEntity({
+                    kind: 'NODE',
+                    id: n.id,
+                    startWcs: pt,
+                    originWcs: n.position,
+                    dx: 0,
+                    dy: 0,
+                  });
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (dragEntityMovedRef.current) return;
                   if (tool === 'add-segment') {
                     if (!connectStartNodeId) setConnectStartNodeId(n.id);
                     else if (connectStartNodeId !== n.id) {
@@ -1188,7 +1360,7 @@ export function PlanCanvas({
                 onDoubleClick={(e) => {
                   if (targetLvId) { e.stopPropagation(); onJumpToLevel(targetLvId); }
                 }}
-                className="cursor-pointer"
+                className={isDraggingThisNode ? 'cursor-grabbing' : tool === 'select' && onMoveNode ? 'cursor-grab' : 'cursor-pointer'}
               >
                 {vertPreset ? (
                   <>
@@ -1662,6 +1834,15 @@ export function PlanCanvas({
           )}
         </div>
       </div>
+
+      {/* Live Drag Delta Pill */}
+      {dragEntity && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-slate-900/90 text-white border border-sky-400/50 shadow-lg text-[11px] font-mono font-semibold flex items-center gap-2 z-20 pointer-events-none">
+          <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
+          <span>{dragEntity.kind === 'ZONE' ? (lang === 'fr' ? 'Déplacement zone' : 'Moving zone') : (lang === 'fr' ? 'Déplacement nœud' : 'Moving node')}</span>
+          <span className="text-sky-300">ΔX {dragEntity.dx >= 0 ? '+' : ''}{dragEntity.dx.toFixed(1)}m · ΔY {dragEntity.dy >= 0 ? '+' : ''}{dragEntity.dy.toFixed(1)}m</span>
+        </div>
+      )}
 
       {/* Active Tool Helper Banner (non-drawing tools) */}
       {(tool === 'add-node' || tool === 'add-segment' || tool === 'place-bhs' || measureReadout) && (

@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { Archive, FileCode2, FileDown, FileImage, FileJson, FileSpreadsheet, Printer } from 'lucide-react';
+import { Archive, FileCode2, FileDown, FileImage, FileJson, FileSpreadsheet, Printer, ShieldCheck } from 'lucide-react';
 import {
   exportPngSheet,
   exportProjectBundleZip,
   exportProjectJson,
   exportProjectXlsx,
+  exportSecurityComplianceXlsx,
   exportSvgSheet,
   exportZonesCsv,
+  printSecurityComplianceReport,
 } from '../../engines/exportEngine';
 import type { AirportProject, AppLanguage } from '../../schema/types';
 
@@ -80,7 +82,9 @@ export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, 
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[
-            { icon: <FileSpreadsheet className="w-5 h-5 text-emerald-500" />, title: 'Excel (.xlsx) — 7 onglets', desc: 'Synthèse, Zones/Surfaces, Flux Passagers, BHS, Scénarios, Avancement Travaux, Anomalies QA.', action: () => run('Excel', () => exportProjectXlsx(project, activeScenarioId)) },
+            { icon: <FileSpreadsheet className="w-5 h-5 text-emerald-500" />, title: 'Excel (.xlsx) — 8 onglets', desc: 'Synthèse, Zones/Surfaces, Flux Passagers, BHS, Scénarios, Avancement Travaux, Anomalies QA, Sûreté Badges A/B/C.', action: () => run('Excel', () => exportProjectXlsx(project, activeScenarioId)) },
+            { icon: <ShieldCheck className="w-5 h-5 text-red-500" />, title: lang === 'fr' ? 'Conformité Sûreté (Excel)' : 'Security Compliance (Excel)', desc: lang === 'fr' ? 'Matrice dédiée badges Airside Alpha/Bravo/Charlie, PIF, accès non filtrés et forçages manuels.' : 'Dedicated Alpha/Bravo/Charlie badge matrix, checkpoints, unscreened entries, and overrides.', action: () => run('Conformité Sûreté Excel', () => exportSecurityComplianceXlsx(project, activeScenarioId)) },
+            { icon: <ShieldCheck className="w-5 h-5 text-indigo-500" />, title: lang === 'fr' ? 'Conformité Sûreté (PDF)' : 'Security Compliance (PDF)', desc: lang === 'fr' ? 'Fiche imprimable PDF synthétisant badges obligatoires A/B/C et statut d’audit Airside.' : 'Printable PDF sheet summarizing mandatory A/B/C badges and Airside audit status.', action: () => run('Conformité Sûreté PDF', () => printSecurityComplianceReport(project, activeScenarioId)) },
             { icon: <FileCode2 className="w-5 h-5 text-sky-500" />, title: 'Plan SVG avec Cartouche', desc: 'Export vectoriel sans perte (titre, date, flèche Nord, légende, scénario, bandeau DÉMO).', action: () => run('SVG', () => exportSvgSheet(ensureSvg(), meta)) },
             { icon: <FileImage className="w-5 h-5 text-indigo-500" />, title: 'Image PNG Haute Définition', desc: 'Rendu raster 2100×1440 px prêt pour présentations et rapports.', action: () => run('PNG', () => exportPngSheet(ensureSvg(), meta)) },
             { icon: <Printer className="w-5 h-5 text-slate-500" />, title: 'PDF / Impression directe', desc: 'Génère une impression PDF via le navigateur avec mise en page propre.', action: () => run('PDF', () => window.print()) },
