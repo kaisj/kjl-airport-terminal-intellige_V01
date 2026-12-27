@@ -7,7 +7,10 @@ import path from 'node:path';
 const LEGACY_INSECURE_TOKEN = 'kjl_autostudio_4d7a9c2e8f1b';
 const MIN_TOKEN_LENGTH = 32;
 const TRUSTED_SERVICE = 'KJLAutomationStudioBridge';
-const TRUSTED_APP_ID = 'kjl.autocad.automation.studio.bridge';
+const TRUSTED_APP_IDS = new Set([
+  'kjl-automation-studio-bridge',
+  'kjl.autocad.automation.studio.bridge',
+]);
 
 function isValidToken(value) {
   return typeof value === 'string' && value.length >= MIN_TOKEN_LENGTH && value !== LEGACY_INSECURE_TOKEN;
@@ -44,7 +47,7 @@ function isTrustedProgramDataConfig(cfgPath, parsed) {
     if (!st.isFile() || st.isSymbolicLink()) return false;
     if (parsed && typeof parsed === 'object') {
       if (typeof parsed.bundleName === 'string' && parsed.bundleName !== TRUSTED_SERVICE) return false;
-      if (typeof parsed.appId === 'string' && parsed.appId !== TRUSTED_APP_ID) return false;
+      if (typeof parsed.appId === 'string' && !TRUSTED_APP_IDS.has(parsed.appId)) return false;
     }
     if (process.platform === 'win32') {
       const acl = spawnSync('icacls', [cfgPath], { encoding: 'utf8', windowsHide: true, timeout: 5000 });

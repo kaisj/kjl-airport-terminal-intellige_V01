@@ -60,6 +60,7 @@ import { toastBus } from './design/ToastService';
 import {
   connectBridgeWebSocket,
   fetchBridgeInventory,
+  focusBridgeSession,
   launchAutoCadVersion,
   runLaunchSequence,
   scanBridge,
@@ -270,6 +271,16 @@ export default function App() {
       toastBus.push('error', 'Échec du basculement', res.error);
     }
     setSwitchingSessionId(null);
+  }, []);
+
+  const handleFocusBridgeSession = useCallback(async (session: LiveCadSession) => {
+    const res = await focusBridgeSession(session.id);
+    if (res.ok && res.snapshot) {
+      setBridgeSnapshot(res.snapshot);
+      toastBus.push('success', `Fenêtre activée → ${session.target}`, session.isSimulated ? 'Mode DEMO SIMULATION.' : 'AutoCAD placé au premier plan.');
+    } else {
+      toastBus.push('error', 'Focus impossible', res.error);
+    }
   }, []);
 
   const handleLaunchBridgeVersion = useCallback(async (version: InstalledCadVersion) => {
@@ -827,6 +838,7 @@ export default function App() {
               onToggleAutoScan={handleToggleAutoScan}
               onToggleSimulation={handleToggleBridgeSim}
               onSwitchSession={handleSwitchBridgeSession}
+              onFocusSession={handleFocusBridgeSession}
               onLaunchVersion={handleLaunchBridgeVersion}
               onSimulateCadToApp={handleSimulateCadToApp}
               lang={ui.language}

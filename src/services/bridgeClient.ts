@@ -1,12 +1,16 @@
 /**
- * AutoCAD Real-Time Bridge Client (Same-Origin REST + Bi-Directional WebSocket)
- * Supports dynamic port discovery, 5-step Bridge Launch Sequence, RTT latency tracking,
- * background auto-scan toggle, and real-time two-way entity/layer/zoom synchronization.
+ * AutoCAD Real-Time Bridge Client (Same-Origin REST Proxy + Bi-Directional WebSocket)
+ * Exact protocol parity with KJL_CADWORKFOLOW2_-ULTIMATE-2027_V4_GM (KJLAutomationStudioBridge).
+ * - Identity: kjl-automation-studio-bridge / KJLAutomationStudioBridge
+ * - Auth header injected server-side by /api/bridge/proxy/* (X-KJL-Studio-Token)
+ * - Port range: 127.0.0.1:5280..5295 (span 16) with HMAC-SHA256 /health?nonce= challenge
  */
 
 export interface LiveOpenDoc {
   name: string;
   path: string;
+  identity?: string;
+  isReadOnly?: boolean;
   isActive: boolean;
   saved?: boolean;
   entityCount?: number;
@@ -17,11 +21,25 @@ export interface LiveCadSession {
   id: string;
   port: number;
   pid?: number;
+  appId?: string;
+  service?: string;
+  version?: string;
+  contractVersion?: string;
   year: number;
   variant: string;
   series: string;
   runtime: string;
   target: string;
+  exePath?: string;
+  windowTitle?: string;
+  isForeground?: boolean;
+  lastActivityUtcMs?: number;
+  mainThreadId?: number;
+  pendingQueue?: number;
+  totalRequests?: number;
+  uptimeSec?: number;
+  authFailed?: boolean;
+  proofVerified?: boolean;
   safetyMode: 'READ_ONLY' | 'CONTROLLED_SYNC' | 'ADVANCED_SYNC';
   activeDoc: string | null;
   documents: LiveOpenDoc[];
@@ -29,6 +47,14 @@ export interface LiveCadSession {
   lastHeartbeat: string;
   isSimulated: boolean;
   url?: string;
+}
+
+export interface BridgeConflict {
+  port: number;
+  reason: string;
+  appId?: string;
+  service?: string;
+  pid?: number;
 }
 
 export interface InstalledCadVersion {
@@ -42,6 +68,7 @@ export interface InstalledCadVersion {
   isLt: boolean;
   isSimulated: boolean;
   bundleDeployed: boolean;
+  runningInstances?: number;
 }
 
 export interface UnbridgedCadProcess {
@@ -50,6 +77,7 @@ export interface UnbridgedCadProcess {
   year?: number;
   isLt: boolean;
   windowTitle: string;
+  inferredDocument?: string | null;
 }
 
 export interface BridgeEventLog {
@@ -87,6 +115,15 @@ export interface BridgeSnapshot {
   requestedPort?: number;
   wsPath: string;
   wsClients?: number;
+  appId?: string;
+  bundleName?: string;
+  authHeader?: string;
+  commandGroup?: string;
+  commandPrefix?: string;
+  productCode?: string;
+  upgradeCode?: string;
+  basePort?: number;
+  portSpan?: number;
   tokenHint: string;
   simulationMode: boolean;
   autoScanEnabled: boolean;
@@ -95,6 +132,7 @@ export interface BridgeSnapshot {
   activeDocument: string | null;
   selectedHandles: string[];
   sessions: LiveCadSession[];
+  conflicts?: BridgeConflict[];
   installedVersions: InstalledCadVersion[];
   unbridgedProcesses: UnbridgedCadProcess[];
   events: BridgeEventLog[];
@@ -110,6 +148,75 @@ export interface BridgeHealthResponse {
   safetyMode?: 'READ_ONLY' | 'CONTROLLED_SYNC' | 'ADVANCED_SYNC';
   schemaVersion?: string;
   target?: string;
+  version?: string;
+  pid?: number;
+  proofVerified?: boolean;
+}
+
+export interface BridgeEndpointSpec {
+  id: string;
+  method: 'GET' | 'POST';
+  path: string;
+  category: 'Diagnostic' | 'Documents' | 'Calques' | 'Blocs' | 'Sélection' | 'Entités & QA' | 'Exécution';
+  label: string;
+  desc: string;
+  sampleBody?: string;
+}
+
+export const BRIDGE_ENDPOINTS: BridgeEndpointSpec[] = [
+  { id: 'health', method: 'GET', path: '/health', category: 'Diagnostic', label: 'Health Check', desc: 'État réel du serveur loopback (PID, version, TFM, simulated=false, preuve HMAC).' },
+  { id: 'ping', method: 'GET', path: '/api/v1/ping?nonce=kjl_probe_1', category: 'Diagnostic', label: 'Ping Nonce', desc: 'Écho de nonce dynamique (preuve serveur vivant, anti-cache / anti-mock).' },
+  { id: 'caps', method: 'GET', path: '/api/v1/capabilities', category: 'Diagnostic', label: 'Capabilities v1.3', desc: 'Contrat v1.3, endpoints exposés, support briques & pipeline atomique.' },
+  { id: 'selftest', method: 'POST', path: '/api/v1/selftest', category: 'Diagnostic', label: 'Self-Test natif', desc: 'Thread principal + LockDocument + Handle roundtrip + rollback tr.Abort().', sampleBody: '{}' },
+  { id: 'sessionFocus', method: 'POST', path: '/api/v1/session/focus', category: 'Diagnostic', label: 'Activer fenêtre AutoCAD', desc: 'Met au premier plan la session AutoCAD ciblée.', sampleBody: '{}' },
+  { id: 'doc', method: 'GET', path: '/api/v1/document/active', category: 'Documents', label: 'Document actif', desc: 'Nom, chemin, unités, layout et limites EXTMIN/EXTMAX.' },
+  { id: 'docList', method: 'GET', path: '/api/v1/documents', category: 'Documents', label: 'Documents ouverts', desc: 'Liste les DWG ouverts dans la session AutoCAD.' },
+  { id: 'docSwitch', method: 'POST', path: '/api/v1/document/switch', category: 'Documents', label: 'Basculer document', desc: 'Active un autre document ouvert (protégé par simulation).', sampleBody: JSON.stringify({ name: 'KJL_Terminal_T1_L1_Airside.dwg', simulation: true }, null, 2) },
+  { id: 'docOpen', method: 'POST', path: '/api/v1/document/open', category: 'Documents', label: 'Ouvrir un DWG', desc: 'Ouvre un DWG existant dans AutoCAD (lecture seule par défaut).', sampleBody: JSON.stringify({ path: 'C:\\Plans\\KJL_Terminal_T1.dwg', readOnly: true, simulation: true }, null, 2) },
+  { id: 'exportPdf', method: 'POST', path: '/api/v1/document/export-pdf', category: 'Documents', label: 'Exporter en PDF', desc: 'Exporte le layout courant en PDF via PlotEngine.', sampleBody: JSON.stringify({ outputPath: 'C:\\Exports\\KJL_Terminal_T1.pdf', simulation: true }, null, 2) },
+  { id: 'exportDxf', method: 'POST', path: '/api/v1/document/export-dxf', category: 'Documents', label: 'Exporter en DXF', desc: 'Exporte la base courante en DXF via Database.DxfOut.', sampleBody: JSON.stringify({ outputPath: 'C:\\Exports\\KJL_Terminal_T1.dxf', simulation: true }, null, 2) },
+  { id: 'layers', method: 'GET', path: '/api/v1/layers', category: 'Calques', label: 'Lister les calques', desc: 'Table des calques (Handle hex, nom, état On/Lock/Freeze/Plot).' },
+  { id: 'layerState', method: 'POST', path: '/api/v1/layers/state', category: 'Calques', label: 'État d’un calque', desc: 'Modifie On/Off, Lock, Freeze, couleur ACI ou CLAYER.', sampleBody: JSON.stringify({ name: 'STRUCTURE', on: true, locked: false, setCurrent: true, simulation: true }, null, 2) },
+  { id: 'layerAudit', method: 'POST', path: '/api/v1/layers/audit', category: 'Calques', label: 'Audit standards calques', desc: 'Contrôle DEFPOINTS, calque 0, couleurs forcées et calques inutilisés.', sampleBody: '{}' },
+  { id: 'blocks', method: 'GET', path: '/api/v1/blocks', category: 'Blocs', label: 'Lister les blocs', desc: 'Définitions de blocs, occurrences dynamiques, XREF et inutilisés.' },
+  { id: 'blockReplace', method: 'POST', path: '/api/v1/blocks/replace', category: 'Blocs', label: 'Remplacer un bloc', desc: 'Remplace BlockTableRecord sur une liste de handles.', sampleBody: JSON.stringify({ handles: [], newBlock: 'CHK-COUNTER-01', confirmDestructive: false, simulation: true }, null, 2) },
+  { id: 'blockRename', method: 'POST', path: '/api/v1/blocks/rename', category: 'Blocs', label: 'Renommer des blocs', desc: 'Renommage atomique de définitions BlockTableRecord.', sampleBody: JSON.stringify({ renames: [{ oldName: 'OLD_BLOC', newName: 'STD_BLOC' }], simulation: true }, null, 2) },
+  { id: 'blockRenameSelected', method: 'POST', path: '/api/v1/blocks/rename-selected', category: 'Blocs', label: 'Renommer blocs sélectionnés', desc: 'Met à jour l’attribut MARK des blocs sélectionnés.', sampleBody: JSON.stringify({ items: [{ handle: '5B1', name: 'CHK-01', dx: 0, dy: 0, scale: 1, rotation: 0 }], attributeTag: 'MARK', createMissingAttribute: true, skipLocked: true, simulation: true }, null, 2) },
+  { id: 'blockGridTagging', method: 'POST', path: '/api/v1/blocks/grid-tagging', category: 'Blocs', label: 'Étiqueter les axes', desc: 'Insère/met à jour les blocs d’étiquette d’axes en une transaction.', sampleBody: JSON.stringify({ blockName: 'KJL_TAG_AXE', attributeTag: 'AXE_LABEL', simulation: true, items: [{ action: 'INSERT', axisHandle: '2A07', axisLabel: '1', endpoint: 'bottom', layer: 'AXES', x: 150, y: 22, z: 0, rotation: 90, scale: 1 }] }, null, 2) },
+  { id: 'select', method: 'POST', path: '/api/v1/selection/query', category: 'Sélection', label: 'Sélection filtrée', desc: 'Sélection multi-critères (space, skipLocked, excludeLayers, deduplicate, sortBy).', sampleBody: JSON.stringify({ logic: 'AND', space: 'Model', layer: 'STRUCTURE', skipLocked: true, skipFrozen: true, excludeLayers: 'DEFPOINTS', deduplicate: true, tolerance: 0.01, limit: 100 }, null, 2) },
+  { id: 'selInteractive', method: 'POST', path: '/api/v1/selection/interactive', category: 'Sélection', label: 'Sélection interactive', desc: 'Invite l’utilisateur dans l’éditeur AutoCAD (GetSelection, délai 300s).', sampleBody: JSON.stringify({ message: 'Sélectionnez les entités dans AutoCAD :' }, null, 2) },
+  { id: 'selPoint', method: 'POST', path: '/api/v1/selection/point', category: 'Sélection', label: 'Point interactif', desc: 'Invite à cliquer un point dans AutoCAD (GetPoint, délai 300s).', sampleBody: JSON.stringify({ message: 'Cliquez le point d’insertion dans AutoCAD :' }, null, 2) },
+  { id: 'selPrevious', method: 'POST', path: '/api/v1/selection/previous', category: 'Sélection', label: 'Sélection précédente', desc: 'Lit le jeu de sélection PPrevious (SelectPrevious).', sampleBody: '{}' },
+  { id: 'create', method: 'POST', path: '/api/v1/entities/create', category: 'Entités & QA', label: 'Créer une entité', desc: 'LINE, CIRCLE, LWPOLYLINE, TEXT, MTEXT, INSERT, TABLE.', sampleBody: JSON.stringify({ kind: 'CIRCLE', layer: 'KJL_ZONES', autoCreateLayer: true, x: 120, y: 60, radius: 8, colorIndex: 3, simulation: true }, null, 2) },
+  { id: 'modify', method: 'POST', path: '/api/v1/entities/modify', category: 'Entités & QA', label: 'Modifier des entités', desc: 'MOVE, COPY, ROTATE, SCALE, MIRROR, CHANGE_LAYER, ERASE.', sampleBody: JSON.stringify({ op: 'COPY', handles: ['2A1F'], dx: 12, dy: 0, copies: 2, keepSource: true, skipLocked: true, simulation: true }, null, 2) },
+  { id: 'annoFindReplace', method: 'POST', path: '/api/v1/annotations/find-replace', category: 'Entités & QA', label: 'Rechercher/Remplacer texte', desc: 'TEXT, MTEXT et attributs de blocs.', sampleBody: JSON.stringify({ handles: [], find: 'CHK-', replace: 'CHECKIN-', simulation: true }, null, 2) },
+  { id: 'annoAudit', method: 'POST', path: '/api/v1/annotations/audit', category: 'Entités & QA', label: 'Audit annotations', desc: 'Vérifie textes vides et hauteurs hors bornes.', sampleBody: JSON.stringify({ minTextHeight: 15, maxTextHeight: 500 }, null, 2) },
+  { id: 'audit', method: 'POST', path: '/api/v1/qa/audit', category: 'Entités & QA', label: 'Audit QA/QC', desc: 'DEFPOINTS, calque 0, longueur nulle, doublons OVERKILL.', sampleBody: JSON.stringify({ checkDefpoints: true, checkLayer0: true, checkZeroLength: true, checkDuplicates: true, tolerance: 0.01, autoFix: false, simulation: true }, null, 2) },
+  { id: 'cmd', method: 'POST', path: '/api/v1/command/execute', category: 'Exécution', label: 'Exécuter commande', desc: 'SendStringToExecute vers AutoCAD (protégé par simulation).', sampleBody: JSON.stringify({ command: 'KJLASTUDIO_STATUS', simulation: true }, null, 2) },
+  { id: 'txExecute', method: 'POST', path: '/api/v1/transaction/execute', category: 'Exécution', label: 'Transaction atomique', desc: 'Applique calque/couleur sous LockDocument + Transaction.', sampleBody: JSON.stringify({ handles: [], layer: 'STRUCTURE', simulation: true }, null, 2) },
+  { id: 'pipeline', method: 'POST', path: '/api/v1/pipeline/execute', category: 'Exécution', label: 'Pipeline atomique', desc: 'Exécute une chaîne de briques sous un unique LockDocument.', sampleBody: JSON.stringify({ name: 'KJL-Terminal-QA', simulation: true, atomic: true, stopOnError: true, rollbackOnError: true, steps: [{ id: 's1', op: 'select', label: 'Sélection ModelSpace', params: { space: 'Model', limit: 200 } }, { id: 's2', op: 'skip_locked', label: 'Ignorer verrouillés', params: { skipFrozen: true } }, { id: 's3', op: 'overkill', label: 'Dédupliquer', params: { tolerance: 0.01 } }] }, null, 2) },
+  { id: 'batchProcess', method: 'POST', path: '/api/v1/batch/process', category: 'Exécution', label: 'Traitement batch DWG', desc: 'Analyse plusieurs fichiers DWG via SideDatabase.', sampleBody: JSON.stringify({ folder: 'C:\\Projects\\KJL_T1', limit: 25, simulation: true }, null, 2) },
+];
+
+export interface BridgeProxyResult {
+  ok: boolean;
+  status: number;
+  elapsedMs: number;
+  simulated: boolean;
+  url: string;
+  data: unknown;
+}
+
+export interface BridgeSuiteProbe {
+  id: string;
+  label: string;
+  method: 'GET' | 'POST';
+  path: string;
+  ok: boolean;
+  status: number;
+  elapsedMs: number;
+  simulated: boolean;
+  detail: string;
 }
 
 export function isAllowedLoopbackUrl(rawUrl: string): boolean {
@@ -120,6 +227,85 @@ export function isAllowedLoopbackUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+export async function callBridgeProxy(
+  method: 'GET' | 'POST',
+  endpointPath: string,
+  body?: unknown,
+  port?: number,
+  timeoutMs = 16000
+): Promise<BridgeProxyResult> {
+  const clean = endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`;
+  const [pathname, qs] = clean.split('?', 2);
+  const params = new URLSearchParams(qs || '');
+  if (port && Number.isInteger(port)) params.set('port', String(port));
+  const query = params.toString();
+  const url = `/api/bridge/proxy${pathname}${query ? `?${query}` : ''}`;
+
+  const t0 = performance.now();
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+      body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const elapsedMs = Math.round(performance.now() - t0);
+    let data: unknown = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = { ok: false, error: 'Réponse non-JSON reçue du proxy.' };
+    }
+    const simulated = Boolean(data && typeof data === 'object' && (data as { simulated?: boolean }).simulated === true);
+    return { ok: res.ok, status: res.status, elapsedMs, simulated, url, data };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      elapsedMs: Math.round(performance.now() - t0),
+      simulated: false,
+      url,
+      data: { ok: false, error: (err as Error).message },
+    };
+  }
+}
+
+export async function runBridgeTestSuite(
+  port?: number,
+  onProgress?: (probes: BridgeSuiteProbe[]) => void
+): Promise<BridgeSuiteProbe[]> {
+  const nonce = `kjl_${Date.now().toString(36)}`;
+  const specs: Array<{ id: string; label: string; method: 'GET' | 'POST'; path: string }> = [
+    { id: 'health', label: 'Identité /health', method: 'GET', path: '/health' },
+    { id: 'ping', label: 'Écho /api/v1/ping (nonce)', method: 'GET', path: `/api/v1/ping?nonce=${nonce}` },
+    { id: 'caps', label: 'Capabilities v1.3', method: 'GET', path: '/api/v1/capabilities' },
+    { id: 'selftest', label: 'Auto-test natif (LockDocument)', method: 'POST', path: '/api/v1/selftest' },
+    { id: 'doc', label: 'Document actif', method: 'GET', path: '/api/v1/document/active' },
+    { id: 'docs', label: 'Liste documents ouverts', method: 'GET', path: '/api/v1/documents' },
+    { id: 'layers', label: 'Table des calques', method: 'GET', path: '/api/v1/layers' },
+    { id: 'blocks', label: 'Catalogue des blocs', method: 'GET', path: '/api/v1/blocks' },
+  ];
+
+  const results: BridgeSuiteProbe[] = [];
+  for (const s of specs) {
+    const r = await callBridgeProxy(s.method, s.path, s.method === 'POST' ? {} : undefined, port, 8000);
+    const errMsg = r.data && typeof r.data === 'object' ? String((r.data as { error?: string }).error || '') : '';
+    results.push({
+      id: s.id,
+      label: s.label,
+      method: s.method,
+      path: s.path,
+      ok: r.ok,
+      status: r.status,
+      elapsedMs: r.elapsedMs,
+      simulated: r.simulated,
+      detail: r.ok ? (r.simulated ? 'DEMO SIMULATION' : 'OK (natif vérifié)') : (errMsg || `HTTP ${r.status}`),
+    });
+    onProgress?.([...results]);
+  }
+  return results;
 }
 
 export async function fetchBridgeInventory(): Promise<BridgeSnapshot | null> {
@@ -192,6 +378,23 @@ export async function setBridgeSimulationMode(enabled: boolean): Promise<BridgeS
     return (await res.json()) as BridgeSnapshot;
   } catch {
     return null;
+  }
+}
+
+export async function focusBridgeSession(
+  sessionId: string
+): Promise<{ ok: boolean; snapshot?: BridgeSnapshot; error?: string }> {
+  try {
+    const res = await fetch('/api/bridge/focus', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    });
+    const data = (await res.json()) as BridgeSnapshot & { ok?: boolean; error?: string };
+    if (!res.ok || data.ok === false) return { ok: false, error: data.error || `HTTP ${res.status}` };
+    return { ok: true, snapshot: data };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
   }
 }
 
@@ -308,7 +511,6 @@ export function connectBridgeWebSocket(handlers: BridgeSocketHandlers): {
     ws.onopen = () => {
       handlers.onStatusChange?.(true);
       stopPing();
-      // Measure real RTT latency every 8s
       const sendPing = () => {
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'ping', payload: { sentAt: Date.now() } }));
