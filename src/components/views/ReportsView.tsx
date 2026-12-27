@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Archive, FileCode2, FileDown, FileImage, FileJson, FileSpreadsheet, Printer, ShieldCheck } from 'lucide-react';
 import {
   exportPngSheet,
@@ -10,6 +10,7 @@ import {
   exportZonesCsv,
   printSecurityComplianceReport,
 } from '../../engines/exportEngine';
+import { analyzeTopoCoverage } from '../../engines/topoTwinEngine';
 import type { AirportProject, AppLanguage } from '../../schema/types';
 
 interface ReportsViewProps {
@@ -25,6 +26,40 @@ export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, 
   const [title, setTitle] = useState('Plan de Synthèse Opérationnelle & Zonage');
   const level = project.levels.find((l) => l.id === activeLevelId);
   const scenario = project.scenarios.find((s) => s.id === activeScenarioId);
+  const topo = useMemo(() => analyzeTopoCoverage(project), [project]);
+  const zoneCodeById = useMemo(() => new Map(project.zones.map((z) => [z.id, z.code])), [project.zones]);
+  const levelLabel = (levelId: string) => {
+    const l = project.levels.find((x) => x.id === levelId);
+    return l ? `${l.code} — ${l.name}` : levelId;
+  };
+
+  const exportTopoCsv = () => {
+    const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+    const lines: string[] = [];
+    lines.push('KJL TopoTwin — Couverture exacte des zones;Projet;' + esc(`${project.code} ${project.name}`));
+    lines.push('');
+    lines.push('Niveau;Zones;Surface brute (m²);Recouvrements (m²);Union estimée (m²);Slivers');
+    for (const l of topo.levels) {
+      lines.push([esc(levelLabel(l.levelId)), l.zoneCount, l.grossAreaM2.toFixed(2), l.overlapPairSumM2.toFixed(2), l.unionEstimateM2.toFixed(2), l.sliverPairCount].join(';'));
+    }
+    lines.push('');
+    lines.push('Zone A;Zone B;Niveau;Recouvrement exact (m²);% plus petite zone;Sliver');
+    for (const o of topo.overlaps) {
+      lines.push([esc(zoneCodeById.get(o.zoneAId) ?? o.zoneAId), esc(zoneCodeById.get(o.zoneBId) ?? o.zoneBId), esc(levelLabel(o.levelId)), o.overlapM2.toFixed(2), (o.pctOfSmaller * 100).toFixed(1), o.isSliver ? 'OUI' : 'non'].join(';'));
+    }
+    lines.push('');
+    lines.push('Zone A;Zone B;Niveau;Frontière partagée (m);Distance min (m)');
+    for (const s of topo.sharedBoundaries) {
+      lines.push([esc(zoneCodeById.get(s.zoneAId) ?? s.zoneAId), esc(zoneCodeById.get(s.zoneBId) ?? s.zoneBId), esc(levelLabel(s.levelId)), s.sharedLengthM.toFixed(2), s.minDistanceM.toFixed(2)].join(';'));
+    }
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.code || 'projet'}-topoTwin-couverture.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const meta = {
     projectName: project.name,
@@ -110,6 +145,93 @@ export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, 
               </span>
             </button>
           ))}
+        </div>
+
+        {/* TopoTwin — exact coverage report */}
+        <div className="p-5 rounded-2xl border studio-border studio-surface space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-sm font-bold studio-ink">
+                {lang === 'fr' ? 'TopoTwin — Couverture exacte des zones (MVP)' : 'TopoTwin — Exact zone coverage (MVP)'}
+              </h2>
+              <p className="text-[11px] studio-ink-muted mt-0.5 leading-relaxed">
+                {lang === 'fr'
+                  ? 'Intersections réelles des polygones (m²), frontières partagées et slivers — calculés sur les contours exacts, jamais sur les boîtes englobantes. Visualisez-les sur le plan via Vues → Symbologie « Couverture TopoTwin ».'
+                  : 'Real polygon intersections (m²), shared boundaries and slivers — computed on exact outlines, never bounding boxes. Visualize them on plan via Views → Symbology "TopoTwin Coverage".'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => run('TopoTwin CSV', exportTopoCsv)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 text-white text-[11px] font-semibold hover:bg-teal-600 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              {lang === 'fr' ? 'Exporter la couverture (CSV)' : 'Export coverage (CSV)'}
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11px]">
+              <thead>
+                <tr className="text-left studio-ink-muted border-b studio-border">
+                  <th className="py-1.5 pr-3 font-semibold">{lang === 'fr' ? 'Niveau' : 'Level'}</th>
+                  <th className="py-1.5 pr-3 font-semibold text-right">{lang === 'fr' ? 'Zones' : 'Zones'}</th>
+                  <th className="py-1.5 pr-3 font-semibold text-right">{lang === 'fr' ? 'Surface brute' : 'Gross area'}</th>
+                  <th className="py-1.5 pr-3 font-semibold text-right">{lang === 'fr' ? 'Recouvrements' : 'Overlaps'}</th>
+                  <th className="py-1.5 pr-3 font-semibold text-right">{lang === 'fr' ? 'Union estimée' : 'Union estimate'}</th>
+                  <th className="py-1.5 font-semibold text-right">Slivers</th>
+                </tr>
+              </thead>
+              <tbody>
+                {topo.levels.map((l) => (
+                  <tr key={l.levelId} className="border-b studio-border/60">
+                    <td className="py-1.5 pr-3 font-medium studio-ink">{levelLabel(l.levelId)}</td>
+                    <td className="py-1.5 pr-3 text-right font-mono">{l.zoneCount}</td>
+                    <td className="py-1.5 pr-3 text-right font-mono">{l.grossAreaM2.toFixed(1)} m²</td>
+                    <td className="py-1.5 pr-3 text-right font-mono">{l.overlapPairSumM2.toFixed(1)} m²</td>
+                    <td className="py-1.5 pr-3 text-right font-mono">{l.unionEstimateM2.toFixed(1)} m²</td>
+                    <td className="py-1.5 text-right font-mono">{l.sliverPairCount}</td>
+                  </tr>
+                ))}
+                {topo.levels.length === 0 && (
+                  <tr><td className="py-2 studio-ink-muted" colSpan={6}>{lang === 'fr' ? 'Aucune zone géoréférencée sur ce projet.' : 'No georeferenced zone in this project.'}</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {topo.overlaps.length > 0 && (
+            <div className="overflow-x-auto">
+              <div className="text-[10.5px] font-semibold studio-ink-muted uppercase tracking-wider mb-1">
+                {lang === 'fr' ? 'Recouvrements exacts (m²)' : 'Exact overlaps (m²)'}
+              </div>
+              <table className="w-full text-[11px]">
+                <tbody>
+                  {topo.overlaps.slice(0, 30).map((o) => (
+                    <tr key={`${o.zoneAId}|${o.zoneBId}`} className="border-b studio-border/60">
+                      <td className="py-1 pr-3 font-mono">{zoneCodeById.get(o.zoneAId) ?? o.zoneAId} × {zoneCodeById.get(o.zoneBId) ?? o.zoneBId}</td>
+                      <td className="py-1 pr-3 text-right font-mono">{o.overlapM2.toFixed(2)} m²</td>
+                      <td className="py-1 pr-3 text-right font-mono">{(o.pctOfSmaller * 100).toFixed(1)} %</td>
+                      <td className="py-1 text-right">
+                        {o.isSliver
+                          ? <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold">sliver</span>
+                          : <span className="px-1.5 py-0.5 rounded bg-red-500/15 text-red-700 dark:text-red-300 font-semibold">{lang === 'fr' ? 'à corriger' : 'fix'}</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {topo.overlaps.length > 30 && (
+                <div className="text-[10px] studio-ink-muted mt-1">… {topo.overlaps.length - 30} {lang === 'fr' ? 'de plus — export CSV complet ci-dessus.' : 'more — full list in the CSV export above.'}</div>
+              )}
+            </div>
+          )}
+
+          <div className="text-[10.5px] studio-ink-muted">
+            {lang === 'fr' ? 'Frontières partagées détectées : ' : 'Shared boundaries detected: '}
+            <span className="font-mono font-semibold studio-ink">{topo.sharedBoundaries.filter((s) => s.sharedLengthM >= 0.05).length}</span>
+            {lang === 'fr' ? ' paires de zones · l’union est estimée (exacte hors chevauchements triples).' : ' zone pairs · union is an estimate (exact unless triple overlaps exist).'}
+          </div>
         </div>
       </div>
     </div>

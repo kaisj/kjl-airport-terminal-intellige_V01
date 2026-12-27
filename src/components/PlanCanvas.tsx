@@ -61,6 +61,7 @@ import {
   vertexHandleHalfSize,
   type EditableZoneContour,
 } from '../engines/zoneEditor';
+import { analyzeTopoCoverage } from '../engines/topoTwinEngine';
 import { applyScenarioOverrides } from '../engines/scenarioEngine';
 import { analyzePassengerFlows } from '../engines/passengerFlowEngine';
 import { analyzeBhsSystem } from '../engines/bhsEngine';
@@ -115,7 +116,7 @@ export type CanvasTool =
   | 'draw-security-zone'
   | 'draw-flow-line'
   | 'place-vertical';
-export type SymbologyMode = 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP';
+export type SymbologyMode = 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP' | 'TOPO_COVERAGE';
 
 export interface SelectionTarget {
   kind: 'ZONE' | 'NODE' | 'SEGMENT' | 'EQUIPMENT' | 'ISSUE' | 'FLOW_LINE' | 'GEOMETRY';
@@ -477,6 +478,15 @@ export function PlanCanvas({
 
   const levelGeomsAll = useMemo(() => project.geometries.filter((g) => g.levelId === activeLevelId), [project.geometries, activeLevelId]);
   const levelZones = useMemo(() => project.zones.filter((z) => z.levelId === activeLevelId), [project.zones, activeLevelId]);
+  // TopoTwin (MVP) : rapport exact calculé seulement en symbologie Couverture.
+  const topoReport = useMemo(
+    () => (symbology === 'TOPO_COVERAGE' ? analyzeTopoCoverage(project, { levelId: activeLevelId }) : null),
+    [symbology, project, activeLevelId]
+  );
+  const topoStatusByZone = useMemo(
+    () => new Map((topoReport?.zoneStatus ?? []).map((s) => [s.zoneId, s])),
+    [topoReport]
+  );
   const levelNodes = useMemo(() => project.nodes.filter((n) => n.levelId === activeLevelId), [project.nodes, activeLevelId]);
   const levelSegments = useMemo(
     () => effective.segments.filter((s) => s.levelId === activeLevelId && !s.isVerticalTransition),
@@ -1389,6 +1399,12 @@ export function PlanCanvas({
       const col = heatColor(zl?.utilizationPct ?? null);
       return { fill: col, stroke: col, opacity: zl ? 0.42 : 0.14 };
     }
+    if (symbology === 'TOPO_COVERAGE') {
+      const ts = topoStatusByZone.get(z.id);
+      if (ts && ts.totalOverlapM2 > 0.01) return { fill: '#DC2626', stroke: '#B91C1C', opacity: 0.4 };
+      if (ts && ts.sharedBoundaryLengthM >= 0.05) return { fill: '#0F766E', stroke: '#115E59', opacity: 0.3 };
+      return { fill: '#10B981', stroke: '#059669', opacity: 0.2 };
+    }
     if (symbology === 'LOT') {
       const lot = lotById.get(z.lotId ?? '');
       const col = lot?.colorHex ?? '#94A3B8';
@@ -1707,6 +1723,39 @@ export function PlanCanvas({
                 </g>
               );
             })}
+          </g>
+        )}
+
+        {/* TopoTwin overlay : empreintes exactes des recouvrements + frontières partagées */}
+        {symbology === 'TOPO_COVERAGE' && topoReport && (
+          <g pointerEvents="none">
+            {topoReport.overlaps.flatMap((o) =>
+              o.polygons.map((poly, pi) => (
+                <path
+                  key={`topo-ovl-${o.zoneAId}-${o.zoneBId}-${pi}`}
+                  d={poly.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${(-p.y).toFixed(2)}`).join(' ') + ' Z'}
+                  fill="url(#kjl-security-hatch)"
+                  fillOpacity={0.9}
+                  stroke="#DC2626"
+                  strokeWidth={Math.max(0.3, vb.w * 0.004)}
+                  strokeDasharray={`${Math.max(0.6, vb.w * 0.012)} ${Math.max(0.4, vb.w * 0.008)}`}
+                />
+              ))
+            )}
+            {topoReport.sharedBoundaries
+              .filter((s) => s.segments.length > 0)
+              .flatMap((s, si) =>
+                s.segments.map(([p1, p2], pi) => (
+                  <line
+                    key={`topo-bnd-${s.zoneAId}-${s.zoneBId}-${si}-${pi}`}
+                    x1={p1.x} y1={-p1.y} x2={p2.x} y2={-p2.y}
+                    stroke="#0F766E"
+                    strokeWidth={Math.max(0.35, vb.w * 0.005)}
+                    strokeLinecap="round"
+                    opacity={0.95}
+                  />
+                ))
+              )}
           </g>
         )}
 
@@ -2559,6 +2608,7 @@ export function PlanCanvas({
                     <option value="HEATMAP">{lang === 'fr' ? 'Carte de chaleur' : 'Heatmap'}</option>
                     <option value="CONSTRUCTION_STATUS">{lang === 'fr' ? 'Statut chantier' : 'Construction Status'}</option>
                     <option value="CONSTRUCTION_PROGRESS">{lang === 'fr' ? 'Avancement %' : 'Progress %'}</option>
+                    <option value="TOPO_COVERAGE">{lang === 'fr' ? 'Couverture TopoTwin (exact)' : 'TopoTwin Coverage (exact)'}</option>
                   </select>
                 </div>
               </div>
@@ -2831,6 +2881,23 @@ export function PlanCanvas({
         </div>
       )}
 
+      {/* TopoTwin legend (exact coverage symbology) */}
+      {symbology === 'TOPO_COVERAGE' && topoReport && (
+        <div className="absolute left-3 bottom-10 z-20 rounded-xl border studio-border studio-glass shadow-lg px-3 py-2 text-[10.5px] studio-ink max-w-[86vw]">
+          <div className="font-display font-bold text-[11px] mb-1">
+            {lang === 'fr' ? 'Couverture TopoTwin — calcul exact des polygones' : 'TopoTwin Coverage — exact polygon math'}
+          </div>
+          <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+            <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-red-600/70 border border-red-700" />{lang === 'fr' ? 'Recouvrement exact' : 'Exact overlap'} ({topoReport.overlaps.length})</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-teal-700/70 border border-teal-800" />{lang === 'fr' ? 'Frontière partagée' : 'Shared boundary'} ({topoReport.sharedBoundaries.filter((s) => s.sharedLengthM >= 0.05).length})</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-emerald-500/50 border border-emerald-600" />{lang === 'fr' ? 'Couverture saine / isolée' : 'Clean / isolated'}</span>
+          </div>
+          <div className="font-mono text-[10px] studio-ink-muted mt-1">
+            {topoReport.levels.map((l) => `${Math.round(l.unionEstimateM2)} m² · ${l.overlapPairSumM2.toFixed(1)} m² overlap · ${l.sliverPairCount} sliver(s)`).join('  |  ')}
+          </div>
+        </div>
+      )}
+
       {/* Bottom Status Strip (Coordinates, Scale, Object Counts) */}
       <div className="absolute bottom-0 inset-x-0 h-7 px-3 border-t studio-border studio-glass flex items-center justify-between text-[10px] font-mono studio-ink-muted z-10">
         <div className="flex items-center gap-3">
@@ -2864,3 +2931,4 @@ export function PlanCanvas({
     </div>
   );
 }
+
