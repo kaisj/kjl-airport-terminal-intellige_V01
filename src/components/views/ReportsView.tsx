@@ -11,6 +11,7 @@ import {
   printSecurityComplianceReport,
 } from '../../engines/exportEngine';
 import { analyzeTopoCoverage } from '../../engines/topoTwinEngine';
+import { detectOpenings, openingCandidateMatchesStored } from '../../engines/openingEngine';
 import type { AirportProject, AppLanguage } from '../../schema/types';
 
 interface ReportsViewProps {
@@ -19,14 +20,18 @@ interface ReportsViewProps {
   activeScenarioId: string;
   svgRef: React.RefObject<SVGSVGElement | null>;
   lang: AppLanguage;
+  onRegisterOpenings?: () => void;
 }
 
-export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, lang }: ReportsViewProps) {
+export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, lang, onRegisterOpenings }: ReportsViewProps) {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [title, setTitle] = useState('Plan de Synthèse Opérationnelle & Zonage');
   const level = project.levels.find((l) => l.id === activeLevelId);
   const scenario = project.scenarios.find((s) => s.id === activeScenarioId);
   const topo = useMemo(() => analyzeTopoCoverage(project), [project]);
+  const topoOpenings = useMemo(() => detectOpenings(project, topo), [project, topo]);
+  const storedOpenings = project.openings ?? [];
+  const unmatchedOpenings = topoOpenings.filter((c) => !openingCandidateMatchesStored(c, storedOpenings));
   const zoneCodeById = useMemo(() => new Map(project.zones.map((z) => [z.id, z.code])), [project.zones]);
   const levelLabel = (levelId: string) => {
     const l = project.levels.find((x) => x.id === levelId);
@@ -51,6 +56,14 @@ export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, 
     lines.push('Zone A;Zone B;Niveau;Frontière partagée (m);Distance min (m)');
     for (const s of topo.sharedBoundaries) {
       lines.push([esc(zoneCodeById.get(s.zoneAId) ?? s.zoneAId), esc(zoneCodeById.get(s.zoneBId) ?? s.zoneBId), esc(levelLabel(s.levelId)), s.sharedLengthM.toFixed(2), s.minDistanceM.toFixed(2)].join(';'));
+    }
+    lines.push('');
+    lines.push('Ouvertures;Code;Type;Zone A;Zone B;Niveau;Largeur (m);Etat;Source;Confiance %');
+    for (const op of storedOpenings) {
+      lines.push(['ENREGISTREE', esc(op.code), esc(op.kind), esc(zoneCodeById.get(op.zoneAId) ?? op.zoneAId), esc(op.zoneBId ? (zoneCodeById.get(op.zoneBId) ?? op.zoneBId) : 'EXT'), esc(levelLabel(op.levelId)), op.widthMeters?.value ?? '', esc(op.state), esc(op.source), Math.round(op.confidence * 100)].join(';'));
+    }
+    for (const cand of unmatchedOpenings) {
+      lines.push(['DETECTEE', '', esc(cand.kind), esc(zoneCodeById.get(cand.zoneAId) ?? cand.zoneAId), esc(cand.zoneBId ? (zoneCodeById.get(cand.zoneBId) ?? cand.zoneBId) : 'EXT'), esc(levelLabel(cand.levelId)), cand.widthMeters.value ?? '', esc(cand.state), esc(cand.source), Math.round(cand.confidence * 100)].join(';'));
     }
     const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -226,6 +239,65 @@ export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, 
               )}
             </div>
           )}
+
+          <div className="border-t studio-border pt-3 space-y-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="text-[10.5px] font-semibold studio-ink-muted uppercase tracking-wider">
+                  {lang === 'fr' ? 'Ouvertures — portes, sas & passages entre zones' : 'Openings — doors, airlocks & passages between zones'}
+                </div>
+                <div className="text-[10.5px] studio-ink-muted mt-0.5">
+                  {storedOpenings.length} {lang === 'fr' ? 'enregistrée(s)' : 'registered'} · {unmatchedOpenings.length} {lang === 'fr' ? 'détectée(s) non enregistrée(s)' : 'detected, not yet registered'}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={!onRegisterOpenings || unmatchedOpenings.length === 0}
+                onClick={() => onRegisterOpenings?.()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 text-white text-[11px] font-semibold hover:bg-teal-600 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {lang === 'fr' ? 'Enregistrer les ouvertures détectées' : 'Register detected openings'}
+              </button>
+            </div>
+            {(storedOpenings.length > 0 || unmatchedOpenings.length > 0) ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px]">
+                  <tbody>
+                    {storedOpenings.map((op) => (
+                      <tr key={op.id} className="border-b studio-border/60">
+                        <td className="py-1 pr-3 font-mono font-semibold">{op.code}</td>
+                        <td className="py-1 pr-3">{op.kind}</td>
+                        <td className="py-1 pr-3 font-mono">{zoneCodeById.get(op.zoneAId) ?? op.zoneAId} ↔ {op.zoneBId ? (zoneCodeById.get(op.zoneBId) ?? op.zoneBId) : 'EXT'}</td>
+                        <td className="py-1 pr-3 text-right font-mono">{op.widthMeters?.value != null ? `${op.widthMeters.value.toFixed(2)} m` : '—'}</td>
+                        <td className="py-1 pr-3 font-mono text-[10px]">{op.source}</td>
+                        <td className="py-1 text-right">
+                          <span className="px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-700 dark:text-teal-300 font-semibold">{lang === 'fr' ? 'enregistrée' : 'registered'}</span>
+                        </td>
+                      </tr>
+                    ))}
+                    {unmatchedOpenings.slice(0, 30).map((cand, ci) => (
+                      <tr key={`cand-${cand.zoneAId}-${cand.zoneBId}-${ci}`} className="border-b studio-border/60">
+                        <td className="py-1 pr-3 font-mono text-amber-600 dark:text-amber-400">…</td>
+                        <td className="py-1 pr-3">{cand.kind}</td>
+                        <td className="py-1 pr-3 font-mono">{zoneCodeById.get(cand.zoneAId) ?? cand.zoneAId} ↔ {cand.zoneBId ? (zoneCodeById.get(cand.zoneBId) ?? cand.zoneBId) : 'EXT'}</td>
+                        <td className="py-1 pr-3 text-right font-mono">{cand.widthMeters.value != null ? `${cand.widthMeters.value.toFixed(2)} m` : '—'}</td>
+                        <td className="py-1 pr-3 font-mono text-[10px]">{cand.source} · {Math.round(cand.confidence * 100)}%</td>
+                        <td className="py-1 text-right">
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold">{lang === 'fr' ? 'détectée' : 'detected'}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-[11px] studio-ink-muted leading-relaxed">
+                {lang === 'fr'
+                  ? 'Aucune ouverture pour le moment : une ouverture est détectée quand un segment de circulation, un flux tracé ou un nœud de contrôle franchit/existe sur une frontière partagée entre deux zones.'
+                  : 'No opening yet: an opening is detected when a circulation segment, a drawn flow, or a checkpoint node crosses/sits on a shared boundary between two zones.'}
+              </p>
+            )}
+          </div>
 
           <div className="text-[10.5px] studio-ink-muted">
             {lang === 'fr' ? 'Frontières partagées détectées : ' : 'Shared boundaries detected: '}

@@ -47,6 +47,7 @@ import type {
   RawGeometry,
   ThemeMode,
   VerticalElementCategory,
+  Opening,
   Zone,
 } from '../schema/types';
 import { buildRouteGeometry, getSegmentPolyline } from '../engines/circulationEngine';
@@ -62,6 +63,7 @@ import {
   type EditableZoneContour,
 } from '../engines/zoneEditor';
 import { analyzeTopoCoverage } from '../engines/topoTwinEngine';
+import { detectOpenings, openingCandidateMatchesStored } from '../engines/openingEngine';
 import { applyScenarioOverrides } from '../engines/scenarioEngine';
 import { analyzePassengerFlows } from '../engines/passengerFlowEngine';
 import { analyzeBhsSystem } from '../engines/bhsEngine';
@@ -119,7 +121,7 @@ export type CanvasTool =
 export type SymbologyMode = 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP' | 'TOPO_COVERAGE';
 
 export interface SelectionTarget {
-  kind: 'ZONE' | 'NODE' | 'SEGMENT' | 'EQUIPMENT' | 'ISSUE' | 'FLOW_LINE' | 'GEOMETRY';
+  kind: 'ZONE' | 'NODE' | 'SEGMENT' | 'EQUIPMENT' | 'ISSUE' | 'FLOW_LINE' | 'GEOMETRY' | 'OPENING';
   id: string;
   multi?: boolean;
 }
@@ -486,6 +488,11 @@ export function PlanCanvas({
   const topoStatusByZone = useMemo(
     () => new Map((topoReport?.zoneStatus ?? []).map((s) => [s.zoneId, s])),
     [topoReport]
+  );
+  // Openings détectées (TopoTwin) : calculées seulement en symbologie Couverture.
+  const topoOpenings = useMemo(
+    () => (symbology === 'TOPO_COVERAGE' ? detectOpenings(project, topoReport ?? undefined) : null),
+    [symbology, project, topoReport]
   );
   const levelNodes = useMemo(() => project.nodes.filter((n) => n.levelId === activeLevelId), [project.nodes, activeLevelId]);
   const levelSegments = useMemo(
@@ -965,6 +972,10 @@ export function PlanCanvas({
         const g = geomById.get(t.id);
         const layer = g ? project.layers.find((l) => l.id === g.layerId) : undefined;
         return `${lang === 'fr' ? 'Géométrie CAD' : 'CAD geometry'}${layer ? ` · ${layer.name}` : ''}${g ? ` · ${g.entityType}` : ''}`;
+      }
+      case 'OPENING': {
+        const op = (project.openings ?? []).find((x) => x.id === t.id);
+        return op ? `${lang === 'fr' ? 'Ouverture' : 'Opening'} ${op.code}` : 'Opening';
       }
     }
   };
@@ -1756,6 +1767,82 @@ export function PlanCanvas({
                   />
                 ))
               )}
+            {/* Openings enregistrées : glyphes cliquables (édition dans l'inspecteur) */}
+            {(project.openings ?? [])
+              .filter((op) => op.levelId === activeLevelId)
+              .map((op: Opening) => {
+                const angle = op.angleRad ?? 0;
+                const half = Math.max(0.3, (op.widthMeters?.value ?? 1.2) / 2);
+                const dx = Math.cos(angle) * half;
+                const dy = Math.sin(angle) * half;
+                const tick = Math.max(0.7, vb.w * 0.008);
+                const px = -Math.sin(angle) * tick;
+                const py = Math.cos(angle) * tick;
+                const isSelOp = selectedIds.has(`OPENING:${op.id}`);
+                return (
+                  <g
+                    key={`topo-opening-${op.id}`}
+                    className="cursor-pointer"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelect({ kind: 'OPENING', id: op.id });
+                    }}
+                  >
+                    <line
+                      x1={op.position.x - dx} y1={-(op.position.y - dy)}
+                      x2={op.position.x + dx} y2={-(op.position.y + dy)}
+                      stroke="transparent"
+                      strokeWidth={Math.max(1.4, vb.w * 0.02)}
+                      pointerEvents="stroke"
+                    />
+                    <line
+                      x1={op.position.x - dx} y1={-(op.position.y - dy)}
+                      x2={op.position.x + dx} y2={-(op.position.y + dy)}
+                      stroke={isSelOp ? '#0284C7' : op.kind === 'SECURITY_CHECKPOINT' || op.kind === 'AIRLOCK_SAS' ? '#B91C1C' : '#0F766E'}
+                      strokeWidth={Math.max(0.55, vb.w * 0.0075)}
+                      strokeLinecap="round"
+                      pointerEvents="none"
+                    />
+                    <line
+                      x1={op.position.x - dx - px / 2} y1={-(op.position.y - dy - py / 2)}
+                      x2={op.position.x - dx + px / 2} y2={-(op.position.y - dy + py / 2)}
+                      stroke={isSelOp ? '#0284C7' : '#0F766E'}
+                      strokeWidth={Math.max(0.4, vb.w * 0.005)}
+                      strokeLinecap="round"
+                      pointerEvents="none"
+                    />
+                    <line
+                      x1={op.position.x + dx - px / 2} y1={-(op.position.y + dy - py / 2)}
+                      x2={op.position.x + dx + px / 2} y2={-(op.position.y + dy + py / 2)}
+                      stroke={isSelOp ? '#0284C7' : '#0F766E'}
+                      strokeWidth={Math.max(0.4, vb.w * 0.005)}
+                      strokeLinecap="round"
+                      pointerEvents="none"
+                    />
+                  </g>
+                );
+              })}
+            {/* Openings détectées non encore enregistrées : tirets ambre */}
+            {(topoOpenings ?? [])
+              .filter((cand) => !openingCandidateMatchesStored(cand, project.openings ?? []))
+              .map((cand, ci) => {
+                const angle = cand.angleRad ?? 0;
+                const half = Math.max(0.3, (cand.widthMeters.value ?? 1.2) / 2);
+                const dx = Math.cos(angle) * half;
+                const dy = Math.sin(angle) * half;
+                return (
+                  <line
+                    key={`topo-opening-cand-${cand.zoneAId}-${cand.zoneBId}-${ci}`}
+                    x1={cand.position.x - dx} y1={-(cand.position.y - dy)}
+                    x2={cand.position.x + dx} y2={-(cand.position.y + dy)}
+                    stroke="#D97706"
+                    strokeWidth={Math.max(0.45, vb.w * 0.006)}
+                    strokeDasharray={`${Math.max(0.5, vb.w * 0.01)} ${Math.max(0.35, vb.w * 0.007)}`}
+                    strokeLinecap="round"
+                    pointerEvents="none"
+                  />
+                );
+              })}
           </g>
         )}
 
@@ -2891,6 +2978,9 @@ export function PlanCanvas({
             <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-red-600/70 border border-red-700" />{lang === 'fr' ? 'Recouvrement exact' : 'Exact overlap'} ({topoReport.overlaps.length})</span>
             <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-teal-700/70 border border-teal-800" />{lang === 'fr' ? 'Frontière partagée' : 'Shared boundary'} ({topoReport.sharedBoundaries.filter((s) => s.sharedLengthM >= 0.05).length})</span>
             <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-emerald-500/50 border border-emerald-600" />{lang === 'fr' ? 'Couverture saine / isolée' : 'Clean / isolated'}</span>
+          </div>
+          <div className="font-mono text-[10px] studio-ink-muted mt-1">
+            {(project.openings ?? []).filter((op) => op.levelId === activeLevelId).length} {lang === 'fr' ? 'ouverture(s) enregistrée(s)' : 'registered opening(s)'} · {(topoOpenings ?? []).filter((cand) => !openingCandidateMatchesStored(cand, project.openings ?? [])).length} {lang === 'fr' ? 'détectée(s) (tirets ambre)' : 'detected (amber dashes)'} · {lang === 'fr' ? 'cliquer une ouverture pour l’éditer' : 'click an opening to edit it'}
           </div>
           <div className="font-mono text-[10px] studio-ink-muted mt-1">
             {topoReport.levels.map((l) => `${Math.round(l.unionEstimateM2)} m² · ${l.overlapPairSumM2.toFixed(1)} m² overlap · ${l.sliverPairCount} sliver(s)`).join('  |  ')}

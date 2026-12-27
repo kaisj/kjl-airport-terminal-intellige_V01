@@ -286,6 +286,51 @@ export interface Zone {
   updatedAt: string;
 }
 
+export type OpeningKind =
+  | 'DOOR'
+  | 'AIRLOCK_SAS'
+  | 'SECURITY_CHECKPOINT'
+  | 'BAGGAGE_PASS'
+  | 'VEHICLE_GATE'
+  | 'PASSAGE'
+  | 'UNKNOWN';
+
+export type OpeningDirection = 'BIDIRECTIONAL' | 'A_TO_B' | 'B_TO_A';
+export type OpeningState = 'OPEN' | 'CLOSED' | 'CONTROLLED' | 'UNKNOWN';
+export type OpeningSource =
+  | 'CIRCULATION_CROSSING'
+  | 'CHECKPOINT_NODE'
+  | 'FLOW_LINE_CROSSING'
+  | 'SHARED_BOUNDARY'
+  | 'MANUAL';
+
+/**
+ * Layer 2 (TopoTwin): a physical passage through the shared boundary between
+ * two zones (zoneBId null = exterior / hors zone). Width is epistemic: null
+ * when never declared — never invented from geometry alone.
+ */
+export interface Opening {
+  id: string;
+  code: string; // e.g. OP-01
+  name: string;
+  levelId: string;
+  zoneAId: string;
+  zoneBId: string | null;
+  kind: OpeningKind;
+  position: Point2D; // WCS meters, on the shared boundary
+  angleRad?: number; // shared-boundary direction at position (for glyphs)
+  widthMeters: MeasuredValue<number>;
+  requiredBadgeTier?: 'AIRSIDE_ALPHA' | 'AIRSIDE_BRAVO' | 'AIRSIDE_CHARLIE' | 'LANDSIDE_PUBLIC';
+  direction: OpeningDirection;
+  state: OpeningState;
+  source: OpeningSource;
+  confidence: number; // 0..1
+  evidenceFr?: string;
+  evidenceEn?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export type NodeType =
   | 'ENTRANCE'
   | 'EXIT'
@@ -813,6 +858,7 @@ export interface AirportProject {
   categories: Category[];
   functions: FunctionDef[];
   zones: Zone[];                     // Layer 2 (business refs)
+  openings?: Opening[];             // Layer 2 (TopoTwin passages, optional for legacy files)
   nodes: CirculationNode[];
   segments: CirculationSegment[];
   routes: Route[];

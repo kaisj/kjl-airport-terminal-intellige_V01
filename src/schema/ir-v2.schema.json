@@ -85,6 +85,19 @@
         }
       }
     },
+    "openings": {
+      "type": "array",
+      "description": "TopoTwin openings (doors/airlocks/passages on shared zone boundaries). Optional for legacy v2.0.0 files.",
+      "items": {
+        "type": "object",
+        "required": ["id", "code", "levelId", "zoneAId", "kind", "position", "confidence"],
+        "properties": {
+          "kind": { "enum": ["DOOR", "AIRLOCK_SAS", "SECURITY_CHECKPOINT", "BAGGAGE_PASS", "VEHICLE_GATE", "PASSAGE", "UNKNOWN"] },
+          "zoneBId": { "type": ["string", "null"] },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
     "scenarios": {
       "type": "array",
       "minItems": 1,

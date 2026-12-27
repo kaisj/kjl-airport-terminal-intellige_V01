@@ -12,6 +12,10 @@ import type {
   FlowArrowHead,
   FlowLineStyle,
   FlowRoutingMode,
+  Opening,
+  OpeningDirection,
+  OpeningKind,
+  OpeningState,
   ProgressRecord,
   TerminalFlowCategory,
   VerticalElementCategory,
@@ -51,6 +55,8 @@ interface RightInspectorDrawerProps {
   onDeleteEquipment: (id: string) => void;
   onUpdateFlowLine?: (id: string, patch: Partial<DrawnFlowLine>) => void;
   onDeleteFlowLine?: (id: string) => void;
+  onUpdateOpening?: (id: string, patch: Partial<Opening>) => void;
+  onDeleteOpening?: (id: string) => void;
   onJumpToLevel: (lvId: string) => void;
   domainFilter?: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
   onSetDomainFilter?: (next: 'ALL' | 'AIRSIDE' | 'LANDSIDE') => void;
@@ -214,7 +220,7 @@ function MandatorySecurityBadgeCard({
 export function RightInspectorDrawer({
   project, selectedTargets, onClose, onUpdateZone, onDeleteZone, onUpdateProgress,
   onUpdateNode, onUpdateSegment, onUpdateEquipment, onDeleteEquipment,
-  onUpdateFlowLine, onDeleteFlowLine, onJumpToLevel,
+  onUpdateFlowLine, onDeleteFlowLine, onUpdateOpening, onDeleteOpening, onJumpToLevel,
   domainFilter = 'ALL', onSetDomainFilter, showZoneRestrictions = true, onToggleZoneRestrictions,
   lang,
 }: RightInspectorDrawerProps) {
@@ -328,6 +334,7 @@ export function RightInspectorDrawer({
       FLOW_LINE: fr ? 'Flux' : 'Flow lines',
       ISSUE: fr ? 'Anomalies' : 'Issues',
       GEOMETRY: fr ? 'Géométries CAD' : 'CAD geometries',
+      OPENING: fr ? 'Ouvertures' : 'Openings',
     };
     const describe = (t: SelectionTarget): string => {
       switch (t.kind) {
@@ -342,6 +349,7 @@ export function RightInspectorDrawer({
           const layer = g ? project.layers.find((l) => l.id === g.layerId) : undefined;
           return `${layer?.name ?? 'CAD'} · ${g?.entityType ?? ''}`;
         }
+        case 'OPENING': return (project.openings ?? []).find((o) => o.id === t.id)?.code ?? t.id;
       }
     };
     const kinds = Object.keys(kindLabel) as SelectionTarget['kind'][];
@@ -1200,6 +1208,143 @@ export function RightInspectorDrawer({
               </div>
             ))}
           </dl>
+        </div>
+      </aside>
+    );
+  }
+
+  // OPENING (TopoTwin : porte / sas / passage entre deux zones)
+  if (primary.kind === 'OPENING') {
+    const op = (project.openings ?? []).find((x) => x.id === primary.id);
+    if (!op || !onUpdateOpening) return null;
+    const zoneA = project.zones.find((z) => z.id === op.zoneAId);
+    const zoneB = op.zoneBId ? project.zones.find((z) => z.id === op.zoneBId) : undefined;
+    const level = project.levels.find((l) => l.id === op.levelId);
+    const kindLabels: Array<{ id: OpeningKind; fr: string; en: string }> = [
+      { id: 'DOOR', fr: 'Porte', en: 'Door' },
+      { id: 'AIRLOCK_SAS', fr: 'Sas (airlock)', en: 'Airlock (sas)' },
+      { id: 'SECURITY_CHECKPOINT', fr: 'Point de contrôle sûreté', en: 'Security checkpoint' },
+      { id: 'BAGGAGE_PASS', fr: 'Passe-bagages', en: 'Baggage pass' },
+      { id: 'VEHICLE_GATE', fr: 'Portail véhicule', en: 'Vehicle gate' },
+      { id: 'PASSAGE', fr: 'Passage', en: 'Passage' },
+      { id: 'UNKNOWN', fr: 'Non qualifié', en: 'Unqualified' },
+    ];
+    const rows: Array<[string, string]> = [
+      [lang === 'fr' ? 'Zone A' : 'Zone A', zoneA ? `${zoneA.code} — ${zoneA.name}` : op.zoneAId],
+      [lang === 'fr' ? 'Zone B' : 'Zone B', zoneB ? `${zoneB.code} — ${zoneB.name}` : op.zoneBId === null ? (lang === 'fr' ? 'Extérieur' : 'Outside') : op.zoneBId],
+      [lang === 'fr' ? 'Niveau' : 'Level', level ? `${level.code} — ${level.name}` : op.levelId],
+      [lang === 'fr' ? 'Position' : 'Position', `X ${op.position.x.toFixed(2)} · Y ${op.position.y.toFixed(2)} m`],
+      [lang === 'fr' ? 'Source' : 'Source', op.source],
+      [lang === 'fr' ? 'Confiance' : 'Confidence', `${Math.round(op.confidence * 100)} %`],
+    ];
+    return (
+      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+        <div className="px-4 py-3 border-b studio-border flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-mono text-xs font-bold studio-ink flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-teal-600" />
+              {op.code}
+            </div>
+            <div className="text-[10px] studio-ink-muted truncate">{op.name}</div>
+          </div>
+          <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+          <div>
+            <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Nom' : 'Name'}</label>
+            <input value={op.name} onChange={(e) => onUpdateOpening(op.id, { name: e.target.value })} className="studio-input w-full px-2.5 py-1.5" />
+          </div>
+          <div>
+            <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Type d’ouverture' : 'Opening type'}</label>
+            <select value={op.kind} onChange={(e) => onUpdateOpening(op.id, { kind: e.target.value as OpeningKind })} className="studio-input w-full px-2 py-1.5 text-[11px]">
+              {kindLabels.map((k) => <option key={k.id} value={k.id}>{lang === 'fr' ? k.fr : k.en}</option>)}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Largeur libre (m)' : 'Clear width (m)'}</label>
+              <input
+                type="number" min="0" step="0.1"
+                value={op.widthMeters?.value ?? ''}
+                placeholder={lang === 'fr' ? 'Non renseignée' : 'Not set'}
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  const value = raw === '' ? null : Number.parseFloat(raw);
+                  onUpdateOpening(op.id, {
+                    widthMeters: {
+                      value: value !== null && Number.isFinite(value) && value >= 0 ? value : null,
+                      unit: 'm', dataSource: 'USER_INPUT', isEstimate: false,
+                    },
+                  });
+                }}
+                className="studio-input w-full px-2.5 py-1.5 font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'État' : 'State'}</label>
+              <select value={op.state} onChange={(e) => onUpdateOpening(op.id, { state: e.target.value as OpeningState })} className="studio-input w-full px-2 py-1.5 text-[11px]">
+                <option value="UNKNOWN">{lang === 'fr' ? 'Inconnu' : 'Unknown'}</option>
+                <option value="OPEN">{lang === 'fr' ? 'Ouvert' : 'Open'}</option>
+                <option value="CLOSED">{lang === 'fr' ? 'Fermé' : 'Closed'}</option>
+                <option value="CONTROLLED">{lang === 'fr' ? 'Contrôlé' : 'Controlled'}</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Direction' : 'Direction'}</label>
+              <select value={op.direction} onChange={(e) => onUpdateOpening(op.id, { direction: e.target.value as OpeningDirection })} className="studio-input w-full px-2 py-1.5 text-[11px]">
+                <option value="BIDIRECTIONAL">{lang === 'fr' ? 'Bidirectionnel' : 'Bidirectional'}</option>
+                <option value="A_TO_B">A → B</option>
+                <option value="B_TO_A">B → A</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Badge requis' : 'Required badge'}</label>
+              <select
+                value={op.requiredBadgeTier ?? ''}
+                onChange={(e) => onUpdateOpening(op.id, { requiredBadgeTier: e.target.value === '' ? undefined : e.target.value as Opening['requiredBadgeTier'] })}
+                className="studio-input w-full px-2 py-1.5 text-[11px]"
+              >
+                <option value="">{lang === 'fr' ? 'Dérivé des zones' : 'Derived from zones'}</option>
+                <option value="AIRSIDE_ALPHA">Alpha</option>
+                <option value="AIRSIDE_BRAVO">Bravo</option>
+                <option value="AIRSIDE_CHARLIE">Charlie</option>
+                <option value="LANDSIDE_PUBLIC">Public</option>
+              </select>
+            </div>
+          </div>
+
+          <dl className="space-y-1.5">
+            {rows.map(([label, value]) => (
+              <div key={label} className="flex items-start justify-between gap-3 rounded-lg border studio-border studio-surface-alt px-2.5 py-1.5">
+                <dt className="text-[10px] font-semibold uppercase tracking-wide studio-ink-muted shrink-0">{label}</dt>
+                <dd className="font-mono text-[11px] studio-ink text-right break-words">{value}</dd>
+              </div>
+            ))}
+          </dl>
+
+          {(op.evidenceFr || op.evidenceEn) && (
+            <div className="rounded-lg border border-teal-500/30 bg-teal-500/10 px-2.5 py-2 text-[11px] leading-relaxed studio-ink-2">
+              {lang === 'fr' ? (op.evidenceFr ?? op.evidenceEn) : (op.evidenceEn ?? op.evidenceFr)}
+            </div>
+          )}
+
+          {onDeleteOpening && (
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm(lang === 'fr' ? `Supprimer l’ouverture ${op.code} ?` : `Delete opening ${op.code}?`)) {
+                  onDeleteOpening(op.id);
+                }
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-red-500/40 text-red-600 dark:text-red-400 text-[11px] font-semibold hover:bg-red-500/10 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {lang === 'fr' ? 'Supprimer l’ouverture' : 'Delete opening'}
+            </button>
+          )}
         </div>
       </aside>
     );

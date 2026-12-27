@@ -486,7 +486,7 @@ export function ringsMinDistanceM(A: TopoRing[], B: TopoRing[]): number {
 // Polyline traversal (exact interior hit)
 // ---------------------------------------------------------------------------
 
-function pointInsideRings(p: Point2D, rings: TopoRing[]): boolean {
+export function pointInsideRings(p: Point2D, rings: TopoRing[]): boolean {
   let inOuter = false;
   for (const r of rings) {
     if (r.sign === 1 && pointInPolygon(p, r.points)) inOuter = true;
@@ -754,4 +754,54 @@ export function analyzeTopoCoverage(project: AirportProject, options: TopoCovera
     zoneStatus: entries.map((e) => statusById.get(e.zone.id)!),
     levels,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Small exported geometry helpers (Openings engine & canvas glyphs)
+// ---------------------------------------------------------------------------
+
+/** Closest point to `p` on segment a→b. */
+export function closestPointOnSegment(p: Point2D, a: Point2D, b: Point2D): Point2D {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 <= PARAM_TOL) return { x: a.x, y: a.y };
+  let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return { x: a.x + t * dx, y: a.y + t * dy };
+}
+
+/** Distance from a point to a segment (meters). */
+export function pointToSegmentDistanceM(p: Point2D, a: Point2D, b: Point2D): number {
+  return pointSegDistance(p, a, b);
+}
+
+/** Minimum distance from a point to any ring outline (meters); Infinity when no rings. */
+export function ringsOutlineDistanceM(p: Point2D, rings: TopoRing[]): number {
+  let best = Infinity;
+  for (const r of rings) {
+    for (let i = 0; i < r.points.length; i++) {
+      const d = pointSegDistance(p, r.points[i], r.points[(i + 1) % r.points.length]);
+      if (d < best) best = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * First intersection point of segments a→b and c→d (crossing, touch, or the
+ * nearest end of a collinear overlap), or null when they do not meet.
+ */
+export function segmentIntersectionPoint(a1: Point2D, a2: Point2D, b1: Point2D, b2: Point2D): Point2D | null {
+  const ts: number[] = [];
+  splitParams(a1, a2, b1, b2, ts);
+  if (ts.length > 0) {
+    const t = Math.min(...ts);
+    return { x: a1.x + (a2.x - a1.x) * t, y: a1.y + (a2.y - a1.y) * t };
+  }
+  const overlap = collinearOverlap(a1, a2, b1, b2, 0.02);
+  if (overlap) {
+    return { x: (overlap.from.x + overlap.to.x) / 2, y: (overlap.from.y + overlap.to.y) / 2 };
+  }
+  return null;
 }
