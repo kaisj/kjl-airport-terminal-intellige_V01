@@ -6,7 +6,7 @@ Fonctionnalites :
   2. verify_bundle_dir(path)     : verifie un vrai dossier .bundle sur disque (XML, GUID, SeriesMin/Max, DLLs, fuites, SHA-256).
   3. verify_live_bridge(...)     : execute 12 vraies sondes TCP/HTTP sur 127.0.0.1:<port> (rejette simulated=true,
                                    verifie l'echo nonce, selftest, pipeline dry-run, 400/401/404, CORS, concurrence).
-  4. run_csharp_tests(repo_root) : execute reellement `dotnet run --project autocad_plugin/KJLAutomationStudioBridge.Tests`.
+  4. run_csharp_tests(repo_root) : execute reellement `dotnet run --project autocad-bridge/KJLAutomationStudioBridge.Tests`.
 
 CLI :
   python backend/bridge_verifier.py --port 5280
@@ -538,7 +538,7 @@ def run_csharp_tests(repo_root: str | Path, timeout: int = 120) -> dict[str, Any
     dotnet = shutil.which("dotnet")
     if not dotnet:
         return {"ok": False, "available": False, "error": "dotnet CLI introuvable sur cette machine. Installez .NET SDK 8.0 ou 10.0."}
-    proj = Path(repo_root) / "autocad_plugin" / "KJLAutomationStudioBridge.Tests" / "KJLAutomationStudioBridge.Tests.csproj"
+    proj = Path(repo_root) / "autocad-bridge" / "KJLAutomationStudioBridge.Tests" / "KJLAutomationStudioBridge.Tests.csproj"
     if not proj.is_file():
         return {"ok": False, "available": True, "error": f"Projet de test introuvable : {proj}"}
 

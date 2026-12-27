@@ -41,3 +41,35 @@ describe('package.json scripts (Bridge deploy)', () => {
     }
   });
 });
+
+/**
+ * Garde-fou chemins Bridge : les sources C# vivent dans autocad-bridge/
+ * (pas autocad_plugin/). Un mauvais chemin ici fait échouer le déploiement
+ * avec MSB1009 (« le fichier projet n'existe pas ») alors qu'AutoCAD est
+ * bien installé — vérifié le 27/12/2026 sur le PC Windows de l'utilisateur.
+ */
+describe('Bridge script paths (autocad-bridge)', () => {
+  const scriptFiles = [
+    'scripts/Build-Verify-Deploy-Bridge.ps1',
+    'scripts/deploy-plugin.mjs',
+    'scripts/Verify-Bridge-Live.ps1',
+    'backend/autocad_inventory.py',
+    'backend/bridge_verifier.py',
+  ];
+
+  it.each(scriptFiles)('%s does not reference the legacy autocad_plugin folder', (file) => {
+    const content = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    expect(content).not.toContain('autocad_plugin');
+  });
+
+  it('keeps the Bridge projects the scripts build/test at their real paths', () => {
+    const realPaths = [
+      'autocad-bridge/KJLAutomationStudioBridge/KJLAutomationStudioBridge.csproj',
+      'autocad-bridge/KJLAutomationStudioBridge.Tests/KJLAutomationStudioBridge.Tests.csproj',
+      'autocad-bridge/KJLAutomationStudioBridge/Tests/selftest.scr',
+    ];
+    for (const p of realPaths) {
+      expect(existsSync(new URL(`../${p}`, import.meta.url)), `${p} should exist`).toBe(true);
+    }
+  });
+});

@@ -64,7 +64,7 @@ function Invoke-RawHttp([string]$Method, [string]$Path, [string]$Body = $null, [
 
 # 1. Tests C# d'integration TCP/HTTP (optionnel)
 if ($RunCSharpTests) {
-  $testProj = Join-Path $RepoRoot 'autocad_plugin\KJLAutomationStudioBridge.Tests\KJLAutomationStudioBridge.Tests.csproj'
+  $testProj = Join-Path $RepoRoot 'autocad-bridge\KJLAutomationStudioBridge.Tests\KJLAutomationStudioBridge.Tests.csproj'
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
   if (-not $dotnet) {
@@ -137,7 +137,7 @@ if ($h.Status -eq 200 -and $checks[-1].status -eq 'pass') {
 # 3. Smoke test reel accoreconsole.exe si fourni
 if ($DllPath -and (Test-Path $DllPath) -and $AcCoreConsole -and (Test-Path $AcCoreConsole)) {
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  $tpl = Get-Content (Join-Path $RepoRoot 'autocad_plugin\KJLAutomationStudioBridge\Tests\selftest.scr') -Raw
+  $tpl = Get-Content (Join-Path $RepoRoot 'autocad-bridge\KJLAutomationStudioBridge\Tests\selftest.scr') -Raw
   $tmpScr = Join-Path $env:TEMP "kjl_autostudio_selftest_$([Guid]::NewGuid().ToString('N')).scr"
   ($tpl -replace '\{\{DLL_PATH\}\}', ($DllPath -replace '\\','/')) | Set-Content -Path $tmpScr -Encoding ASCII
   try {
