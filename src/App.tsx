@@ -40,6 +40,13 @@ import {
 } from './engines/airsideSecurityEngine';
 import { computeSegmentLength } from './engines/circulationEngine';
 import type { DxfImportResult } from './engines/dxfParser';
+import { exportProjectJson } from './engines/exportEngine';
+import {
+  createBlankProject,
+  parseProjectFile,
+  saveProjectToLibrary,
+  type ProjectLibrarySummary,
+} from './engines/projectFileManager';
 import { duplicateScenario } from './engines/scenarioEngine';
 import {
   loadSavedProject,
@@ -58,6 +65,7 @@ import {
 } from './engines/zoneIntelligenceEngine';
 import { DxfImportWizardModal } from './components/DxfImportWizardModal';
 import { ImportDrawingModal, type PrefilledDrawingFile } from './components/ImportDrawingModal';
+import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { GuidedTour } from './components/GuidedTour';
 import { HelpCenter } from './components/HelpCenter';
 import { LeftContextDrawer } from './components/LeftContextDrawer';
@@ -137,6 +145,7 @@ export default function App() {
   const [tourOpen, setTourOpen] = useState(false);
   const [dxfWizardOpen, setDxfWizardOpen] = useState(false);
   const [importDrawingOpen, setImportDrawingOpen] = useState(false);
+  const [projectManagerOpen, setProjectManagerOpen] = useState(false);
   const [dxfPrefill, setDxfPrefill] = useState<{ fileName: string; content: string; nonce: number } | null>(null);
   const [themeId, setThemeId] = useState<string>(() => loadSavedThemeId());
   const [overviewMode, setOverviewMode] = useState<'dashboard' | 'plan'>('dashboard');
@@ -889,17 +898,57 @@ export default function App() {
     showToast(`DXF importé : ${result.geometries.length} entités${autoDetectZones ? ' + zones détectées' : ''}.`);
   };
 
-  const handleImportProjectJson = (jsonText: string) => {
+  // === Gestionnaire de projets fichiers (nouveau / enregistrer / ouvrir) ===
+  // Point d'entrée unique d'ouverture : recalcule la validation, réinitialise
+  // undo/sélection et choisit un niveau/scénario valides. L'autosave navigateur
+  // (useEffect saveProject) persiste ensuite automatiquement le projet ouvert.
+  const applyOpenedProject = useCallback((opened: AirportProject) => {
+    const firstScenarioId = opened.scenarios[0]?.id ?? '';
+    setProject({ ...opened, validationIssues: runProjectValidation(opened, firstScenarioId) });
+    setActiveLevelId(opened.levels.find((l) => l.code === 'L1')?.id ?? opened.levels[0]?.id ?? '');
+    setActiveScenarioId(firstScenarioId);
+    setUndoStack([]);
+    setRedoStack([]);
+    setSelectedTargets([]);
+  }, []);
+
+  const handleCreateNewProject = useCallback((name: string) => {
+    const fresh = createBlankProject(name);
+    applyOpenedProject(fresh);
+    toastBus.push('success', 'Nouveau projet créé', `« ${fresh.name} » — vierge, prêt pour vos imports DWG/DXF (aucun Bridge requis).`);
+  }, [applyOpenedProject]);
+
+  const handleOpenManagedProject = useCallback((opened: AirportProject, sourceLabel: string) => {
+    applyOpenedProject(opened);
+    toastBus.push('success', 'Projet ouvert', `${opened.name} (${sourceLabel})`);
+  }, [applyOpenedProject]);
+
+  const handleSaveProjectToLibrary = useCallback((name: string): ProjectLibrarySummary => {
+    return saveProjectToLibrary(projectRef.current, undefined, { name });
+  }, []);
+
+  const handleQuickSaveProject = useCallback(() => {
     try {
-      const parsed = JSON.parse(jsonText) as AirportProject;
-      if (parsed.schemaVersion !== '2.0.0') throw new Error('Version de schéma non reconnue (attendu 2.0.0).');
-      setProject(parsed);
-      setActiveLevelId(parsed.levels[0]?.id ?? '');
-      setActiveScenarioId(parsed.scenarios[0]?.id ?? '');
-      showToast(`Projet JSON importé : ${parsed.name}.`);
+      const summary = handleSaveProjectToLibrary(projectRef.current.name);
+      toastBus.push('success', 'Projet enregistré (bibliothèque locale)', `« ${summary.name} » — ${summary.zoneCount} zones, ${summary.levelCount} niveaux.`);
     } catch (err) {
-      showToast(`Erreur import JSON : ${(err as Error).message}`);
+      toastBus.push('error', 'Enregistrement impossible', (err as Error).message);
     }
+  }, [handleSaveProjectToLibrary]);
+
+  const handleExportCurrentProjectJson = useCallback(() => {
+    exportProjectJson(projectRef.current);
+    toastBus.push('success', 'Projet exporté (.json)', projectRef.current.name);
+  }, []);
+
+  const handleImportProjectJson = (jsonText: string) => {
+    const parsed = parseProjectFile(jsonText);
+    if (!parsed.ok) {
+      showToast(`Erreur import JSON : ${parsed.error}`);
+      return;
+    }
+    applyOpenedProject(parsed.project);
+    showToast(`Projet JSON importé : ${parsed.project.name}.`);
   };
 
   const handleDuplicateScenario = (srcId: string) => {
@@ -1145,6 +1194,9 @@ export default function App() {
         onLaunchBridgeVersion={handleLaunchBridgeVersion}
         onSimulateCadToApp={handleSimulateCadToApp}
         onOpenPlansManager={() => setActiveModule('plans')}
+        onOpenProjectManager={() => setProjectManagerOpen(true)}
+        onQuickSaveProject={handleQuickSaveProject}
+        onExportProjectJson={handleExportCurrentProjectJson}
         openIssuesCount={openIssues.length}
         criticalIssuesCount={criticalCount}
         onToggleValidation={() => setValidationOpen((v) => !v)}
@@ -1408,6 +1460,19 @@ export default function App() {
         onLocate={handleLocateIssue}
         onUpdateStatus={handleUpdateIssueStatus}
         lang={ui.language}
+      />
+
+      <ProjectManagerModal
+        open={projectManagerOpen}
+        onClose={() => setProjectManagerOpen(false)}
+        lang={ui.language}
+        project={project}
+        bridgeConnected={bridgeConnected}
+        simulationMode={Boolean(bridgeSnapshot?.simulationMode)}
+        onToggleSimulation={handleToggleBridgeSim}
+        onCreateNew={handleCreateNewProject}
+        onOpenProject={handleOpenManagedProject}
+        onSaveToLibrary={handleSaveProjectToLibrary}
       />
 
       <ImportDrawingModal
