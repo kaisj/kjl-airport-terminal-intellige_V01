@@ -24,12 +24,22 @@ Le serveur démarre simultanément l’interface web et le hub bridge REST/WebSo
 - `npm run dev` : lance le Studio + Hub Bridge WebSocket sur le port dynamique.
 - `npm run build` : compile le build de production dans `dist/`.
 - `npm run lint` : vérification TypeScript (`tsc --noEmit`).
-- `npm test` : suite de tests unitaires Vitest (55 tests, dont le flux Import Drawing DWG via Bridge et la garde des scripts/chemins du Bridge).
+- `npm test` : suite de tests unitaires Vitest (67 tests, dont le flux Import Drawing DWG via Bridge, les scripts/chemins du Bridge et la gestion de projets fichiers).
 - `npm run zip` : empaquetage archive ZIP.
 - `npm run deploy:plugin` : compile, vérifie (10 gates) et déploie le Bridge AutoCAD (Windows + AutoCAD requis ; options transmises après `--`, ex. `npm run deploy:plugin -- --targets 2026 --verify-only`). Équivalent : `scripts/deploy-bridge.bat`.
 - `npm run deploy:plugin:tests` : tests C# TCP/HTTP du plugin (`dotnet` requis).
 - `npm run plugin:verify-live` : 12 sondes HTTP réelles contre le Bridge (`--port 5280` par défaut côté script).
 - `npm run plugin:inventory` : inventaire des AutoCAD installés et des conflits de plugins.
+
+## Gestion de projets fichiers (hors-ligne)
+
+Menu **Projet** dans la barre supérieure (ou gestionnaire complet) :
+
+- **Nouveau projet** : projet vierge valide (niveau L0 vide, catalogues métiers par défaut, scénario BASE verrouillé), prêt pour un import DWG/DXF réel.
+- **Enregistrer** : copie nommée dans la **bibliothèque locale** du navigateur (rouvrable/supprimable depuis le gestionnaire) et/ou **fichier `.json` v2.0** exporté (archivage/partage, réouvrable sur un autre poste). L’**autosauvegarde navigateur** reste toujours active : le projet en cours est restauré au rechargement.
+- **Ouvrir** : depuis la bibliothèque locale ou un fichier `.json` v2.0 (validation + normalisation à l’import ; confirmation demandée avant de remplacer un projet réel en cours).
+
+Aucune de ces opérations n’exige le Bridge AutoCAD. **Sans Bridge**, le gestionnaire propose le mode **DEMO SIMULATION** (clairement étiqueté) pour tester projets, plans et imports sans AutoCAD ; avec un Bridge réel connecté, les DWG restent importables/synchronisables via le bouton **Import Drawing (DWG & DXF)**.
 
 ## Connexion AutoCAD réelle (Windows)
 

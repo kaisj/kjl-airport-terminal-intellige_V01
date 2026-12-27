@@ -7,7 +7,9 @@ import {
   Car,
   ChevronDown,
   FileDown,
+  FileJson,
   FolderKanban,
+  FolderOpen,
   GitBranch,
   HardHat,
   HelpCircle,
@@ -21,6 +23,7 @@ import {
   PlaneTakeoff,
   Plus,
   Redo2,
+  Save,
   Settings2,
   Shield,
   Truck,
@@ -71,6 +74,9 @@ interface TopCommandBarProps {
   onLaunchBridgeVersion: (version: InstalledCadVersion) => void;
   onSimulateCadToApp: () => void;
   onOpenPlansManager: () => void;
+  onOpenProjectManager: () => void;
+  onQuickSaveProject: () => void;
+  onExportProjectJson: () => void;
   openIssuesCount: number;
   criticalIssuesCount: number;
   onToggleValidation: () => void;
@@ -103,6 +109,7 @@ export function TopCommandBar({
   activeScenario, onSelectScenario,
   bridgeSnapshot, wsConnected, scanningBridge, switchingSessionId, launchingVersionId,
   onScanBridge, onToggleBridgeSim, onSwitchBridgeSession, onLaunchBridgeVersion, onSimulateCadToApp, onOpenPlansManager,
+  onOpenProjectManager, onQuickSaveProject, onExportProjectJson,
   openIssuesCount, criticalIssuesCount, onToggleValidation, onToggleHelp,
   lang, onChangeLang, themeId, onSelectTheme,
   leftOpen, onToggleLeft, rightOpen, onToggleRight,
@@ -111,6 +118,7 @@ export function TopCommandBar({
   onToggleDomainFilter, onSetDomainFilter, onSetBadgeTierFilter,
 }: TopCommandBarProps) {
   const [scnMenuOpen, setScnMenuOpen] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const sortedLevels = [...project.levels].sort((a, b) => a.order - b.order);
   const catById = new Map(project.categories.map((c) => [c.id, c]));
   const activeZones = project.zones.filter((z) => z.levelId === activeLevelId);
@@ -164,6 +172,62 @@ export function TopCommandBar({
             · {lang === 'fr' ? 'DÉMO' : 'DEMO'}
           </span>
         )}
+
+        {/* Menu Projet : créer / enregistrer / ouvrir (fichier + bibliothèque locale) */}
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setProjectMenuOpen((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={projectMenuOpen}
+            title={`${project.name} — ${lang === 'fr' ? 'Gestion des projets (nouveau, enregistrer, ouvrir)' : 'Project management (new, save, open)'}`}
+            className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-md border studio-border studio-surface-alt studio-ink hover:border-[var(--accent)] transition-colors cursor-pointer max-w-44"
+          >
+            <FolderKanban className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span className="text-[11px] font-semibold truncate">{project.name}</span>
+            <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${projectMenuOpen ? 'rotate-180' : ''}`} />
+          </button>
+          {projectMenuOpen && (
+            <>
+              <button type="button" aria-label={lang === 'fr' ? 'Fermer le menu projet' : 'Close project menu'} className="fixed inset-0 z-10 cursor-default" onClick={() => setProjectMenuOpen(false)} />
+              <div role="menu" className="absolute left-0 top-full mt-1.5 z-20 w-72 rounded-xl border studio-border studio-surface shadow-xl p-1.5 space-y-0.5">
+                <button
+                  type="button" role="menuitem"
+                  onClick={() => { setProjectMenuOpen(false); onOpenProjectManager(); }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-[11.5px] font-medium studio-ink hover:bg-slate-500/10 cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  <span>
+                    {lang === 'fr' ? 'Gestionnaire de projets…' : 'Project manager…'}
+                    <span className="block text-[10px] studio-ink-muted font-normal">{lang === 'fr' ? 'Nouveau · bibliothèque locale · fichier .json' : 'New · local library · .json file'}</span>
+                  </span>
+                </button>
+                <button
+                  type="button" role="menuitem"
+                  onClick={() => { setProjectMenuOpen(false); onQuickSaveProject(); }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-[11.5px] font-medium studio-ink hover:bg-slate-500/10 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>
+                    {lang === 'fr' ? 'Enregistrer dans la bibliothèque locale' : 'Save to local library'}
+                    <span className="block text-[10px] studio-ink-muted font-normal">{lang === 'fr' ? 'Copie nommée du projet en cours (autosave navigateur inclus)' : 'Named copy of the current project (browser autosave included)'}</span>
+                  </span>
+                </button>
+                <button
+                  type="button" role="menuitem"
+                  onClick={() => { setProjectMenuOpen(false); onExportProjectJson(); }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-[11.5px] font-medium studio-ink hover:bg-slate-500/10 cursor-pointer"
+                >
+                  <FileJson className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>
+                    {lang === 'fr' ? 'Exporter le projet (.json)' : 'Export project (.json)'}
+                    <span className="block text-[10px] studio-ink-muted font-normal">{lang === 'fr' ? 'Fichier v2.0 réouvrable ici ou sur un autre poste' : 'v2.0 file, reopenable here or on another workstation'}</span>
+                  </span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Center: Multi-Level Floor Switcher + Scenario Selector */}
