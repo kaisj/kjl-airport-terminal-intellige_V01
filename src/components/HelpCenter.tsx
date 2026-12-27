@@ -26,12 +26,12 @@ const MODULE_GUIDES: Partial<Record<ModuleId, { fr: string[]; en: string[] }>> =
   plans: {
     fr: [
       'Le bridge démarre automatiquement avec npm run dev sur le port dynamique de l’application (REST + WebSocket).',
-      'Scannez les instances locales (ports 5080–5085 / 5280–5285) ou activez DEMO SIMULATION pour tester le basculement multi-versions.',
+      'Scannez les instances locales (ports 5280–5295) ou activez DEMO SIMULATION pour tester le basculement multi-versions.',
       'Importez des fichiers DXF multi-niveaux (un par étage ou découpés par calques) sans jamais altérer le DWG d’origine.',
     ],
     en: [
       'The bridge starts automatically with npm run dev on the dynamic app port (REST + WebSocket).',
-      'Scan local loopback ports (5080–5085 / 5280–5285) or enable DEMO SIMULATION to test multi-version switching.',
+      'Scan local loopback ports (5280–5295) or enable DEMO SIMULATION to test multi-version switching.',
       'Import multi-level DXF files without ever modifying the source DWG.',
     ],
   },

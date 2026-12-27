@@ -680,11 +680,15 @@ async function runWindowsPythonInventory(): Promise<{ installed: InstalledCadVer
   return new Promise((resolve) => {
     const py = spawn('python', [scriptPath, '--json'], { windowsHide: true });
     let stdout = '';
+    const MAX_STDOUT = 2 * 1024 * 1024;
     const timer = setTimeout(() => {
       try { py.kill(); } catch { /* ignore */ }
       resolve({ installed: [], processes: [] });
     }, 3500);
-    py.stdout.on('data', (d) => { stdout += d.toString(); });
+    py.stdout.on('data', (d) => {
+      if (stdout.length < MAX_STDOUT) stdout += d.toString();
+    });
+    py.stderr.on('data', () => { /* drain stderr */ });
     py.on('error', () => { clearTimeout(timer); resolve({ installed: [], processes: [] }); });
     py.on('close', (code) => {
       clearTimeout(timer);
@@ -764,6 +768,32 @@ function getSnapshot() {
 const app = express();
 app.use(express.json({ limit: '4mb' }));
 
+function isSameOriginOrLoopback(req: http.IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true; // Non-browser local client (e.g. C# plugin / curl)
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') return true;
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase();
+    const hostHeader = String(req.headers.host || '').trim().toLowerCase();
+    const originHost = parsed.host.toLowerCase();
+    if (forwardedHost && originHost === forwardedHost) return true;
+    if (hostHeader && originHost === hostHeader) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function timingSafeTokenMatch(candidate: string, expected: string): boolean {
+  if (!candidate || !expected) return false;
+  const a = Buffer.from(candidate, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 // CORS strictly limited to loopback origins with exact auth header
 app.use((req, res, next) => {
   const origin = req.headers.origin;
@@ -773,17 +803,35 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
+  if (req.path.startsWith('/api/bridge/') && req.method !== 'GET' && !isSameOriginOrLoopback(req)) {
+    return res.status(403).json({ ok: false, error: 'Origine non autorisée pour cette opération bridge.' });
+  }
   next();
 });
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws/bridge' });
+const wss = new WebSocketServer({
+  server,
+  path: '/ws/bridge',
+  maxPayload: 64 * 1024,
+  verifyClient: (info, done) => {
+    if (!isSameOriginOrLoopback(info.req)) {
+      done(false, 403, 'Forbidden origin');
+      return;
+    }
+    done(true);
+  },
+});
 
 function broadcast(type: string, payload: unknown) {
   const message = JSON.stringify({ type, payload, timestamp: new Date().toISOString() });
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN) {
-      client.send(message);
+      try {
+        client.send(message);
+      } catch {
+        // Ignore individual dropped client so remaining clients still receive updates
+      }
     }
   }
 }
@@ -853,106 +901,117 @@ async function runBridgeLaunchSequence(opts?: { token?: string; launchVersionId?
   };
   broadcast('sequence:update', state.sequence);
 
-  let t0 = Date.now();
-  updateSequenceStep('detect_os', { status: 'running', detail: `Vérification plateforme & ${AUTH_HEADER}…` });
-  await sleep(160);
-  updateSequenceStep('detect_os', {
-    status: 'done',
-    durationMs: Date.now() - t0,
-    detail: `${process.platform} (${os.arch()}) · App :${ACTIVE_PORT} · Jeton ${BRIDGE_TOKEN ? 'prêt' : 'absent'}`,
-  });
-
-  t0 = Date.now();
-  updateSequenceStep('scan_installations', { status: 'running', detail: 'Recherche AutoCAD Full / LT / Architecture / Civil 3D…' });
-  const winInv = await runWindowsPythonInventory();
-  if (state.simulationMode && winInv.installed.length === 0) {
-    state.installedVersions = getDemoInstalledVersions();
-    await sleep(220);
-    updateSequenceStep('scan_installations', {
+  try {
+    let t0 = Date.now();
+    updateSequenceStep('detect_os', { status: 'running', detail: `Vérification plateforme & ${AUTH_HEADER}…` });
+    await sleep(160);
+    updateSequenceStep('detect_os', {
       status: 'done',
       durationMs: Date.now() - t0,
-      detail: `${state.installedVersions.length} variantes DEMO chargées (2024–2027)`,
+      detail: `${process.platform} (${os.arch()}) · App :${ACTIVE_PORT} · Jeton ${BRIDGE_TOKEN ? 'prêt' : 'absent'}`,
     });
-  } else {
-    state.installedVersions = winInv.installed;
-    updateSequenceStep('scan_installations', {
-      status: IS_WIN ? 'done' : 'skipped',
-      durationMs: Date.now() - t0,
-      detail: IS_WIN
-        ? `${winInv.installed.length} installation(s) détectée(s)`
-        : 'Scan registre Windows ignoré (hôte Linux/Cloud).',
-    });
-  }
 
-  const ports = activeScanPorts();
-  t0 = Date.now();
-  updateSequenceStep('probe_loopback_ports', {
-    status: 'running',
-    detail: `Sonde HMAC /health?nonce= sur ${ports[0]}..${ports[ports.length - 1]} (${ports.length} ports)…`,
-  });
-  const probeResults = await Promise.all(ports.map((p) => probeSessionPort(p, opts?.token)));
-  const liveSessions = probeResults.map((r) => r.session).filter((s): s is LiveCadSession => s !== null);
-  state.conflicts = probeResults.map((r) => r.conflict).filter((c): c is BridgeConflict => c !== null);
-
-  if (state.simulationMode && liveSessions.length === 0) {
-    state.sessions = getDemoSessions();
-    state.unbridgedProcesses = [
-      { pid: 15112, name: 'acadlt.exe', year: 2025, isLt: true, windowTitle: 'AutoCAD LT 2025 - [Site_Plan.dwg]', inferredDocument: 'Site_Plan.dwg' },
-    ];
-    await sleep(200);
-    updateSequenceStep('probe_loopback_ports', {
-      status: 'done',
-      durationMs: Date.now() - t0,
-      detail: `${state.sessions.length} session(s) DEMO actives (${BASE_BRIDGE_PORT}..${BASE_BRIDGE_PORT + 1})`,
-    });
-  } else {
-    state.sessions = liveSessions;
-    state.unbridgedProcesses = winInv.processes.filter((proc) => !liveSessions.some((s) => s.pid && s.pid === proc.pid));
-    updateSequenceStep('probe_loopback_ports', {
-      status: state.conflicts.length > 0 && liveSessions.length === 0 ? 'error' : 'done',
-      durationMs: Date.now() - t0,
-      detail: liveSessions.length > 0
-        ? `${liveSessions.length} session(s) ${EXPECTED_SERVICE} vérifiée(s) (HMAC OK)`
-        : state.conflicts.length > 0
-          ? `${state.conflicts.length} conflit(s) sur ${BASE_BRIDGE_PORT}..${BASE_BRIDGE_PORT + BRIDGE_PORT_SPAN - 1}`
-          : `Aucun plugin ${EXPECTED_SERVICE} actif sur 127.0.0.1.`,
-    });
-  }
-
-  t0 = Date.now();
-  updateSequenceStep('launch_or_attach', { status: 'running', detail: 'Attachement à la session active…' });
-  await sleep(160);
-  if (opts?.launchVersionId) {
-    const v = state.installedVersions.find((x) => x.id === opts.launchVersionId);
-    if (v && v.isSimulated) {
-      updateSequenceStep('launch_or_attach', { status: 'done', durationMs: Date.now() - t0, detail: `${v.variant} prêt (DEMO)` });
-    } else if (v && IS_WIN && fs.existsSync(v.exePath)) {
-      const child = spawn(v.exePath, [], { detached: true, stdio: 'ignore' });
-      child.unref();
-      updateSequenceStep('launch_or_attach', { status: 'done', durationMs: Date.now() - t0, detail: `Lancement réel PID ${child.pid ?? 'n/a'}` });
+    t0 = Date.now();
+    updateSequenceStep('scan_installations', { status: 'running', detail: 'Recherche AutoCAD Full / LT / Architecture / Civil 3D…' });
+    const winInv = await runWindowsPythonInventory();
+    if (state.simulationMode && winInv.installed.length === 0) {
+      state.installedVersions = getDemoInstalledVersions();
+      await sleep(220);
+      updateSequenceStep('scan_installations', {
+        status: 'done',
+        durationMs: Date.now() - t0,
+        detail: `${state.installedVersions.length} variantes DEMO chargées (2024–2027)`,
+      });
     } else {
-      updateSequenceStep('launch_or_attach', { status: 'skipped', durationMs: Date.now() - t0, detail: 'Exécutable local absent — utilisez DEMO ou DXF.' });
+      state.installedVersions = winInv.installed;
+      updateSequenceStep('scan_installations', {
+        status: IS_WIN ? 'done' : 'skipped',
+        durationMs: Date.now() - t0,
+        detail: IS_WIN
+          ? `${winInv.installed.length} installation(s) détectée(s)`
+          : 'Scan registre Windows ignoré (hôte Linux/Cloud).',
+      });
     }
-  } else if (state.sessions.length > 0) {
-    state.activeSessionId = state.sessions[0].id;
-    state.activeDocument = state.sessions[0].activeDoc;
-    updateSequenceStep('launch_or_attach', { status: 'done', durationMs: Date.now() - t0, detail: `Attaché à ${state.sessions[0].target}` });
-  } else {
-    updateSequenceStep('launch_or_attach', { status: 'skipped', durationMs: Date.now() - t0, detail: `En attente de ${DEFAULT_COMMAND_PREFIX}START dans AutoCAD.` });
+
+    const ports = activeScanPorts();
+    t0 = Date.now();
+    updateSequenceStep('probe_loopback_ports', {
+      status: 'running',
+      detail: `Sonde HMAC /health?nonce= sur ${ports[0]}..${ports[ports.length - 1]} (${ports.length} ports)…`,
+    });
+    const probeResults = await Promise.all(ports.map((p) => probeSessionPort(p, opts?.token)));
+    const liveSessions = probeResults.map((r) => r.session).filter((s): s is LiveCadSession => s !== null);
+    state.conflicts = probeResults.map((r) => r.conflict).filter((c): c is BridgeConflict => c !== null);
+
+    if (state.simulationMode && liveSessions.length === 0) {
+      state.sessions = getDemoSessions();
+      state.unbridgedProcesses = [
+        { pid: 15112, name: 'acadlt.exe', year: 2025, isLt: true, windowTitle: 'AutoCAD LT 2025 - [Site_Plan.dwg]', inferredDocument: 'Site_Plan.dwg' },
+      ];
+      await sleep(200);
+      updateSequenceStep('probe_loopback_ports', {
+        status: 'done',
+        durationMs: Date.now() - t0,
+        detail: `${state.sessions.length} session(s) DEMO actives (${BASE_BRIDGE_PORT}..${BASE_BRIDGE_PORT + 1})`,
+      });
+    } else {
+      state.sessions = liveSessions;
+      state.unbridgedProcesses = winInv.processes.filter((proc) => !liveSessions.some((s) => s.pid && s.pid === proc.pid));
+      updateSequenceStep('probe_loopback_ports', {
+        status: state.conflicts.length > 0 && liveSessions.length === 0 ? 'error' : 'done',
+        durationMs: Date.now() - t0,
+        detail: liveSessions.length > 0
+          ? `${liveSessions.length} session(s) ${EXPECTED_SERVICE} vérifiée(s) (HMAC OK)`
+          : state.conflicts.length > 0
+            ? `${state.conflicts.length} conflit(s) sur ${BASE_BRIDGE_PORT}..${BASE_BRIDGE_PORT + BRIDGE_PORT_SPAN - 1}`
+            : `Aucun plugin ${EXPECTED_SERVICE} actif sur 127.0.0.1.`,
+      });
+    }
+
+    t0 = Date.now();
+    updateSequenceStep('launch_or_attach', { status: 'running', detail: 'Attachement à la session active…' });
+    await sleep(160);
+    if (opts?.launchVersionId) {
+      const v = state.installedVersions.find((x) => x.id === opts.launchVersionId);
+      if (v && v.isSimulated) {
+        updateSequenceStep('launch_or_attach', { status: 'done', durationMs: Date.now() - t0, detail: `${v.variant} prêt (DEMO)` });
+      } else if (v && IS_WIN && fs.existsSync(v.exePath)) {
+        try {
+          const child = spawn(v.exePath, [], { detached: true, stdio: 'ignore' });
+          child.unref();
+          updateSequenceStep('launch_or_attach', { status: 'done', durationMs: Date.now() - t0, detail: `Lancement réel PID ${child.pid ?? 'n/a'}` });
+        } catch (err) {
+          updateSequenceStep('launch_or_attach', { status: 'error', durationMs: Date.now() - t0, detail: `Échec lancement : ${(err as Error).message}` });
+        }
+      } else {
+        updateSequenceStep('launch_or_attach', { status: 'skipped', durationMs: Date.now() - t0, detail: 'Exécutable local absent — utilisez DEMO ou DXF.' });
+      }
+    } else if (state.sessions.length > 0) {
+      state.activeSessionId = state.sessions[0].id;
+      state.activeDocument = state.sessions[0].activeDoc;
+      updateSequenceStep('launch_or_attach', { status: 'done', durationMs: Date.now() - t0, detail: `Attaché à ${state.sessions[0].target}` });
+    } else {
+      updateSequenceStep('launch_or_attach', { status: 'skipped', durationMs: Date.now() - t0, detail: `En attente de ${DEFAULT_COMMAND_PREFIX}START dans AutoCAD.` });
+    }
+
+    t0 = Date.now();
+    updateSequenceStep('handshake_ready', { status: 'running', detail: 'Activation /ws/bridge & /api/bridge/proxy/*…' });
+    await sleep(140);
+    updateSequenceStep('handshake_ready', {
+      status: 'done',
+      durationMs: Date.now() - t0,
+      detail: `Proxy prêt · ${wss.clients.size} client(s) WS`,
+    });
+  } catch (err) {
+    const runningStep = state.sequence.steps.find((s) => s.status === 'running');
+    if (runningStep) {
+      updateSequenceStep(runningStep.id, { status: 'error', detail: (err as Error).message || 'Erreur interne' });
+    }
+  } finally {
+    state.sequence.running = false;
+    state.sequence.finishedAt = new Date().toISOString();
+    state.lastScanAt = state.sequence.finishedAt;
   }
-
-  t0 = Date.now();
-  updateSequenceStep('handshake_ready', { status: 'running', detail: 'Activation /ws/bridge & /api/bridge/proxy/*…' });
-  await sleep(140);
-  updateSequenceStep('handshake_ready', {
-    status: 'done',
-    durationMs: Date.now() - t0,
-    detail: `Proxy prêt · ${wss.clients.size} client(s) WS`,
-  });
-
-  state.sequence.running = false;
-  state.sequence.finishedAt = new Date().toISOString();
-  state.lastScanAt = state.sequence.finishedAt;
 
   const evt = pushEvent(
     'system',
@@ -1096,26 +1155,29 @@ app.post('/api/bridge/focus', async (req: Request, res: Response) => {
   const session = state.sessions.find((s) => s.id === parsed.data.sessionId);
   if (!session) return res.status(404).json({ ok: false, error: 'Session AutoCAD introuvable.' });
 
-  state.sessions = state.sessions.map((s) => ({ ...s, isForeground: s.id === session.id }));
-  state.activeSessionId = session.id;
-  state.activeDocument = session.activeDoc;
-
   if (!session.isSimulated && isAllowedBridgePort(session.port)) {
     const { health, nonce } = await fetchBridgeHealth(session.port);
     if (!health || !verifyHealthProof(health, nonce, BRIDGE_TOKEN)) {
       return res.status(502).json({ ok: false, error: 'Identité du bridge non vérifiée (preuve HMAC invalide).' });
     }
     try {
-      await fetch(`http://127.0.0.1:${session.port}/api/v1/session/focus`, {
+      const up = await fetch(`http://127.0.0.1:${session.port}/api/v1/session/focus`, {
         method: 'POST',
         headers: buildBridgeOutboundHeaders(),
         body: '{}',
         signal: AbortSignal.timeout(4000),
       });
+      if (!up.ok) {
+        return res.status(502).json({ ok: false, error: `Refus focus fenêtre AutoCAD (HTTP ${up.status}).` });
+      }
     } catch {
       return res.status(502).json({ ok: false, error: 'Impossible de mettre la fenêtre AutoCAD au premier plan.' });
     }
   }
+
+  state.sessions = state.sessions.map((s) => ({ ...s, isForeground: s.id === session.id }));
+  state.activeSessionId = session.id;
+  state.activeDocument = session.activeDoc;
 
   const evt = pushEvent(
     'app→acad',
@@ -1140,32 +1202,43 @@ app.post('/api/bridge/switch', async (req: Request, res: Response) => {
   const session = state.sessions.find((s) => s.id === parsed.data.sessionId);
   if (!session) return res.status(404).json({ ok: false, error: 'Session AutoCAD introuvable.' });
 
-  state.activeSessionId = session.id;
-  if (parsed.data.documentName) {
-    session.documents = session.documents.map((d) => ({
-      ...d,
-      isActive: d.name === parsed.data.documentName,
-    }));
-    session.activeDoc = parsed.data.documentName;
-  }
-  state.activeDocument = session.activeDoc;
+  const requestedDoc = parsed.data.documentName?.trim() || undefined;
+  const targetDoc = requestedDoc && session.documents.some((d) => d.name === requestedDoc)
+    ? requestedDoc
+    : session.activeDoc;
 
   // Exact C# plugin route: POST /api/v1/document/switch with { name, simulation: false }
   if (!session.isSimulated && isAllowedBridgePort(session.port)) {
     const { health, nonce } = await fetchBridgeHealth(session.port);
-    if (health && verifyHealthProof(health, nonce, BRIDGE_TOKEN)) {
+    if (!health || !verifyHealthProof(health, nonce, BRIDGE_TOKEN)) {
+      return res.status(502).json({ ok: false, error: 'Identité du bridge non vérifiée (preuve HMAC invalide).' });
+    }
+    if (requestedDoc) {
       try {
-        await fetch(`http://127.0.0.1:${session.port}/api/v1/document/switch`, {
+        const up = await fetch(`http://127.0.0.1:${session.port}/api/v1/document/switch`, {
           method: 'POST',
           headers: buildBridgeOutboundHeaders(),
-          body: JSON.stringify({ name: session.activeDoc, simulation: false }),
+          body: JSON.stringify({ name: requestedDoc, simulation: false }),
           signal: AbortSignal.timeout(4000),
         });
+        if (!up.ok) {
+          return res.status(502).json({ ok: false, error: `Impossible de basculer le document (HTTP ${up.status}).` });
+        }
       } catch {
-        // Non-fatal UI switch fallback
+        return res.status(502).json({ ok: false, error: 'Bridge AutoCAD injoignable lors du basculement de document.' });
       }
     }
   }
+
+  state.activeSessionId = session.id;
+  if (targetDoc) {
+    session.documents = session.documents.map((d) => ({
+      ...d,
+      isActive: d.name === targetDoc,
+    }));
+    session.activeDoc = targetDoc;
+  }
+  state.activeDocument = session.activeDoc;
 
   const evt = pushEvent(
     'app→acad',
@@ -1203,7 +1276,8 @@ app.post('/api/bridge/launch', async (req: Request, res: Response) => {
       state.activeSessionId = existing.id;
       state.activeDocument = existing.activeDoc;
     } else {
-      const nextPort = BASE_BRIDGE_PORT + state.sessions.length;
+      const usedPorts = new Set(state.sessions.map((s) => s.port));
+      const nextPort = activeScanPorts().find((p) => !usedPorts.has(p)) ?? BASE_BRIDGE_PORT;
       const nowIso = new Date().toISOString();
       const simDoc = parsed.data.dwgPath ? path.basename(parsed.data.dwgPath) : `KJL_Terminal_T1_${version.year}.dwg`;
       const newSession: LiveCadSession = {
@@ -1234,7 +1308,7 @@ app.post('/api/bridge/launch', async (req: Request, res: Response) => {
       state.activeSessionId = newSession.id;
       state.activeDocument = newSession.activeDoc;
     }
-    const evt = pushEvent('app→acad', 'acad:launched', `Simulation : ${version.variant} lancé et connecté sur :${BASE_BRIDGE_PORT}.`);
+    const evt = pushEvent('app→acad', 'acad:launched', `Simulation : ${version.variant} lancé et connecté.`);
     const snapshot = getSnapshot();
     broadcast('event:log', evt);
     broadcast('state:snapshot', snapshot);
@@ -1245,8 +1319,12 @@ app.post('/api/bridge/launch', async (req: Request, res: Response) => {
     return res.status(404).json({ ok: false, error: `Exécutable introuvable : ${version.exePath}` });
   }
   const args: string[] = [];
-  if (parsed.data.dwgPath && fs.existsSync(parsed.data.dwgPath)) {
-    args.push(parsed.data.dwgPath);
+  if (parsed.data.dwgPath) {
+    const candidate = parsed.data.dwgPath.trim();
+    const ext = path.extname(candidate).toLowerCase();
+    if (!candidate.startsWith('-') && (ext === '.dwg' || ext === '.dxf') && fs.existsSync(candidate)) {
+      args.push(path.resolve(candidate));
+    }
   }
   try {
     const child = spawn(version.exePath, args, { detached: true, stdio: 'ignore' });
@@ -1266,13 +1344,17 @@ app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
     return res.status(405).json({ ok: false, error: 'Méthode non autorisée.' });
   }
   const rawSub = req.params[0] || '';
+  if (rawSub.includes('..') || rawSub.includes('\\') || /%2f|%5c/i.test(rawSub)) {
+    return res.status(400).json({ ok: false, error: 'Chemin proxy invalide.' });
+  }
   const subpath = (`/${rawSub.replace(/^\/+/, '')}`).replace(/\/+$/, '') || '/';
   const allowed = PROXY_ROUTES[method];
   if (!allowed || !allowed.has(subpath)) {
     return res.status(404).json({ ok: false, error: `Route bridge non autorisée : ${subpath}`, code: 'PROXY_ROUTE_FORBIDDEN' });
   }
 
-  const rawPort = Number(req.query.port ?? state.sessions.find((s) => s.id === state.activeSessionId)?.port ?? BASE_BRIDGE_PORT);
+  const queryPortRaw = typeof req.query.port === 'string' && req.query.port.trim() !== '' ? req.query.port.trim() : undefined;
+  const rawPort = Number(queryPortRaw ?? state.sessions.find((s) => s.id === state.activeSessionId)?.port ?? BASE_BRIDGE_PORT);
   if (!isAllowedBridgePort(rawPort)) {
     return res.status(403).json({
       ok: false,
@@ -1292,8 +1374,9 @@ app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
   // Verify real bridge identity via HMAC-SHA256 /health?nonce= BEFORE sending X-KJL-Studio-Token
   const { health, nonce } = await fetchBridgeHealth(rawPort);
   if (!health) {
-    return res.status(502).json({
+    return res.status(200).json({
       ok: false,
+      offline: true,
       simulated: false,
       error: `Bridge ${EXPECTED_SERVICE} injoignable sur 127.0.0.1:${rawPort} (/health). Lancez AutoCAD + ${DEFAULT_COMMAND_PREFIX}START ou activez DEMO SIMULATION.`,
     });
@@ -1309,9 +1392,13 @@ app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
 
   // Preserve safe query params excluding routing control params
   const qs = new URLSearchParams();
+  let paramCount = 0;
   for (const [k, v] of Object.entries(req.query)) {
     if (k === 'port' || k === 'expectedAppId' || k === 'expectedService') continue;
-    if (typeof v === 'string') qs.append(k, v);
+    if (typeof v === 'string' && v.length <= 200 && paramCount < 16) {
+      qs.append(k, v);
+      paramCount++;
+    }
   }
   const targetUrl = `http://127.0.0.1:${rawPort}${subpath}${qs.toString() ? `?${qs.toString()}` : ''}`;
 
@@ -1334,11 +1421,16 @@ app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
     if (text.length > MAX_PROXY_RESPONSE_BYTES) {
       return res.status(502).json({ ok: false, error: 'Réponse bridge trop volumineuse.' });
     }
+    const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
+    if (!ctype.includes('application/json')) {
+      return res.status(502).json({ ok: false, error: 'Réponse non-JSON reçue du bridge AutoCAD.' });
+    }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     return res.status(upstream.status).send(text);
   } catch (err) {
-    return res.status(502).json({
+    return res.status(200).json({
       ok: false,
+      offline: true,
       error: `Bridge AutoCAD injoignable sur 127.0.0.1:${rawPort}${subpath} (${(err as Error).message}).`,
     });
   }
@@ -1346,6 +1438,13 @@ app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
 
 // Bi-directional endpoint for C#/.NET AutoCAD plugin events
 app.post('/api/bridge/events', (req: Request, res: Response) => {
+  const providedToken = String(req.headers[AUTH_HEADER.toLowerCase()] || '').trim();
+  const remoteIp = String(req.socket.remoteAddress || '');
+  const isLoopbackIp = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+  if ((!isLoopbackIp || providedToken) && !timingSafeTokenMatch(providedToken, BRIDGE_TOKEN)) {
+    return res.status(401).json({ ok: false, error: `Jeton ${AUTH_HEADER} invalide.` });
+  }
+
   const schema = z.object({
     sessionId: z.string().max(160).optional(),
     type: z.enum(['document:activated', 'selection:changed', 'zoom:sync', 'drawing:modified', 'layer:changed', 'heartbeat']),
@@ -1358,6 +1457,13 @@ app.post('/api/bridge/events', (req: Request, res: Response) => {
   if (!parsed.success) return res.status(400).json({ ok: false, error: 'Payload événement invalide.' });
 
   const { sessionId, type, documentName, handles, layerName, summary } = parsed.data;
+  if (sessionId) {
+    const sess = state.sessions.find((s) => s.id === sessionId);
+    if (sess) {
+      sess.lastHeartbeat = new Date().toISOString();
+      sess.lastActivityUtcMs = Date.now();
+    }
+  }
   if (type === 'document:activated' && documentName) {
     state.activeDocument = documentName;
     if (sessionId) state.activeSessionId = sessionId;
@@ -1381,7 +1487,7 @@ app.post('/api/bridge/events', (req: Request, res: Response) => {
 
 app.post('/api/bridge/probe', async (req: Request, res: Response) => {
   const schema = z.object({
-    baseUrl: z.string().url(),
+    baseUrl: z.string().url().max(300),
     token: z.string().max(256).optional(),
   });
   const parsed = schema.safeParse(req.body);
@@ -1391,6 +1497,12 @@ app.post('/api/bridge/probe', async (req: Request, res: Response) => {
     u = new URL(parsed.data.baseUrl);
   } catch {
     return res.status(400).json({ connected: false, error: 'URL invalide.' });
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    return res.status(400).json({ connected: false, error: 'Protocole http:// ou https:// requis.' });
+  }
+  if (u.username || u.password) {
+    return res.status(400).json({ connected: false, error: 'Identifiants dans l’URL non autorisés.' });
   }
   if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') {
     return res.status(403).json({ connected: false, error: 'Sécurité : loopback 127.0.0.1 / localhost uniquement.' });
@@ -1411,9 +1523,9 @@ app.post('/api/bridge/probe', async (req: Request, res: Response) => {
         : `Bridge ${EXPECTED_SERVICE} non détecté sur ${parsed.data.baseUrl}. Démarrez ${DEFAULT_COMMAND_PREFIX}START dans AutoCAD ou activez DEMO SIMULATION.`,
     });
   }
-  if (!state.sessions.some((s) => s.id === session.id)) {
-    state.sessions.push(session);
-  }
+  const existingIdx = state.sessions.findIndex((s) => s.id === session.id || s.port === session.port);
+  if (existingIdx >= 0) state.sessions[existingIdx] = session;
+  else state.sessions.push(session);
   state.activeSessionId = session.id;
   state.activeDocument = session.activeDoc;
   const evt = pushEvent('acad→app', 'bridge:connected', `Connecté (HMAC OK) à ${session.target} (${session.url}).`, session.id);
@@ -1422,35 +1534,50 @@ app.post('/api/bridge/probe', async (req: Request, res: Response) => {
   return res.json({ connected: true, health: session });
 });
 
+const wsMessageSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('ping'), payload: z.object({ sentAt: z.number().finite().optional() }).optional() }),
+  z.object({ type: z.literal('selection:push'), payload: z.object({ handles: z.array(z.string().max(64)).max(200) }) }),
+  z.object({ type: z.literal('zoom:push'), payload: z.object({ handles: z.array(z.string().max(64)).max(100) }) }),
+  z.object({ type: z.literal('layer:push'), payload: z.object({ layerName: z.string().min(1).max(160), visible: z.boolean() }) }),
+  z.object({ type: z.literal('sim:acad-event'), payload: z.object({ documentName: z.string().max(300).optional() }).optional() }),
+]);
+
 // Bi-directional WebSocket Hub
 wss.on('connection', (ws) => {
-  ws.send(JSON.stringify({ type: 'state:snapshot', payload: getSnapshot(), timestamp: new Date().toISOString() }));
+  try {
+    ws.send(JSON.stringify({ type: 'state:snapshot', payload: getSnapshot(), timestamp: new Date().toISOString() }));
+  } catch {
+    return;
+  }
 
   ws.on('message', (raw) => {
     try {
-      const msg = JSON.parse(raw.toString()) as { type?: string; payload?: Record<string, unknown> };
+      const json = JSON.parse(raw.toString());
+      const parsed = wsMessageSchema.safeParse(json);
+      if (!parsed.success) return;
+      const msg = parsed.data;
       if (msg.type === 'ping') {
         ws.send(JSON.stringify({
           type: 'pong',
           payload: { sentAt: msg.payload?.sentAt ?? Date.now() },
           timestamp: new Date().toISOString(),
         }));
-      } else if (msg.type === 'selection:push' && Array.isArray(msg.payload?.handles)) {
-        state.selectedHandles = msg.payload.handles.map(String).slice(0, 200);
+      } else if (msg.type === 'selection:push') {
+        state.selectedHandles = msg.payload.handles;
         const evt = pushEvent('app→acad', 'selection:synced', `${state.selectedHandles.length} entité(s) synchronisée(s) vers AutoCAD.`);
         broadcast('selection:synced', { handles: state.selectedHandles, fromCad: false });
         broadcast('event:log', evt);
-      } else if (msg.type === 'zoom:push' && Array.isArray(msg.payload?.handles)) {
-        const handles = msg.payload.handles.map(String).slice(0, 100);
+      } else if (msg.type === 'zoom:push') {
+        const handles = msg.payload.handles;
         const evt = pushEvent('app→acad', 'zoom:sync', `Zoom demandé côté AutoCAD sur ${handles[0] ?? 'sélection'}.`);
         broadcast('zoom:synced', { handles, fromCad: false });
         broadcast('event:log', evt);
-      } else if (msg.type === 'layer:push' && typeof msg.payload?.layerName === 'string') {
+      } else if (msg.type === 'layer:push') {
         const evt = pushEvent('app→acad', 'layer:changed', `Calque "${msg.payload.layerName}" → ${msg.payload.visible ? 'visible' : 'masqué'}.`);
-        broadcast('layer:synced', { layerName: msg.payload.layerName, visible: Boolean(msg.payload.visible) });
+        broadcast('layer:synced', { layerName: msg.payload.layerName, visible: msg.payload.visible });
         broadcast('event:log', evt);
       } else if (msg.type === 'sim:acad-event' && state.simulationMode) {
-        const docName = typeof msg.payload?.documentName === 'string' ? msg.payload.documentName : state.activeDocument;
+        const docName = msg.payload?.documentName ?? state.activeDocument;
         const evt = pushEvent('acad→app', 'document:activated', `AutoCAD → App : basculement initié côté CAD vers ${docName ?? 'plan actif'} [DEMO]`);
         broadcast('document:activated', { documentName: docName, fromCad: true });
         broadcast('event:log', evt);

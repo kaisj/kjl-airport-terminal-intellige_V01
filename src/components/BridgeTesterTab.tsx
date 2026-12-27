@@ -98,7 +98,7 @@ export function BridgeTesterTab({ activeSession, basePort, simulationMode, lang 
             {lang === 'fr' ? 'Testeur API v1 via Proxy Same-Origin (/api/bridge/proxy/*)' : 'API v1 Tester via Same-Origin Proxy (/api/bridge/proxy/*)'}
           </div>
           <div className="text-[11px] font-mono studio-ink-muted">
-            127.0.0.1:{targetPort} · {activeSession ? (activeSession.isSimulated ? 'DEMO SIMULATION' : 'AutoCAD natif (HMAC OK)') : (simulationMode ? 'DEMO prêt' : 'Aucun plugin actif')}
+            127.0.0.1:{targetPort} · {activeSession ? (activeSession.isSimulated ? 'DEMO SIMULATION' : (activeSession.proofVerified ? 'AutoCAD natif (HMAC OK)' : 'AutoCAD natif (HMAC non vérifié)')) : (simulationMode ? 'DEMO prêt' : 'Aucun plugin actif')}
           </div>
         </div>
         <button
@@ -251,7 +251,7 @@ export function BridgeTesterTab({ activeSession, basePort, simulationMode, lang 
                 {lang === 'fr' ? 'Réponse' : 'Response'}
                 {result && (
                   <span className={`ml-2 font-mono tabular-nums ${result.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'}`}>
-                    HTTP {result.status} · {result.elapsedMs}ms
+                    {result.status === 0 ? (lang === 'fr' ? 'HORS LIGNE' : 'OFFLINE') : `HTTP ${result.status}`} · {result.elapsedMs}ms
                     {result.simulated ? ' · DEMO' : ''}
                   </span>
                 )}

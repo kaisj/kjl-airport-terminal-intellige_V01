@@ -507,55 +507,136 @@ export function samplePointAlongPolyline(pts: Point2D[], progress01: number): { 
 
 /** Lightweight uniform-grid spatial index for fast bbox queries across thousands of entities. */
 export class SpatialIndex<T extends { id: string; bbox: BoundingBox }> {
-  private readonly cellSize: number;
+  private static readonly MAX_CELLS_PER_ITEM = 64;
+  private static readonly MAX_QUERY_CELLS = 1024;
+  private static readonly MAX_BUCKETS = 250_000;
+
+  private readonly baseCellSize: number;
+  private cellSize: number;
   private readonly buckets = new Map<string, T[]>();
+  private oversized: T[] = [];
+  private allItems: T[] = [];
 
   constructor(cellSize = 20) {
-    this.cellSize = Math.max(1, cellSize);
+    this.baseCellSize = Math.max(1, Number.isFinite(cellSize) ? cellSize : 20);
+    this.cellSize = this.baseCellSize;
   }
 
   private key(cx: number, cy: number): string {
     return `${cx},${cy}`;
   }
 
+  private isValidBBox(bbox: BoundingBox): boolean {
+    return (
+      Number.isFinite(bbox.minX) &&
+      Number.isFinite(bbox.minY) &&
+      Number.isFinite(bbox.maxX) &&
+      Number.isFinite(bbox.maxY) &&
+      bbox.minX <= bbox.maxX &&
+      bbox.minY <= bbox.maxY
+    );
+  }
+
   insert(item: T): void {
+    if (!this.isValidBBox(item.bbox)) return;
+    this.allItems.push(item);
+
     const x0 = Math.floor(item.bbox.minX / this.cellSize);
     const y0 = Math.floor(item.bbox.minY / this.cellSize);
     const x1 = Math.floor(item.bbox.maxX / this.cellSize);
     const y1 = Math.floor(item.bbox.maxY / this.cellSize);
+    const spanX = x1 - x0 + 1;
+    const spanY = y1 - y0 + 1;
+    if (
+      !Number.isFinite(spanX) ||
+      !Number.isFinite(spanY) ||
+      spanX <= 0 ||
+      spanY <= 0 ||
+      spanX * spanY > SpatialIndex.MAX_CELLS_PER_ITEM ||
+      this.buckets.size >= SpatialIndex.MAX_BUCKETS
+    ) {
+      this.oversized.push(item);
+      return;
+    }
+
     for (let cx = x0; cx <= x1; cx++) {
       for (let cy = y0; cy <= y1; cy++) {
         const k = this.key(cx, cy);
         const list = this.buckets.get(k);
         if (list) list.push(item);
-        else this.buckets.set(k, [item]);
+        else if (this.buckets.size < SpatialIndex.MAX_BUCKETS) this.buckets.set(k, [item]);
+        else {
+          this.oversized.push(item);
+          return;
+        }
       }
     }
   }
 
   build(items: T[]): void {
     this.buckets.clear();
+    this.oversized = [];
+    this.allItems = [];
+
+    // Adapt cellSize for large/unitless/mm-scale DXF plans so typical items span ~1-2 cells.
+    const extents: number[] = [];
+    for (const item of items) {
+      if (!this.isValidBBox(item.bbox)) continue;
+      const extent = Math.max(item.bbox.maxX - item.bbox.minX, item.bbox.maxY - item.bbox.minY);
+      if (extent > 0 && Number.isFinite(extent)) extents.push(extent);
+    }
+    if (extents.length > 0) {
+      extents.sort((a, b) => a - b);
+      const p75 = extents[Math.min(extents.length - 1, Math.floor(extents.length * 0.75))];
+      this.cellSize = Math.max(this.baseCellSize, p75);
+    } else {
+      this.cellSize = this.baseCellSize;
+    }
+
     for (const item of items) this.insert(item);
   }
 
   queryBBox(bbox: BoundingBox, tolerance = 0): T[] {
+    if (!Number.isFinite(tolerance) || !this.isValidBBox(bbox)) return [];
+    const minX = bbox.minX - tolerance;
+    const minY = bbox.minY - tolerance;
+    const maxX = bbox.maxX + tolerance;
+    const maxY = bbox.maxY + tolerance;
+    if (minX > maxX || minY > maxY) return [];
+
+    const x0 = Math.floor(minX / this.cellSize);
+    const y0 = Math.floor(minY / this.cellSize);
+    const x1 = Math.floor(maxX / this.cellSize);
+    const y1 = Math.floor(maxY / this.cellSize);
+    const spanX = x1 - x0 + 1;
+    const spanY = y1 - y0 + 1;
+
+    if (
+      !Number.isFinite(spanX) ||
+      !Number.isFinite(spanY) ||
+      spanX <= 0 ||
+      spanY <= 0 ||
+      spanX * spanY > SpatialIndex.MAX_QUERY_CELLS
+    ) {
+      return this.allItems.filter((item) => bboxesOverlap(item.bbox, bbox, tolerance));
+    }
+
     const seen = new Set<string>();
     const results: T[] = [];
-    const x0 = Math.floor((bbox.minX - tolerance) / this.cellSize);
-    const y0 = Math.floor((bbox.minY - tolerance) / this.cellSize);
-    const x1 = Math.floor((bbox.maxX + tolerance) / this.cellSize);
-    const y1 = Math.floor((bbox.maxY + tolerance) / this.cellSize);
+    const visit = (item: T) => {
+      if (seen.has(item.id)) return;
+      seen.add(item.id);
+      if (bboxesOverlap(item.bbox, bbox, tolerance)) results.push(item);
+    };
+
     for (let cx = x0; cx <= x1; cx++) {
       for (let cy = y0; cy <= y1; cy++) {
         const list = this.buckets.get(this.key(cx, cy));
         if (!list) continue;
-        for (const item of list) {
-          if (seen.has(item.id)) continue;
-          seen.add(item.id);
-          if (bboxesOverlap(item.bbox, bbox, tolerance)) results.push(item);
-        }
+        for (const item of list) visit(item);
       }
     }
+    for (const item of this.oversized) visit(item);
     return results;
   }
 }

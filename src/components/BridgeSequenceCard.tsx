@@ -57,8 +57,8 @@ export function BridgeSequenceCard({
               title={lang === 'fr' ? 'Pipeline de démarrage' : 'Startup pipeline'}
               body={
                 lang === 'fr'
-                  ? 'Orchestre automatiquement la détection OS, l’inventaire AutoCAD 2015–2027, la sonde des ports loopback (5080–5285), l’attachement de session et le handshake WebSocket.'
-                  : 'Orchestrates OS checks, AutoCAD 2015–2027 registry inventory, loopback port scanning (5080–5285), session attach, and WebSocket handshake.'
+                  ? 'Orchestre automatiquement la détection OS, l’inventaire AutoCAD 2015–2027, la sonde des ports loopback (5280–5295), l’attachement de session et le handshake WebSocket.'
+                  : 'Orchestrates OS checks, AutoCAD 2015–2027 registry inventory, loopback port scanning (5280–5295), session attach, and WebSocket handshake.'
               }
             />
           </h3>

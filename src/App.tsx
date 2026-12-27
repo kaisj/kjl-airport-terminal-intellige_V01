@@ -282,7 +282,7 @@ export default function App() {
       skipNextCadPushRef.current = false;
       return;
     }
-    if (!wsConnected || !bridgeWsRef.current || selectedTargets.length === 0) return;
+    if (!wsConnected || !bridgeWsRef.current || !bridgeSnapshot?.activeSessionId || selectedTargets.length === 0) return;
     const handles: string[] = [];
     const proj = projectRef.current;
     for (const t of selectedTargets) {
@@ -310,7 +310,7 @@ export default function App() {
       }, 120);
       return () => window.clearTimeout(timer);
     }
-  }, [selectedTargets, wsConnected]);
+  }, [selectedTargets, wsConnected, bridgeSnapshot?.activeSessionId]);
 
   const handleScanBridge = useCallback(async () => {
     setScanningBridge(true);

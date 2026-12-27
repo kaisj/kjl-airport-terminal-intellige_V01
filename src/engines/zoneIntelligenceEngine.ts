@@ -201,6 +201,16 @@ export function computeZoneAdjacencies(zones: Zone[], geometries: EntityGeometry
       maxX = Math.max(maxX, g.bbox.maxX);
       maxY = Math.max(maxY, g.bbox.maxY);
     }
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(maxY) ||
+      minX > maxX ||
+      minY > maxY
+    ) {
+      continue;
+    }
     const list = byLevel.get(z.levelId) ?? [];
     list.push({ id: z.id, bbox: { minX, minY, maxX, maxY } });
     byLevel.set(z.levelId, list);

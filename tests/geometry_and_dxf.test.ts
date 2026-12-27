@@ -75,6 +75,20 @@ describe('geometryEngine', () => {
     const hits = idx.queryBBox({ minX: 2, minY: 2, maxX: 4, maxY: 4 });
     expect(hits.map((h) => h.id)).toEqual(['a']);
   });
+
+  it('handles huge DXF/mm-scale, oversized, and non-finite bounding boxes safely', () => {
+    const idx = new SpatialIndex(25);
+    idx.build([
+      { id: 'room', bbox: { minX: 1000, minY: 1000, maxX: 2000, maxY: 2000 } },
+      { id: 'huge-site', bbox: { minX: -5_000_000, minY: -5_000_000, maxX: 5_000_000, maxY: 5_000_000 } },
+      { id: 'nan-entity', bbox: { minX: NaN, minY: 0, maxX: 10, maxY: 10 } },
+      { id: 'inf-entity', bbox: { minX: -Infinity, minY: 0, maxX: Infinity, maxY: 10 } },
+    ]);
+    const hits = idx.queryBBox({ minX: 1200, minY: 1200, maxX: 1300, maxY: 1300 });
+    expect(hits.map((h) => h.id).sort()).toEqual(['huge-site', 'room']);
+    const wideHits = idx.queryBBox({ minX: -10_000_000, minY: -10_000_000, maxX: 10_000_000, maxY: 10_000_000 });
+    expect(wideHits.map((h) => h.id).sort()).toEqual(['huge-site', 'room']);
+  });
 });
 
 describe('dxfParser (multi-level)', () => {

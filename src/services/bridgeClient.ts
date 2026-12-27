@@ -223,6 +223,7 @@ export function isAllowedLoopbackUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (u.username || u.password) return false;
     return u.hostname === '127.0.0.1' || u.hostname === 'localhost';
   } catch {
     return false;
@@ -238,6 +239,16 @@ export async function callBridgeProxy(
 ): Promise<BridgeProxyResult> {
   const clean = endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`;
   const [pathname, qs] = clean.split('?', 2);
+  if (pathname.includes('..') || pathname.includes('\\') || /%2f|%5c/i.test(pathname)) {
+    return {
+      ok: false,
+      status: 400,
+      elapsedMs: 0,
+      simulated: false,
+      url: '',
+      data: { ok: false, error: 'Chemin endpoint bridge invalide.' },
+    };
+  }
   const params = new URLSearchParams(qs || '');
   if (port && Number.isInteger(port)) params.set('port', String(port));
   const query = params.toString();
@@ -259,7 +270,10 @@ export async function callBridgeProxy(
       data = { ok: false, error: 'Réponse non-JSON reçue du proxy.' };
     }
     const simulated = Boolean(data && typeof data === 'object' && (data as { simulated?: boolean }).simulated === true);
-    return { ok: res.ok, status: res.status, elapsedMs, simulated, url, data };
+    const dataObj = data && typeof data === 'object' ? (data as { ok?: boolean; offline?: boolean }) : null;
+    const ok = res.ok && dataObj?.ok !== false;
+    const status = dataObj?.offline === true ? 0 : res.status;
+    return { ok, status, elapsedMs, simulated, url, data };
   } catch (err) {
     return {
       ok: false,
@@ -289,7 +303,8 @@ export async function runBridgeTestSuite(
   ];
 
   const results: BridgeSuiteProbe[] = [];
-  for (const s of specs) {
+  for (let i = 0; i < specs.length; i++) {
+    const s = specs[i];
     const r = await callBridgeProxy(s.method, s.path, s.method === 'POST' ? {} : undefined, port, 8000);
     const errMsg = r.data && typeof r.data === 'object' ? String((r.data as { error?: string }).error || '') : '';
     results.push({
@@ -301,9 +316,31 @@ export async function runBridgeTestSuite(
       status: r.status,
       elapsedMs: r.elapsedMs,
       simulated: r.simulated,
-      detail: r.ok ? (r.simulated ? 'DEMO SIMULATION' : 'OK (natif vérifié)') : (errMsg || `HTTP ${r.status}`),
+      detail: r.ok
+        ? (r.simulated ? 'DEMO SIMULATION' : 'OK (natif vérifié)')
+        : (errMsg || (r.status === 0 ? 'Bridge hors ligne' : `HTTP ${r.status}`)),
     });
     onProgress?.([...results]);
+
+    // Stop immediately if /health failed to avoid spamming doomed requests to an offline bridge.
+    if (i === 0 && !r.ok) {
+      for (let j = 1; j < specs.length; j++) {
+        const rest = specs[j];
+        results.push({
+          id: rest.id,
+          label: rest.label,
+          method: rest.method,
+          path: rest.path,
+          ok: false,
+          status: 0,
+          elapsedMs: 0,
+          simulated: false,
+          detail: 'Ignoré (bridge hors ligne)',
+        });
+      }
+      onProgress?.([...results]);
+      break;
+    }
   }
   return results;
 }
@@ -487,8 +524,10 @@ export function connectBridgeWebSocket(handlers: BridgeSocketHandlers): {
 } {
   let ws: WebSocket | null = null;
   let closed = false;
+  let connectTimer: number | null = null;
   let reconnectTimer: number | null = null;
   let pingTimer: number | null = null;
+  let reconnectDelayMs = 2500;
 
   const stopPing = () => {
     if (pingTimer !== null) {
@@ -501,14 +540,21 @@ export function connectBridgeWebSocket(handlers: BridgeSocketHandlers): {
     if (closed) return;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${protocol}//${window.location.host}/ws/bridge`;
+    let socket: WebSocket;
     try {
-      ws = new WebSocket(url);
+      socket = new WebSocket(url);
+      ws = socket;
     } catch {
       handlers.onStatusChange?.(false);
       return;
     }
 
-    ws.onopen = () => {
+    socket.onopen = () => {
+      if (closed) {
+        socket.close();
+        return;
+      }
+      reconnectDelayMs = 2500;
       handlers.onStatusChange?.(true);
       stopPing();
       const sendPing = () => {
@@ -520,7 +566,8 @@ export function connectBridgeWebSocket(handlers: BridgeSocketHandlers): {
       pingTimer = window.setInterval(sendPing, 8000);
     };
 
-    ws.onmessage = (ev) => {
+    socket.onmessage = (ev) => {
+      if (closed) return;
       try {
         const msg = JSON.parse(ev.data as string) as { type: string; payload?: unknown };
         if (msg.type === 'pong' && msg.payload) {
@@ -546,20 +593,23 @@ export function connectBridgeWebSocket(handlers: BridgeSocketHandlers): {
       }
     };
 
-    ws.onclose = () => {
+    socket.onclose = () => {
       stopPing();
+      if (ws === socket) ws = null;
       handlers.onStatusChange?.(false);
       if (!closed) {
-        reconnectTimer = window.setTimeout(open, 2500);
+        reconnectTimer = window.setTimeout(open, reconnectDelayMs);
+        reconnectDelayMs = Math.min(30000, Math.round(reconnectDelayMs * 1.8));
       }
     };
 
-    ws.onerror = () => {
-      ws?.close();
+    socket.onerror = () => {
+      if (socket.readyState === WebSocket.OPEN) socket.close();
     };
   };
 
-  open();
+  // Defer slightly so React StrictMode dev unmount cancels cleanly before opening a socket.
+  connectTimer = window.setTimeout(open, 60);
 
   return {
     sendSelection: (handles: string[]) => {
@@ -585,8 +635,12 @@ export function connectBridgeWebSocket(handlers: BridgeSocketHandlers): {
     close: () => {
       closed = true;
       stopPing();
+      if (connectTimer !== null) window.clearTimeout(connectTimer);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      ws?.close();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      ws = null;
     },
   };
 }
