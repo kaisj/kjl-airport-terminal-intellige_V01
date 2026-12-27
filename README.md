@@ -24,7 +24,7 @@ Le serveur démarre simultanément l’interface web et le hub bridge REST/WebSo
 - `npm run dev` : lance le Studio + Hub Bridge WebSocket sur le port dynamique.
 - `npm run build` : compile le build de production dans `dist/`.
 - `npm run lint` : vérification TypeScript (`tsc --noEmit`).
-- `npm test` : suite de tests unitaires Vitest (69 tests, dont le flux Import Drawing DWG via Bridge, les scripts/chemins du Bridge et la gestion de projets fichiers).
+- `npm test` : suite de tests unitaires Vitest (70 tests, dont le flux Import Drawing DWG via Bridge, les scripts/chemins du Bridge et la gestion de projets fichiers).
 - `npm run zip` : empaquetage archive ZIP.
 - `npm run deploy:plugin` : compile, vérifie (10 gates) et déploie le Bridge AutoCAD (Windows + AutoCAD requis ; options transmises après `--`, ex. `npm run deploy:plugin -- --targets 2026 --verify-only`). Équivalent : `scripts/deploy-bridge.bat`.
 - `npm run deploy:plugin:tests` : tests C# TCP/HTTP du plugin (`dotnet` requis).

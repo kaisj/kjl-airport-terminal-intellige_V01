@@ -3,6 +3,7 @@
  * In Electron desktop mode, this layer swaps transparently to SQLite IPC.
  */
 import type { AirportProject } from '../schema/types';
+import { remapOrphanProjectLevels } from './projectFileManager';
 
 const STORAGE_KEY = 'kjl_airport_terminal_project_v2';
 const PREFS_KEY = 'kjl_airport_ui_prefs_v2';
@@ -47,7 +48,9 @@ export function loadSavedProject(): AirportProject | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AirportProject;
     if (parsed && parsed.schemaVersion === '2.0.0' && Array.isArray(parsed.levels) && parsed.levels.length > 0) {
-      return parsed;
+      // Migration douce : rattache les entités importées avant le correctif
+      // de niveau cible (levelId orphelin) au premier niveau du projet.
+      return remapOrphanProjectLevels(parsed);
     }
     return null;
   } catch {

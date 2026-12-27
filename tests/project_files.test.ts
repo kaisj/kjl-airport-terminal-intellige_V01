@@ -6,6 +6,7 @@ import {
   loadProjectFromLibrary,
   parseProjectFile,
   projectFileName,
+  remapOrphanProjectLevels,
   saveProjectToLibrary,
   serializeProjectFile,
   type ProjectStorageBackend,
@@ -125,6 +126,26 @@ describe('project file serialize / parse round-trip', () => {
       expect(parsed.project.drawnFlowLines).toEqual([]);
       expect(parsed.project.validationIssues).toEqual([]);
     }
+  });
+
+  it('remaps orphan levels when loading (already-imported blank project)', () => {
+    // Projet déjà importé avant le correctif : géométries sur 'lvl-1'
+    // (inexistant), seul 'lvl-l0' existe -> elles doivent devenir visibles.
+    const orphanProject = {
+      ...createBlankProject('Projet déjà importé', { now: NOW, id: 'prj-orphan' }),
+      geometries: [{ id: 'g1', levelId: 'lvl-1' }],
+      layers: [{ id: 'lyr1', levelId: 'lvl-1' }, { id: 'lyr2' }],
+    } as unknown as ReturnType<typeof createBlankProject>;
+    const remapped = remapOrphanProjectLevels(orphanProject);
+    expect(remapped.geometries[0].levelId).toBe('lvl-l0');
+    expect(remapped.layers[0].levelId).toBe('lvl-l0');
+    expect(remapped.layers[1].levelId).toBeUndefined();
+    // Idempotent sur un projet sain.
+    expect(remapOrphanProjectLevels(remapped)).toBe(remapped);
+
+    const parsed = parseProjectFile(serializeProjectFile(orphanProject), { now: NOW });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.project.geometries[0].levelId).toBe('lvl-l0');
   });
 
   it('builds a slugged .json file name (accents stripped)', () => {
