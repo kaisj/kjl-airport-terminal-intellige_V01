@@ -24,7 +24,7 @@ Le serveur démarre simultanément l’interface web et le hub bridge REST/WebSo
 - `npm run dev` : lance le Studio + Hub Bridge WebSocket sur le port dynamique.
 - `npm run build` : compile le build de production dans `dist/`.
 - `npm run lint` : vérification TypeScript (`tsc --noEmit`).
-- `npm test` : suite de tests unitaires Vitest (88 tests, dont le flux Import Drawing DWG via Bridge, les scripts/chemins du Bridge et la gestion de projets fichiers).
+- `npm test` : suite de tests unitaires Vitest (94 tests, dont le flux Import Drawing DWG via Bridge, les scripts/chemins du Bridge et la gestion de projets fichiers).
 - `npm run zip` : empaquetage archive ZIP.
 - `npm run deploy:plugin` : compile, vérifie (10 gates) et déploie le Bridge AutoCAD (Windows + AutoCAD requis ; options transmises après `--`, ex. `npm run deploy:plugin -- --targets 2026 --verify-only`). Équivalent : `scripts/deploy-bridge.bat`.
 - `npm run deploy:plugin:tests` : tests C# TCP/HTTP du plugin (`dotnet` requis).
@@ -51,6 +51,8 @@ Sécurité d’édition et annulation :
 
 - **Case « Déplacer zones »** (barre supérieure, mémorisée entre les sessions) : décochée, les zones et nœuds ne se déplacent plus à la souris — impossible de modifier une position par un glisser accidentel pendant une sélection ; les clics et sélections restent inchangés.
 - **Ctrl+Z** annule la dernière modification, **Ctrl+Y** (ou Ctrl+Maj+Z) la rétablit — valables dans tous les modules, sans jamais interférer avec l’annulation de texte des champs de saisie.
+
+**Édition directe des sommets (double-clic)** : double-cliquez une zone (zone de sûreté comprise) ou une ligne de flux pour passer en mode édition — les coins deviennent des poignées carrées à glisser pour modifier les dimensions (aperçu en direct, snap grille si activé), les **milieux de côtés orange** insèrent un nouveau sommet en les tirant, et **Alt+clic sur un coin/point** le supprime. Surface, périmètre, centroïde et boîte englobante sont recalculés au relâchement, en une seule étape annulable (Ctrl+Z). Échap ou le bouton « Terminer » quitte le mode. Les zones multi-parties restent déplaçables en bloc mais non déformables sommet par sommet (message explicite).
 
 ## Connexion AutoCAD réelle (Windows)
 

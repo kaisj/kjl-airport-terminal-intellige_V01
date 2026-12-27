@@ -18,6 +18,7 @@ import type {
   NodeType,
   Point2D,
   ProgressRecord,
+  RawGeometry,
   ScenarioOverride,
   ValidationIssue,
   ValidationIssueStatus,
@@ -39,6 +40,7 @@ import {
   type SecurityBadgeTier,
 } from './engines/airsideSecurityEngine';
 import { computeSegmentLength } from './engines/circulationEngine';
+import { analyzeRawGeometry, hashString } from './engines/geometryEngine';
 import { firstImportedLevelId, sanitizeImportedLevels, type DxfImportResult } from './engines/dxfParser';
 import { exportProjectJson } from './engines/exportEngine';
 import {
@@ -622,6 +624,92 @@ export default function App() {
         : `Zone moved (ΔX ${dx >= 0 ? '+' : ''}${dx}m, ΔY ${dy >= 0 ? '+' : ''}${dy}m)`,
       'success'
     );
+  };
+
+  /** Édition directe de sommets (double-clic CAD) : remplace la géométrie d'une zone et recalcule surface/périmètre/centroïde en un seul commit undo. */
+  const handleReplaceZoneGeometry = (zoneId: string, geometryId: string, rawGeometry: RawGeometry) => {
+    const zoneBefore = project.zones.find((z) => z.id === zoneId);
+    let toastArea: number | null = null;
+    commitProject((prev) => {
+      const geometries = prev.geometries.map((g) => {
+        if (g.id !== geometryId) return g;
+        const analyzed = analyzeRawGeometry(rawGeometry);
+        const areaScale = g.nativeArea > 1e-9 ? g.areaMeters2 / g.nativeArea : 1;
+        const lenScale = g.nativePerimeter > 1e-9 ? g.perimeterMeters / g.nativePerimeter : 1;
+        toastArea = Number((analyzed.area * areaScale).toFixed(1));
+        return {
+          ...g,
+          rawGeometry,
+          svgPath: analyzed.svgPath,
+          fillRule: analyzed.fillRule,
+          bbox: analyzed.bbox,
+          centroid: analyzed.centroid,
+          nativeArea: Number(analyzed.area.toFixed(4)),
+          nativePerimeter: Number(analyzed.perimeter.toFixed(4)),
+          areaMeters2: Number((analyzed.area * areaScale).toFixed(3)),
+          perimeterMeters: Number((analyzed.perimeter * lenScale).toFixed(3)),
+          isClosed: analyzed.isClosed,
+          hasBulgeSegments: analyzed.hasBulgeSegments,
+          holeCount: analyzed.holeCount,
+          sourceHash: hashString(JSON.stringify(rawGeometry)),
+          syncStatus: g.syncStatus === 'APP_LOGICAL' ? 'APP_LOGICAL' as const : 'MODIFIED' as const,
+        };
+      });
+      const byId = new Map(geometries.map((g) => [g.id, g]));
+      return {
+        ...prev,
+        geometries,
+        zones: prev.zones.map((z) => {
+          if (z.id !== zoneId) return z;
+          return {
+            ...z,
+            areaMeters2: z.geometryRefs.reduce((s, r) => s + (byId.get(r)?.areaMeters2 ?? 0), 0),
+            perimeterMeters: z.geometryRefs.reduce((s, r) => s + (byId.get(r)?.perimeterMeters ?? 0), 0),
+            syncState: z.syncState === 'SYNCED' ? 'CONFLICT' as const : z.syncState,
+            updatedAt: new Date().toISOString(),
+          };
+        }),
+      };
+    });
+    if (zoneBefore) {
+      showToast(
+        ui.language === 'fr'
+          ? `Zone ${zoneBefore.code} modifiée${toastArea != null ? ` (${Math.round(toastArea)} m²)` : ''} — Ctrl+Z pour annuler.`
+          : `Zone ${zoneBefore.code} updated${toastArea != null ? ` (${Math.round(toastArea)} m²)` : ''} — Ctrl+Z to undo.`,
+        'success'
+      );
+    }
+  };
+
+  /** Édition de sommets d'une ligne de flux (double-clic) : déplace un point (+ son étape numérotée). */
+  const handleMoveFlowLinePoint = (lineId: string, index: number, pos: Point2D) => {
+    commitProject((prev) => ({
+      ...prev,
+      drawnFlowLines: (prev.drawnFlowLines ?? []).map((fl) =>
+        fl.id === lineId
+          ? {
+              ...fl,
+              points: fl.points.map((p, i) => (i === index ? pos : p)),
+              steps: fl.steps.map((s, i) => (i === index ? { ...s, position: pos } : s)),
+            }
+          : fl
+      ),
+    }));
+  };
+
+  /** Supprime un point d'une ligne de flux (Alt+clic sur un sommet en mode édition). */
+  const handleRemoveFlowLinePoint = (lineId: string, index: number) => {
+    commitProject((prev) => ({
+      ...prev,
+      drawnFlowLines: (prev.drawnFlowLines ?? []).map((fl) => {
+        if (fl.id !== lineId || fl.points.length <= 2) return fl;
+        const points = fl.points.filter((_, i) => i !== index);
+        const steps = fl.steps
+          .filter((_, i) => i !== index)
+          .map((s, i) => ({ ...s, stepNumber: i + 1, position: points[i] ?? s.position }));
+        return { ...fl, points, steps };
+      }),
+    }));
   };
 
   const handleMoveNode = (nodeId: string, pos: Point2D) => {
@@ -1408,6 +1496,9 @@ export default function App() {
               showSelectedZoneRestrictions={showZoneRestrictions}
               onMoveZone={handleMoveZone}
               onMoveNode={handleMoveNode}
+              onReplaceZoneGeometry={handleReplaceZoneGeometry}
+              onMoveFlowLinePoint={handleMoveFlowLinePoint}
+              onRemoveFlowLinePoint={handleRemoveFlowLinePoint}
             />
           )}
 
