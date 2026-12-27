@@ -2,24 +2,33 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildDemoAirportProject } from './data/demoTerminal';
 import { BHS_EQUIPMENT_CATALOG, DEFAULT_VISIBILITY } from './schema/catalogs';
 import type {
+  AccessRestriction,
   AirportProject,
   BhsEquipmentType,
   Category,
   CirculationNode,
   CirculationSegment,
+  DrawnFlowLine,
   Equipment,
   FlowColorPalette,
   LayerVisibilityState,
   Level,
   Lot,
   ModuleId,
+  NodeType,
   Point2D,
   ProgressRecord,
   ScenarioOverride,
   ValidationIssue,
   ValidationIssueStatus,
+  VerticalElementCategory,
   Zone,
 } from './schema/types';
+import {
+  buildZoneFromPolygon,
+  instantiateFlowTemplate,
+  type FlowProcessTemplate,
+} from './engines/cadDrawingEngine';
 import { computeSegmentLength } from './engines/circulationEngine';
 import type { DxfImportResult } from './engines/dxfParser';
 import { duplicateScenario } from './engines/scenarioEngine';
@@ -523,6 +532,119 @@ export default function App() {
     showToast(`Équipement ${eq.code} ajouté (capacité à renseigner).`);
   };
 
+  const handleCreateDrawnZone = (input: {
+    vertices: Point2D[];
+    code: string;
+    name: string;
+    categoryId: string;
+    accessRestriction: AccessRestriction;
+    colorOverride?: string;
+  }) => {
+    const drawingId =
+      project.levels.find((l) => l.id === activeLevelId)?.drawingIds[0] ??
+      project.drawings[0]?.id ??
+      'dwg-web';
+    const layerId = project.layers[0]?.id ?? 'layer-web-zones';
+    const { geometry, zone } = buildZoneFromPolygon({
+      ...input,
+      levelId: activeLevelId,
+      drawingId,
+      layerId,
+    });
+    commitProject((prev) => ({
+      ...prev,
+      geometries: [...prev.geometries, geometry],
+      zones: [...prev.zones, zone],
+    }));
+    setSelectedTargets([{ kind: 'ZONE', id: zone.id }]);
+    setUi((u) => ({ ...u, rightDrawerOpen: true }));
+    showToast(`Zone ${zone.code} tracée (${Math.round(zone.areaMeters2)} m²).`, 'success');
+  };
+
+  const handleDeleteZone = (id: string) => {
+    commitProject((prev) => {
+      const target = prev.zones.find((z) => z.id === id);
+      const geomRefSet = new Set(target?.geometryRefs ?? []);
+      return {
+        ...prev,
+        zones: prev.zones.filter((z) => z.id !== id),
+        geometries: prev.geometries.filter((g) => !(geomRefSet.has(g.id) && g.syncStatus === 'APP_LOGICAL')),
+      };
+    });
+    setSelectedTargets([]);
+    showToast('Zone supprimée.', 'info');
+  };
+
+  const handleCreateVerticalNode = (input: {
+    pos: Point2D;
+    verticalCategory: VerticalElementCategory;
+    type: NodeType;
+    code: string;
+    flowDirectionLabel: 'Up' | 'Down' | 'Up/Down';
+    targetLevelId?: string;
+    functionDesc: string;
+  }) => {
+    const activeCode = project.levels.find((l) => l.id === activeLevelId)?.code ?? activeLevelId;
+    const targetCode = input.targetLevelId ? (project.levels.find((l) => l.id === input.targetLevelId)?.code ?? input.targetLevelId) : undefined;
+    const connectedLevelIds = input.targetLevelId ? [activeLevelId, input.targetLevelId] : [activeLevelId];
+    const newNode: CirculationNode = {
+      id: `nv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+      code: input.code,
+      label: input.functionDesc || input.code,
+      type: input.type,
+      levelId: activeLevelId,
+      position: input.pos,
+      isVerticalConnector: true,
+      connectedLevelIds,
+      verticalCategory: input.verticalCategory,
+      flowDirectionLabel: input.flowDirectionLabel,
+      connectionLabel: targetCode ? `${activeCode} - ${targetCode}` : activeCode,
+      functionDesc: input.functionDesc,
+      capacityPerHour: { value: null, unit: 'pax/h', dataSource: 'USER_INPUT', isEstimate: false },
+    };
+    commitProject((prev) => ({ ...prev, nodes: [...prev.nodes, newNode] }));
+    setSelectedTargets([{ kind: 'NODE', id: newNode.id }]);
+    setUi((u) => ({ ...u, rightDrawerOpen: true }));
+    showToast(`Élément vertical ${newNode.code} (${newNode.verticalCategory}) ajouté.`, 'success');
+  };
+
+  const handleCreateFlowLine = (line: DrawnFlowLine) => {
+    commitProject((prev) => ({
+      ...prev,
+      drawnFlowLines: [...(prev.drawnFlowLines ?? []), line],
+    }));
+    setSelectedTargets([{ kind: 'FLOW_LINE', id: line.id }]);
+    setUi((u) => ({ ...u, rightDrawerOpen: true }));
+    showToast(`Flux animé ${line.code} créé (${line.points.length} pts).`, 'success');
+  };
+
+  const handleUpdateFlowLine = (id: string, patch: Partial<DrawnFlowLine>) => {
+    commitProject((prev) => ({
+      ...prev,
+      drawnFlowLines: (prev.drawnFlowLines ?? []).map((fl) => (fl.id === id ? { ...fl, ...patch } : fl)),
+    }));
+  };
+
+  const handleDeleteFlowLine = (id: string) => {
+    commitProject((prev) => ({
+      ...prev,
+      drawnFlowLines: (prev.drawnFlowLines ?? []).filter((fl) => fl.id !== id),
+    }));
+    setSelectedTargets([]);
+    showToast('Ligne de flux supprimée.', 'info');
+  };
+
+  const handleDeployFlowTemplate = (tpl: FlowProcessTemplate, centerWcs: Point2D) => {
+    const line = instantiateFlowTemplate(tpl, activeLevelId, centerWcs, 56);
+    commitProject((prev) => ({
+      ...prev,
+      drawnFlowLines: [...(prev.drawnFlowLines ?? []), line],
+    }));
+    setSelectedTargets([{ kind: 'FLOW_LINE', id: line.id }]);
+    setUi((u) => ({ ...u, rightDrawerOpen: true }));
+    showToast(`Processus « ${tpl.titleFr} » implanté (${line.steps.length} étapes).`, 'success');
+  };
+
   const handleMergeSelectedZones = () => {
     const ids = selectedTargets.filter((t) => t.kind === 'ZONE').map((t) => t.id);
     const toMerge = project.zones.filter((z) => ids.includes(z.id));
@@ -800,6 +922,10 @@ export default function App() {
               onPlaceNode={handlePlaceNode}
               onConnectNodes={handleConnectNodes}
               onPlaceBhsEquipment={handlePlaceBhsEquipment}
+              onCreateDrawnZone={handleCreateDrawnZone}
+              onCreateVerticalNode={handleCreateVerticalNode}
+              onCreateFlowLine={handleCreateFlowLine}
+              onDeployFlowTemplate={handleDeployFlowTemplate}
               focusPointTrigger={focusPointTrigger}
               svgRefExternal={svgRef}
               lang={ui.language}
@@ -902,11 +1028,14 @@ export default function App() {
             selectedTargets={selectedTargets}
             onClose={() => setUi((u) => ({ ...u, rightDrawerOpen: false }))}
             onUpdateZone={handleUpdateZone}
+            onDeleteZone={handleDeleteZone}
             onUpdateProgress={handleUpdateProgress}
             onUpdateNode={handleUpdateNode}
             onUpdateSegment={handleUpdateSegment}
             onUpdateEquipment={handleUpdateEquipment}
             onDeleteEquipment={handleDeleteEquipment}
+            onUpdateFlowLine={handleUpdateFlowLine}
+            onDeleteFlowLine={handleDeleteFlowLine}
             onJumpToLevel={setActiveLevelId}
             lang={ui.language}
           />

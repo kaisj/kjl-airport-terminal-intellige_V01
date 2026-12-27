@@ -3,17 +3,22 @@ import {
   ArrowUpDown,
   Crosshair,
   FastForward,
+  GitCommitHorizontal,
   Grid,
   Hand,
   Layers,
   Maximize2,
   MousePointer2,
   Pause,
+  PenTool,
+  Pentagon,
   Play,
   PlusCircle,
+  RectangleHorizontal,
   RotateCcw,
   Ruler,
   Square,
+  Table2,
   Tag,
   Waypoints,
   ZoomIn,
@@ -21,15 +26,19 @@ import {
 } from 'lucide-react';
 import { BHS_EQUIPMENT_CATALOG } from '../schema/catalogs';
 import type {
+  AccessRestriction,
   AirportProject,
   AppLanguage,
   BhsEquipmentType,
   CirculationNode,
+  DrawnFlowLine,
   EntityGeometry,
   LayerVisibilityState,
   ModuleId,
+  NodeType,
   Point2D,
   ThemeMode,
+  VerticalElementCategory,
   Zone,
 } from '../schema/types';
 import { buildRouteGeometry, getSegmentPolyline } from '../engines/circulationEngine';
@@ -38,13 +47,44 @@ import { mergeBBoxes, wcsBBoxToSvgViewBox } from '../engines/geometryEngine';
 import { applyScenarioOverrides } from '../engines/scenarioEngine';
 import { analyzePassengerFlows } from '../engines/passengerFlowEngine';
 import { analyzeBhsSystem } from '../engines/bhsEngine';
+import {
+  DEFAULT_SNAP_SETTINGS,
+  TERMINAL_FLOW_PRESETS,
+  VERTICAL_ELEMENT_PRESETS,
+  buildFlowSvgPath,
+  computeSnapPoint,
+  polygonAreaAndPerimeter,
+  type FlowProcessTemplate,
+  type SnapResult,
+  type SnapSettings,
+} from '../engines/cadDrawingEngine';
+import { FlowLineRenderer } from './canvas/FlowLineRenderer';
+import { FlowProcessSidebar } from './canvas/FlowProcessSidebar';
+import { VerticalCirculationTable } from './canvas/VerticalCirculationTable';
+import {
+  DrawingStudioBar,
+  type FlowLineDraftConfig,
+  type VerticalDraftConfig,
+  type ZoneDraftConfig,
+} from './canvas/DrawingStudioBar';
 import { ACCESS_LABELS } from '../i18n';
 
-export type CanvasTool = 'select' | 'pan' | 'measure-dist' | 'measure-area' | 'add-node' | 'add-segment' | 'place-bhs';
+export type CanvasTool =
+  | 'select'
+  | 'pan'
+  | 'measure-dist'
+  | 'measure-area'
+  | 'add-node'
+  | 'add-segment'
+  | 'place-bhs'
+  | 'draw-zone-rect'
+  | 'draw-zone-poly'
+  | 'draw-flow-line'
+  | 'place-vertical';
 export type SymbologyMode = 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP';
 
 export interface SelectionTarget {
-  kind: 'ZONE' | 'NODE' | 'SEGMENT' | 'EQUIPMENT' | 'ISSUE';
+  kind: 'ZONE' | 'NODE' | 'SEGMENT' | 'EQUIPMENT' | 'ISSUE' | 'FLOW_LINE';
   id: string;
   multi?: boolean;
 }
@@ -66,6 +106,25 @@ interface PlanCanvasProps {
   onPlaceNode: (pos: Point2D) => void;
   onConnectNodes: (fromId: string, toId: string) => void;
   onPlaceBhsEquipment: (type: BhsEquipmentType, pos: Point2D) => void;
+  onCreateDrawnZone: (input: {
+    vertices: Point2D[];
+    code: string;
+    name: string;
+    categoryId: string;
+    accessRestriction: AccessRestriction;
+    colorOverride?: string;
+  }) => void;
+  onCreateVerticalNode: (input: {
+    pos: Point2D;
+    verticalCategory: VerticalElementCategory;
+    type: NodeType;
+    code: string;
+    flowDirectionLabel: 'Up' | 'Down' | 'Up/Down';
+    targetLevelId?: string;
+    functionDesc: string;
+  }) => void;
+  onCreateFlowLine: (line: DrawnFlowLine) => void;
+  onDeployFlowTemplate: (tpl: FlowProcessTemplate, centerWcs: Point2D) => void;
   focusPointTrigger?: { point: Point2D; nonce: number } | null;
   svgRefExternal?: React.RefObject<SVGSVGElement | null>;
   lang: AppLanguage;
@@ -117,6 +176,7 @@ export function PlanCanvas({
   visibility, symbology, onChangeSymbology, onToggleVisibility, onApplyPreset,
   selectedTargets, onSelect, onJumpToLevel, pendingBhsType,
   onPlaceNode, onConnectNodes, onPlaceBhsEquipment,
+  onCreateDrawnZone, onCreateVerticalNode, onCreateFlowLine, onDeployFlowTemplate,
   focusPointTrigger, svgRefExternal, lang, theme,
   isPlaying, onTogglePlay, onStopAnim, animSpeed, onChangeAnimSpeed,
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
@@ -127,12 +187,59 @@ export function PlanCanvas({
   const particleLayerRef = useRef<SVGGElement | null>(null);
   const [tool, setTool] = useState<CanvasTool>('select');
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const [processPanelOpen, setProcessPanelOpen] = useState(false);
+  const [verticalTableOpen, setVerticalTableOpen] = useState(false);
   const [connectStartNodeId, setConnectStartNodeId] = useState<string | null>(null);
   const [measurePts, setMeasurePts] = useState<Point2D[]>([]);
   const [cursorWcs, setCursorWcs] = useState<Point2D | null>(null);
   const [hoverZone, setHoverZone] = useState<Zone | null>(null);
   const [timelineSec, setTimelineSec] = useState(0);
   const animTimeRef = useRef(0);
+
+  // CAD snapping & drawing studio state
+  const [snapSettings, setSnapSettings] = useState<SnapSettings>(DEFAULT_SNAP_SETTINGS);
+  const [snapState, setSnapState] = useState<SnapResult>({ point: { x: 0, y: 0 }, kind: 'NONE' });
+  const [draftPts, setDraftPts] = useState<Point2D[]>([]);
+  const [rectStart, setRectStart] = useState<Point2D | null>(null);
+  const rectDraggingRef = useRef(false);
+
+  const [zoneDraft, setZoneDraft] = useState<ZoneDraftConfig>(() => ({
+    code: 'Z-NEW',
+    name: lang === 'fr' ? 'Nouvelle zone' : 'New zone',
+    categoryId: project.categories[0]?.id ?? 'cat-unclassified',
+    accessRestriction: 'PUBLIC',
+    colorOverride: project.categories[0]?.colorHex ?? '#0284C7',
+  }));
+  const [verticalDraft, setVerticalDraft] = useState<VerticalDraftConfig>(() => ({
+    verticalCategory: 'PAX',
+    type: 'ESCALATOR',
+    code: 'ESC-A01',
+    flowDirectionLabel: 'Up/Down',
+    targetLevelId: project.levels.find((l) => l.id !== activeLevelId)?.id ?? '',
+    functionDesc: 'Transports passengers between levels',
+  }));
+  const [flowDraft, setFlowDraft] = useState<FlowLineDraftConfig>(() => {
+    const p = TERMINAL_FLOW_PRESETS[0];
+    return {
+      code: 'INTDEP',
+      name: lang === 'fr' ? p.labelFr : p.labelEn,
+      category: p.category,
+      colorHex: p.colorHex,
+      width: p.defaultWidth,
+      opacity: 0.94,
+      lineStyle: p.defaultStyle,
+      routing: p.defaultRouting,
+      startHead: 'dot',
+      endHead: p.defaultEndHead,
+      animated: true,
+      animationDir: 'forward',
+      animationSpeed: p.defaultSpeed,
+      glow: p.defaultGlow,
+      showStepNumbers: true,
+      calloutFrom: '',
+      calloutTo: '',
+    };
+  });
 
   // Switch into BHS placement tool automatically when catalog item chosen
   useEffect(() => {
@@ -185,6 +292,7 @@ export function PlanCanvas({
     return project.geometries.filter((g) => g.levelId === activeLevelId && !zoneGeomIds.has(g.id));
   }, [project.geometries, project.zones, activeLevelId]);
 
+  const levelGeomsAll = useMemo(() => project.geometries.filter((g) => g.levelId === activeLevelId), [project.geometries, activeLevelId]);
   const levelZones = useMemo(() => project.zones.filter((z) => z.levelId === activeLevelId), [project.zones, activeLevelId]);
   const levelNodes = useMemo(() => project.nodes.filter((n) => n.levelId === activeLevelId), [project.nodes, activeLevelId]);
   const levelSegments = useMemo(
@@ -192,10 +300,132 @@ export function PlanCanvas({
     [effective.segments, activeLevelId]
   );
   const levelEquipment = useMemo(() => effective.equipment.filter((e) => e.levelId === activeLevelId), [effective.equipment, activeLevelId]);
+  const levelFlowLines = useMemo(
+    () => (project.drawnFlowLines ?? []).filter((fl) => fl.levelId === activeLevelId),
+    [project.drawnFlowLines, activeLevelId]
+  );
   const levelIssues = useMemo(
     () => project.validationIssues.filter((i) => i.status === 'OPEN' && i.levelId === activeLevelId && i.locationWcs),
     [project.validationIssues, activeLevelId]
   );
+
+  // Keep default vertical target level valid when switching floors
+  useEffect(() => {
+    setVerticalDraft((prev) =>
+      prev.targetLevelId && prev.targetLevelId !== activeLevelId
+        ? prev
+        : { ...prev, targetLevelId: project.levels.find((l) => l.id !== activeLevelId)?.id ?? '' }
+    );
+  }, [activeLevelId, project.levels]);
+
+  const isDrawingTool =
+    tool === 'draw-zone-rect' || tool === 'draw-zone-poly' || tool === 'draw-flow-line' || tool === 'place-vertical';
+
+  const commitPolygonZone = useCallback((vertices: Point2D[]) => {
+    if (vertices.length < 3) return;
+    const nextIdx = project.zones.filter((z) => z.syncState === 'APP_ONLY').length + 1;
+    const code = zoneDraft.code.trim() || `Z-W${String(nextIdx).padStart(2, '0')}`;
+    const name = zoneDraft.name.trim() || `${lang === 'fr' ? 'Zone' : 'Zone'} ${code}`;
+    onCreateDrawnZone({
+      vertices,
+      code,
+      name,
+      categoryId: zoneDraft.categoryId,
+      accessRestriction: zoneDraft.accessRestriction,
+      colorOverride: zoneDraft.colorOverride,
+    });
+    setZoneDraft((prev) => ({
+      ...prev,
+      code: `Z-W${String(nextIdx + 1).padStart(2, '0')}`,
+    }));
+    setDraftPts([]);
+    setRectStart(null);
+  }, [project.zones, zoneDraft, lang, onCreateDrawnZone]);
+
+  const commitFlowLine = useCallback((pts: Point2D[]) => {
+    if (pts.length < 2) return;
+    const preset = TERMINAL_FLOW_PRESETS.find((p) => p.category === flowDraft.category) ?? TERMINAL_FLOW_PRESETS[0];
+    const nextIdx = (project.drawnFlowLines?.length ?? 0) + 1;
+    const id = `fl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const line: DrawnFlowLine = {
+      id,
+      code: `${flowDraft.code.trim() || preset.shortLabel.toUpperCase().replace(/[^A-Z0-9]/g, '')}-${nextIdx}`,
+      name: flowDraft.name.trim() || (lang === 'fr' ? preset.labelFr : preset.labelEn),
+      levelId: activeLevelId,
+      category: flowDraft.category,
+      domain: preset.domain,
+      points: pts,
+      colorHex: flowDraft.colorHex,
+      width: flowDraft.width,
+      opacity: flowDraft.opacity,
+      lineStyle: flowDraft.lineStyle,
+      routing: flowDraft.routing,
+      startHead: flowDraft.startHead,
+      endHead: flowDraft.endHead,
+      animated: flowDraft.animated,
+      animationDir: flowDraft.animationDir,
+      animationSpeed: flowDraft.animationSpeed,
+      glow: flowDraft.glow,
+      showStepNumbers: flowDraft.showStepNumbers,
+      calloutFrom: flowDraft.calloutFrom.trim() || undefined,
+      calloutTo: flowDraft.calloutTo.trim() || undefined,
+      visible: true,
+      createdAt: new Date().toISOString(),
+      steps: pts.map((p, i) => ({
+        id: `${id}-s${i + 1}`,
+        stepNumber: i + 1,
+        label: i === 0 ? 'Départ' : i === pts.length - 1 ? 'Arrivée' : `Étape ${i + 1}`,
+        position: p,
+        levelId: activeLevelId,
+        nodeShape: i === 0 || i === pts.length - 1 ? 'endpoint' : 'step',
+      })),
+    };
+    onCreateFlowLine(line);
+    setDraftPts([]);
+  }, [flowDraft, project.drawnFlowLines, activeLevelId, lang, onCreateFlowLine]);
+
+  const handleFinishDraft = useCallback(() => {
+    if (tool === 'draw-zone-poly' && draftPts.length >= 3) {
+      commitPolygonZone(draftPts);
+    } else if (tool === 'draw-flow-line' && draftPts.length >= 2) {
+      commitFlowLine(draftPts);
+    }
+  }, [tool, draftPts, commitPolygonZone, commitFlowLine]);
+
+  const handleCancelDraft = useCallback(() => {
+    setDraftPts([]);
+    setRectStart(null);
+    rectDraggingRef.current = false;
+    setMeasurePts([]);
+    setConnectStartNodeId(null);
+    setTool('select');
+  }, []);
+
+  // Keyboard shortcuts for fast CAD drafting
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      if (e.key === 'Escape') {
+        handleCancelDraft();
+      } else if (e.key === 'Enter' && (tool === 'draw-zone-poly' || tool === 'draw-flow-line')) {
+        e.preventDefault();
+        handleFinishDraft();
+      } else if (e.key === 'Backspace' && draftPts.length > 0 && (tool === 'draw-zone-poly' || tool === 'draw-flow-line')) {
+        e.preventDefault();
+        setDraftPts((prev) => prev.slice(0, -1));
+      } else if (e.key === 'o' || e.key === 'O') {
+        setSnapSettings((prev) => ({ ...prev, ortho: !prev.ortho }));
+      } else if (e.key === 's' || e.key === 'S') {
+        if (!e.ctrlKey && !e.metaKey) {
+          setSnapSettings((prev) => ({ ...prev, enabled: !prev.enabled }));
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [tool, draftPts.length, handleCancelDraft, handleFinishDraft]);
 
   const selectedIds = useMemo(() => new Set(selectedTargets.map((t) => `${t.kind}:${t.id}`)), [selectedTargets]);
   const segLoadById = useMemo(() => new Map(paxAnalysis.segmentLoads.map((s) => [s.segmentId, s])), [paxAnalysis]);
@@ -401,21 +631,92 @@ export function PlanCanvas({
     zoomBy(e.deltaY > 0 ? 1.15 : 0.87, e.clientX, e.clientY);
   };
 
+  const snapWcsPoint = useCallback((raw: Point2D): SnapResult => {
+    const anchor =
+      rectStart ?? (draftPts.length > 0 ? draftPts[draftPts.length - 1] : null);
+    return computeSnapPoint(raw, snapSettings, {
+      anchor,
+      nodes: levelNodes,
+      geometries: levelGeomsAll,
+      flowLines: levelFlowLines,
+      draftPoints: tool === 'draw-zone-poly' ? draftPts : undefined,
+    });
+  }, [rectStart, draftPts, snapSettings, levelNodes, levelGeomsAll, levelFlowLines, tool]);
+
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    const pt = clientToWcs(e.clientX, e.clientY);
+    const rawPt = clientToWcs(e.clientX, e.clientY);
     if (e.button === 1 || tool === 'pan') {
       dragRef.current = { active: true, startX: e.clientX, startY: e.clientY, startVb: vb };
       (e.currentTarget as Element).setPointerCapture(e.pointerId);
       return;
     }
-    if (!pt) return;
+    if (!rawPt || e.button !== 0) return;
+
+    const snapped = isDrawingTool || tool === 'add-node' || tool.startsWith('measure')
+      ? snapWcsPoint(rawPt).point
+      : rawPt;
+
+    if (tool === 'draw-zone-rect') {
+      if (!rectStart) {
+        setRectStart(snapped);
+        rectDraggingRef.current = true;
+      } else {
+        const w = Math.abs(snapped.x - rectStart.x);
+        const h = Math.abs(snapped.y - rectStart.y);
+        if (w >= 0.5 && h >= 0.5) {
+          const x1 = Math.min(rectStart.x, snapped.x);
+          const x2 = Math.max(rectStart.x, snapped.x);
+          const y1 = Math.min(rectStart.y, snapped.y);
+          const y2 = Math.max(rectStart.y, snapped.y);
+          commitPolygonZone([
+            { x: x1, y: y1 },
+            { x: x2, y: y1 },
+            { x: x2, y: y2 },
+            { x: x1, y: y2 },
+          ]);
+        }
+        rectDraggingRef.current = false;
+      }
+      return;
+    }
+
+    if (tool === 'draw-zone-poly') {
+      if (draftPts.length >= 3) {
+        const d0 = Math.hypot(snapped.x - draftPts[0].x, snapped.y - draftPts[0].y);
+        if (d0 <= Math.max(1.2, snapSettings.toleranceMeters * 0.9)) {
+          commitPolygonZone(draftPts);
+          return;
+        }
+      }
+      setDraftPts((prev) => [...prev, snapped]);
+      return;
+    }
+
+    if (tool === 'draw-flow-line') {
+      setDraftPts((prev) => [...prev, snapped]);
+      return;
+    }
+
+    if (tool === 'place-vertical') {
+      onCreateVerticalNode({
+        pos: snapped,
+        verticalCategory: verticalDraft.verticalCategory,
+        type: verticalDraft.type,
+        code: verticalDraft.code.trim() || `${verticalDraft.verticalCategory}-1`,
+        flowDirectionLabel: verticalDraft.flowDirectionLabel,
+        targetLevelId: verticalDraft.targetLevelId || undefined,
+        functionDesc: verticalDraft.functionDesc,
+      });
+      return;
+    }
+
     if (tool === 'measure-dist' || tool === 'measure-area') {
-      setMeasurePts((prev) => [...prev, pt]);
+      setMeasurePts((prev) => [...prev, snapped]);
     } else if (tool === 'add-node') {
-      onPlaceNode(pt);
+      onPlaceNode(snapped);
       setTool('select');
     } else if (tool === 'place-bhs' && pendingBhsType) {
-      onPlaceBhsEquipment(pendingBhsType, pt);
+      onPlaceBhsEquipment(pendingBhsType, rawPt);
     } else if (tool === 'select' && e.target === svgRef.current) {
       onSelect(null);
       setConnectStartNodeId(null);
@@ -423,7 +724,17 @@ export function PlanCanvas({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    setCursorWcs(clientToWcs(e.clientX, e.clientY));
+    const rawPt = clientToWcs(e.clientX, e.clientY);
+    if (rawPt) {
+      if (isDrawingTool || tool === 'add-node' || tool.startsWith('measure')) {
+        const res = snapWcsPoint(rawPt);
+        setSnapState(res);
+        setCursorWcs(res.point);
+      } else {
+        setSnapState({ point: rawPt, kind: 'NONE' });
+        setCursorWcs(rawPt);
+      }
+    }
     if (!dragRef.current?.active) return;
     const svg = svgRef.current;
     if (!svg) return;
@@ -438,7 +749,26 @@ export function PlanCanvas({
     });
   };
 
-  const handlePointerUp = () => { dragRef.current = null; };
+  const handlePointerUp = () => {
+    dragRef.current = null;
+    if (tool === 'draw-zone-rect' && rectDraggingRef.current && rectStart && cursorWcs) {
+      const w = Math.abs(cursorWcs.x - rectStart.x);
+      const h = Math.abs(cursorWcs.y - rectStart.y);
+      if (w >= 2 && h >= 2) {
+        const x1 = Math.min(rectStart.x, cursorWcs.x);
+        const x2 = Math.max(rectStart.x, cursorWcs.x);
+        const y1 = Math.min(rectStart.y, cursorWcs.y);
+        const y2 = Math.max(rectStart.y, cursorWcs.y);
+        commitPolygonZone([
+          { x: x1, y: y1 },
+          { x: x2, y: y1 },
+          { x: x2, y: y2 },
+          { x: x1, y: y2 },
+        ]);
+      }
+      rectDraggingRef.current = false;
+    }
+  };
 
   const zoneFill = (z: Zone): { fill: string; stroke: string; opacity: number } => {
     if (effective.disabledZoneIds.has(z.id)) {
@@ -516,12 +846,16 @@ export function PlanCanvas({
         ref={svgRef}
         viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
         preserveAspectRatio="xMidYMid meet"
-        className={`w-full h-full block ${tool === 'pan' ? 'cursor-grab active:cursor-grabbing' : tool === 'add-node' || tool === 'place-bhs' || tool.startsWith('measure') ? 'cursor-crosshair' : 'cursor-default'}`}
+        className={`w-full h-full block ${tool === 'pan' ? 'cursor-grab active:cursor-grabbing' : isDrawingTool || tool === 'add-node' || tool === 'place-bhs' || tool.startsWith('measure') ? 'cursor-crosshair' : 'cursor-default'}`}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={() => { handlePointerUp(); setCursorWcs(null); }}
+        onDoubleClick={() => {
+          if (tool === 'draw-zone-poly' && draftPts.length >= 3) commitPolygonZone(draftPts);
+          else if (tool === 'draw-flow-line' && draftPts.length >= 2) commitFlowLine(draftPts);
+        }}
       >
         <defs>
           <filter id="kjl-glow" x="-60%" y="-60%" width="220%" height="220%">
@@ -533,6 +867,9 @@ export function PlanCanvas({
           </filter>
           <marker id="kjl-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse">
             <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={theme === 'dark' ? '#94A3B8' : '#475569'} />
+          </marker>
+          <marker id="kjl-fl-mid-arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3.8" markerHeight="3.8" orient="auto">
+            <path d="M 1 1.5 L 9 5 L 1 8.5 L 3 5 Z" fill={theme === 'dark' ? '#F8FAFC' : '#0F172A'} />
           </marker>
           <pattern id="kjl-cad-grid" width="20" height="20" patternUnits="userSpaceOnUse">
             <path d="M 20 0 L 0 0 0 20" fill="none" stroke={theme === 'dark' ? 'rgba(148,163,184,0.06)' : 'rgba(100,116,139,0.09)'} strokeWidth="0.25" />
@@ -749,23 +1086,62 @@ export function PlanCanvas({
           </g>
         )}
 
+        {/* Drawn Modern Animated Flow Lines (Passenger / Transfer / Goods / Waste / Crew / VVIP / Emergency) */}
+        <g>
+          {levelFlowLines.map((fl) => (
+            <FlowLineRenderer
+              key={fl.id}
+              line={fl}
+              selected={selectedIds.has(`FLOW_LINE:${fl.id}`)}
+              isPlaying={isPlaying}
+              globalSpeed={animSpeed}
+              dark={theme === 'dark'}
+              onSelect={(e) => {
+                if (tool !== 'select') return;
+                e.stopPropagation();
+                onSelect({ kind: 'FLOW_LINE', id: fl.id });
+              }}
+            />
+          ))}
+        </g>
+
         {/* Decoupled 60fps Particle Layer (direct DOM updates, zero React churn!) */}
         <g ref={particleLayerRef} pointerEvents="none" />
 
-        {/* Circulation Nodes + Vertical Floor Jump Chips */}
+        {/* Circulation Nodes + Color-Coded Vertical Element Badges (PAX / STAFF / VVIP / EMERGENCY) */}
         <g>
           {levelNodes.map((n: CirculationNode) => {
             const isSel = selectedIds.has(`NODE:${n.id}`) || connectStartNodeId === n.id;
-            const isVert = Boolean(n.isVerticalConnector && n.connectedLevelIds && n.connectedLevelIds.length > 1);
-            const targetLvId = isVert ? n.connectedLevelIds?.find((id) => id !== activeLevelId) : undefined;
+            const isVert = Boolean(
+              n.isVerticalConnector ||
+              n.type === 'ESCALATOR' ||
+              n.type === 'ELEVATOR' ||
+              n.type === 'STAIRCASE' ||
+              n.type === 'RAMP' ||
+              n.type === 'BAGGAGE_CHUTE'
+            );
+            const hasMultiLv = Boolean(n.connectedLevelIds && n.connectedLevelIds.length > 1);
+            const targetLvId = hasMultiLv ? n.connectedLevelIds?.find((id) => id !== activeLevelId) : undefined;
             const targetLv = targetLvId ? project.levels.find((l) => l.id === targetLvId) : undefined;
+
+            const vertCat = n.verticalCategory ?? (
+              isVert
+                ? (n.code.toUpperCase().startsWith('VVIP') ? 'VVIP'
+                  : n.code.toUpperCase().startsWith('STB') || n.code.toUpperCase().includes('EMERG') ? 'EMERGENCY'
+                  : n.code.toUpperCase().startsWith('SL') || n.code.toUpperCase().startsWith('DL') || n.code.toUpperCase().startsWith('FL') ? 'STAFF'
+                  : 'PAX')
+                : undefined
+            );
+            const vertPreset = vertCat ? VERTICAL_ELEMENT_PRESETS.find((p) => p.category === vertCat) : undefined;
+
             const col =
-              n.type === 'GATE' ? '#4F46E5' :
-              n.type === 'CHECKPOINT' ? '#EF4444' :
-              n.type === 'TRANSFER' ? '#8B5CF6' :
-              isVert ? '#0EA5E9' :
-              n.type === 'BUS_STOP' || n.type === 'TAXI_STAND' || n.type === 'PARKING_NODE' || n.type === 'VEHICLE_ACCESS' ? '#F97316' :
-              '#10B981';
+              vertPreset?.colorHex ??
+              (n.type === 'GATE' ? '#4F46E5' :
+               n.type === 'CHECKPOINT' ? '#EF4444' :
+               n.type === 'TRANSFER' ? '#8B5CF6' :
+               isVert ? '#0EA5E9' :
+               n.type === 'BUS_STOP' || n.type === 'TAXI_STAND' || n.type === 'PARKING_NODE' || n.type === 'VEHICLE_ACCESS' ? '#F97316' :
+               '#10B981');
 
             return (
               <g
@@ -789,9 +1165,63 @@ export function PlanCanvas({
                 }}
                 className="cursor-pointer"
               >
-                <circle r={isSel ? 2.4 : 1.55} fill={theme === 'dark' ? '#0B1120' : '#FFFFFF'} stroke={isSel ? '#38BDF8' : col} strokeWidth={isSel ? 0.9 : 0.6} />
-                {isVert && targetLv && (
-                  <g transform="translate(2.2, -3.2)" onClick={(e) => { e.stopPropagation(); onJumpToLevel(targetLv.id); }}>
+                {vertPreset ? (
+                  <>
+                    <rect
+                      x={-2.4}
+                      y={-2.4}
+                      width={4.8}
+                      height={4.8}
+                      rx={0.65}
+                      fill={vertPreset.colorHex}
+                      stroke={isSel ? '#38BDF8' : '#FFFFFF'}
+                      strokeWidth={isSel ? 0.9 : 0.45}
+                    />
+                    <text
+                      y={0.65}
+                      textAnchor="middle"
+                      fontSize={1.45}
+                      fontWeight={800}
+                      fontFamily="var(--font-mono)"
+                      fill={vertPreset.textColorHex}
+                      pointerEvents="none"
+                    >
+                      {n.type === 'ESCALATOR' ? 'ESC' : n.type === 'ELEVATOR' ? 'LFT' : n.type === 'STAIRCASE' ? 'STB' : n.type === 'BAGGAGE_CHUTE' ? 'CHT' : 'VRT'}
+                    </text>
+                    {visibility.labels && (
+                      <g transform="translate(0, -4.6)" pointerEvents="none">
+                        <rect
+                          x={-(n.code.length * 0.72 + 2.1) / 2}
+                          y={-1.9}
+                          width={n.code.length * 0.72 + 2.1}
+                          height={2.7}
+                          rx={0.45}
+                          fill="#0F172A"
+                          fillOpacity={0.92}
+                        />
+                        <text
+                          y={0.05}
+                          textAnchor="middle"
+                          fontSize={1.32}
+                          fontWeight={700}
+                          fontFamily="var(--font-mono)"
+                          fill="#FFFFFF"
+                        >
+                          {n.code}
+                        </text>
+                      </g>
+                    )}
+                  </>
+                ) : (
+                  <circle
+                    r={isSel ? 2.4 : 1.55}
+                    fill={theme === 'dark' ? '#0B1120' : '#FFFFFF'}
+                    stroke={isSel ? '#38BDF8' : col}
+                    strokeWidth={isSel ? 0.9 : 0.6}
+                  />
+                )}
+                {targetLv && (
+                  <g transform="translate(2.8, 0.2)" onClick={(e) => { e.stopPropagation(); onJumpToLevel(targetLv.id); }}>
                     <rect width={8.6} height={3.2} rx={0.9} fill="#0284C7" />
                     <text x={4.3} y={2.2} textAnchor="middle" fontSize={1.5} fontWeight={700} fontFamily="var(--font-mono)" fill="#FFFFFF">
                       ↕{targetLv.code}
@@ -824,6 +1254,162 @@ export function PlanCanvas({
           </g>
         )}
 
+        {/* Live Draft Preview: Rectangle Zone */}
+        {tool === 'draw-zone-rect' && rectStart && cursorWcs && (
+          <g pointerEvents="none">
+            {(() => {
+              const x1 = Math.min(rectStart.x, cursorWcs.x);
+              const x2 = Math.max(rectStart.x, cursorWcs.x);
+              const y1 = Math.min(rectStart.y, cursorWcs.y);
+              const y2 = Math.max(rectStart.y, cursorWcs.y);
+              const w = x2 - x1;
+              const h = y2 - y1;
+              return (
+                <>
+                  <rect
+                    x={x1}
+                    y={-y2}
+                    width={w}
+                    height={h}
+                    fill={zoneDraft.colorOverride}
+                    fillOpacity={0.22}
+                    stroke={zoneDraft.colorOverride}
+                    strokeWidth={0.75}
+                    strokeDasharray="2.4 1.4"
+                  />
+                  <g transform={`translate(${(x1 + x2) / 2}, ${-(y1 + y2) / 2})`}>
+                    <rect x={-12} y={-2.8} width={24} height={4.4} rx={0.9} fill="#0F172A" fillOpacity={0.9} />
+                    <text textAnchor="middle" y={0.1} fontSize={1.7} fontWeight={700} fill="#38BDF8" fontFamily="var(--font-mono)">
+                      {w.toFixed(1)}×{h.toFixed(1)}m · {Math.round(w * h)}m²
+                    </text>
+                  </g>
+                </>
+              );
+            })()}
+          </g>
+        )}
+
+        {/* Live Draft Preview: Polygon Zone */}
+        {tool === 'draw-zone-poly' && draftPts.length > 0 && (
+          <g pointerEvents="none">
+            {(() => {
+              const previewPts = cursorWcs ? [...draftPts, cursorWcs] : draftPts;
+              const { area } = polygonAreaAndPerimeter(previewPts);
+              const d = previewPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${-p.y}`).join(' ') + (previewPts.length >= 3 ? ' Z' : '');
+              const last = previewPts[previewPts.length - 1];
+              return (
+                <>
+                  <path
+                    d={d}
+                    fill={zoneDraft.colorOverride}
+                    fillOpacity={0.2}
+                    stroke={zoneDraft.colorOverride}
+                    strokeWidth={0.75}
+                    strokeDasharray="2.4 1.4"
+                  />
+                  {draftPts.map((p, idx) => (
+                    <circle
+                      key={idx}
+                      cx={p.x}
+                      cy={-p.y}
+                      r={idx === 0 && draftPts.length >= 3 ? 1.8 : 1.1}
+                      fill={idx === 0 ? '#10B981' : '#FFFFFF'}
+                      stroke={zoneDraft.colorOverride}
+                      strokeWidth={0.5}
+                    />
+                  ))}
+                  {previewPts.length >= 3 && (
+                    <text x={last.x} y={-last.y - 3} textAnchor="middle" fontSize={1.8} fontWeight={700} fill={zoneDraft.colorOverride} fontFamily="var(--font-mono)">
+                      {Math.round(area)} m²
+                    </text>
+                  )}
+                </>
+              );
+            })()}
+          </g>
+        )}
+
+        {/* Live Draft Preview: Animated Flow Line */}
+        {tool === 'draw-flow-line' && draftPts.length > 0 && (
+          <g pointerEvents="none">
+            {(() => {
+              const previewPts = cursorWcs ? [...draftPts, cursorWcs] : draftPts;
+              const d = buildFlowSvgPath(previewPts, flowDraft.routing, 3.0);
+              return (
+                <>
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke={flowDraft.colorHex}
+                    strokeWidth={flowDraft.width}
+                    strokeDasharray="3.5 2.2"
+                    opacity={0.9}
+                    className="kjl-animated-flow"
+                  />
+                  {draftPts.map((p, idx) => (
+                    <g key={idx} transform={`translate(${p.x}, ${-p.y})`}>
+                      <circle r={1.8} fill="#0F172A" stroke="#FFFFFF" strokeWidth={0.4} />
+                      <text y={0.62} textAnchor="middle" fontSize={1.55} fontWeight={800} fill="#FFFFFF" fontFamily="var(--font-mono)">
+                        {idx + 1}
+                      </text>
+                    </g>
+                  ))}
+                </>
+              );
+            })()}
+          </g>
+        )}
+
+        {/* Live CAD Snap Guides & Marker Glyph */}
+        {(isDrawingTool || tool === 'add-node' || tool.startsWith('measure')) && cursorWcs && (
+          <g pointerEvents="none">
+            {snapState.guideH !== undefined && (
+              <line
+                x1={vb.x - 50} y1={-snapState.guideH}
+                x2={vb.x + vb.w + 50} y2={-snapState.guideH}
+                stroke="#06B6D4" strokeWidth={0.35} strokeDasharray="2 2" opacity={0.75}
+              />
+            )}
+            {snapState.guideV !== undefined && (
+              <line
+                x1={snapState.guideV} y1={vb.y - 50}
+                x2={snapState.guideV} y2={vb.y + vb.h + 50}
+                stroke="#06B6D4" strokeWidth={0.35} strokeDasharray="2 2" opacity={0.75}
+              />
+            )}
+            {snapState.kind !== 'NONE' && (
+              <g transform={`translate(${snapState.point.x}, ${-snapState.point.y})`}>
+                {snapState.kind === 'VERTEX' && (
+                  <rect x={-1.5} y={-1.5} width={3} height={3} fill="none" stroke="#06B6D4" strokeWidth={0.55} />
+                )}
+                {snapState.kind === 'NODE' && (
+                  <circle r={1.9} fill="none" stroke="#10B981" strokeWidth={0.55} />
+                )}
+                {snapState.kind === 'MIDPOINT' && (
+                  <polygon points="0,-1.8 1.8,1.3 -1.8,1.3" fill="none" stroke="#F59E0B" strokeWidth={0.55} />
+                )}
+                {snapState.kind === 'ORTHO' && (
+                  <polygon points="0,-1.8 1.8,0 0,1.8 -1.8,0" fill="none" stroke="#22C55E" strokeWidth={0.55} />
+                )}
+                {snapState.kind === 'GRID' && (
+                  <g stroke="#38BDF8" strokeWidth={0.4}>
+                    <line x1={-1.3} y1={0} x2={1.3} y2={0} />
+                    <line x1={0} y1={-1.3} x2={0} y2={1.3} />
+                  </g>
+                )}
+                {snapState.label && snapState.kind !== 'GRID' && (
+                  <g transform="translate(2.5, -2.5)">
+                    <rect x={-0.6} y={-1.9} width={snapState.label.length * 0.95 + 1.8} height={2.5} rx={0.45} fill="#0F172A" fillOpacity={0.9} />
+                    <text x={0.2} y={-0.1} fontSize={1.3} fontWeight={700} fill="#38BDF8" fontFamily="var(--font-mono)">
+                      {snapState.label}
+                    </text>
+                  </g>
+                )}
+              </g>
+            )}
+          </g>
+        )}
+
         {/* Measurement Overlay */}
         {measurePts.length > 0 && (
           <g pointerEvents="none">
@@ -842,7 +1428,7 @@ export function PlanCanvas({
       </svg>
 
       {/* Top-Left Floating CAD Tool Dock */}
-      <div className="absolute top-3 left-3 flex items-center gap-1 p-1 rounded-xl border studio-border studio-glass shadow-lg z-10">
+      <div className="absolute top-3 left-3 flex items-center gap-0.5 p-1 rounded-xl border studio-border studio-glass shadow-lg z-10 max-w-[calc(100%-170px)] overflow-x-auto">
         {[
           { id: 'select' as CanvasTool, icon: <MousePointer2 className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélectionner' : 'Select' },
           { id: 'pan' as CanvasTool, icon: <Hand className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Déplacer (Pan)' : 'Pan' },
@@ -857,10 +1443,12 @@ export function PlanCanvas({
             title={bt.tip}
             onClick={() => {
               setTool(bt.id);
+              setDraftPts([]);
+              setRectStart(null);
               if (!bt.id.startsWith('measure')) setMeasurePts([]);
               if (bt.id !== 'add-segment') setConnectStartNodeId(null);
             }}
-            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
               tool === bt.id ? 'bg-sky-600 text-white shadow-sm' : 'studio-ink-2 hover:bg-slate-500/10'
             }`}
           >
@@ -868,7 +1456,59 @@ export function PlanCanvas({
           </button>
         ))}
 
-        <div className="w-px h-5 bg-slate-500/20 mx-0.5" />
+        <div className="w-px h-5 bg-slate-500/20 mx-0.5 shrink-0" />
+
+        {/* Interactive Zoning, Animated Flow Lines & Vertical Circulation Drawing Tools */}
+        {[
+          { id: 'draw-zone-rect' as CanvasTool, icon: <RectangleHorizontal className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Tracer zone (Rectangle)' : 'Draw Zone (Rect)' },
+          { id: 'draw-zone-poly' as CanvasTool, icon: <Pentagon className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Tracer zone (Polygone)' : 'Draw Zone (Polygon)' },
+          { id: 'draw-flow-line' as CanvasTool, icon: <PenTool className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Dessiner flux animé (8 styles)' : 'Draw animated flow line' },
+          { id: 'place-vertical' as CanvasTool, icon: <ArrowUpDown className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Marquer circulation verticale (PAX/STAFF/VVIP/URG)' : 'Mark vertical circulation' },
+        ].map((bt) => (
+          <button
+            key={bt.id}
+            type="button"
+            title={bt.tip}
+            onClick={() => {
+              setTool(tool === bt.id ? 'select' : bt.id);
+              setDraftPts([]);
+              setRectStart(null);
+              setProcessPanelOpen(false);
+            }}
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+              tool === bt.id ? 'bg-emerald-600 text-white shadow-sm' : 'studio-ink-2 hover:bg-emerald-500/10 hover:text-emerald-600'
+            }`}
+          >
+            {bt.icon}
+          </button>
+        ))}
+
+        <button
+          type="button"
+          title={lang === 'fr' ? 'Processus Passenger/Transfer/Goods/Waste/Crew' : 'Flow Process Templates'}
+          onClick={() => {
+            setProcessPanelOpen((v) => !v);
+            if (!processPanelOpen && isDrawingTool) setTool('select');
+          }}
+          className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+            processPanelOpen ? 'bg-indigo-600 text-white shadow-sm' : 'studio-ink-2 hover:bg-indigo-500/10 hover:text-indigo-500'
+          }`}
+        >
+          <GitCommitHorizontal className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          title={lang === 'fr' ? 'Table de circulation verticale (TYPE | CONNECTION | FLOW | FUNCTION)' : 'Vertical Circulation Matrix'}
+          onClick={() => setVerticalTableOpen((v) => !v)}
+          className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+            verticalTableOpen ? 'bg-amber-500 text-slate-950 shadow-sm' : 'studio-ink-2 hover:bg-amber-500/10 hover:text-amber-500'
+          }`}
+        >
+          <Table2 className="w-3.5 h-3.5" />
+        </button>
+
+        <div className="w-px h-5 bg-slate-500/20 mx-0.5 shrink-0" />
 
         <button type="button" title={lang === 'fr' ? 'Grille' : 'Grid'} onClick={() => onToggleVisibility('grid')} className={`p-1.5 rounded-lg cursor-pointer ${visibility.grid ? 'text-sky-600 dark:text-sky-400 bg-sky-500/10' : 'studio-ink-muted hover:bg-slate-500/10'}`}>
           <Grid className="w-3.5 h-3.5" />
@@ -931,7 +1571,7 @@ export function PlanCanvas({
         </div>
       </div>
 
-      {/* Active Tool Helper Banner */}
+      {/* Active Tool Helper Banner (non-drawing tools) */}
       {(tool === 'add-node' || tool === 'add-segment' || tool === 'place-bhs' || measureReadout) && (
         <div className="absolute top-14 left-3 px-3 py-1.5 rounded-lg bg-sky-600 text-white text-[11px] font-medium shadow-md flex items-center gap-2 z-10">
           {tool === 'add-node' && (lang === 'fr' ? 'Cliquez sur le plan pour placer un nœud.' : 'Click plan to place a node.')}
@@ -948,6 +1588,59 @@ export function PlanCanvas({
             </button>
           )}
         </div>
+      )}
+
+      {/* Contextual Drawing Studio Panel (Zone Rect/Poly, Animated Flow Line, Vertical Circulation) */}
+      {isDrawingTool && (
+        <DrawingStudioBar
+          tool={tool}
+          project={project}
+          activeLevelId={activeLevelId}
+          snap={snapSettings}
+          onChangeSnap={setSnapSettings}
+          zoneDraft={zoneDraft}
+          onChangeZoneDraft={setZoneDraft}
+          verticalDraft={verticalDraft}
+          onChangeVerticalDraft={setVerticalDraft}
+          flowDraft={flowDraft}
+          onChangeFlowDraft={setFlowDraft}
+          draftPointCount={draftPts.length}
+          onFinishDraft={handleFinishDraft}
+          onUndoDraftPoint={() => setDraftPts((prev) => prev.slice(0, -1))}
+          onCancelDraft={handleCancelDraft}
+          lang={lang}
+        />
+      )}
+
+      {/* Interactive Passenger / Transfer / Goods / Waste / Crew Process Sidebar */}
+      {processPanelOpen && !isDrawingTool && (
+        <FlowProcessSidebar
+          onClose={() => setProcessPanelOpen(false)}
+          onDeployTemplate={(tpl) => {
+            const center = { x: vb.x + vb.w / 2, y: -(vb.y + vb.h / 2) };
+            onDeployFlowTemplate(tpl, center);
+            setProcessPanelOpen(false);
+          }}
+          lang={lang}
+        />
+      )}
+
+      {/* Slide-out Vertical Circulation Reference Table */}
+      {verticalTableOpen && (
+        <VerticalCirculationTable
+          project={project}
+          activeLevelId={activeLevelId}
+          onFocusNode={(node) => {
+            setVb((prev) => ({
+              ...prev,
+              x: node.position.x - prev.w / 2,
+              y: -node.position.y - prev.h / 2,
+            }));
+            onSelect({ kind: 'NODE', id: node.id });
+          }}
+          onClose={() => setVerticalTableOpen(false)}
+          lang={lang}
+        />
       )}
 
       {/* Top-Right Active Level Indicator Pill */}
@@ -1032,23 +1725,32 @@ export function PlanCanvas({
 
       {/* Bottom-Right Compact Dynamic Legend */}
       {visibility.legend && (
-        <div className="hidden lg:flex absolute bottom-11 right-3 flex-col gap-1 p-2.5 rounded-xl border studio-border studio-glass shadow-sm z-10 text-[10px] max-w-[200px]">
+        <div className="hidden lg:flex absolute bottom-11 right-3 flex-col gap-1 p-2.5 rounded-xl border studio-border studio-glass shadow-sm z-10 text-[10px] max-w-[215px]">
           <div className="font-semibold tracking-wider studio-ink-muted flex items-center justify-between gap-2">
-            <span>{lang === 'fr' ? 'LÉGENDE FLUX' : 'FLOW LEGEND'}</span>
+            <span>{lang === 'fr' ? 'LÉGENDE FLUX & CIRC.' : 'FLOW & CIRC. LEGEND'}</span>
             <ArrowUpDown className="w-3 h-3" />
           </div>
           {[
             { c: project.graphicStyle.flowColors.departure, label: lang === 'fr' ? 'Passagers Départ' : 'Departures' },
             { c: project.graphicStyle.flowColors.arrival, label: lang === 'fr' ? 'Passagers Arrivée' : 'Arrivals' },
-            { c: project.graphicStyle.flowColors.transfer, label: lang === 'fr' ? 'Correspondances' : 'Transfers' },
-            { c: project.graphicStyle.flowColors.baggage, label: 'Bagages BHS' },
-            { c: project.graphicStyle.flowColors.vehicle, label: lang === 'fr' ? 'Véhicules' : 'Vehicles' },
+            { c: '#8B5CF6', label: 'Transfer Passengers' },
+            { c: '#16A34A', label: 'Goods Flow' },
+            { c: '#9F1239', label: 'Waste Flow' },
+            { c: '#22C55E', label: 'Crew & Staff' },
           ].map((it) => (
             <div key={it.label} className="flex items-center gap-1.5 studio-ink-2">
               <span className="w-2.5 h-1 rounded-full shrink-0" style={{ backgroundColor: it.c }} />
               <span className="truncate">{it.label}</span>
             </div>
           ))}
+          <div className="border-t studio-border mt-0.5 pt-1 grid grid-cols-2 gap-x-2 gap-y-0.5">
+            {VERTICAL_ELEMENT_PRESETS.map((v) => (
+              <div key={v.category} className="flex items-center gap-1 studio-ink-2">
+                <span className="w-2 h-2 rounded-[2px] shrink-0" style={{ backgroundColor: v.colorHex }} />
+                <span className="font-mono text-[9px] truncate">{v.category}</span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -1059,8 +1761,14 @@ export function PlanCanvas({
             <Crosshair className="w-3 h-3" />
             {cursorWcs ? `X ${cursorWcs.x.toFixed(1)} · Y ${cursorWcs.y.toFixed(1)} m` : 'WCS (m)'}
           </span>
-          <span className="hidden sm:inline">
-            {levelZones.length} {lang === 'fr' ? 'zones' : 'zones'} · {levelNodes.length} nœuds · {levelEquipment.length} BHS
+          {(isDrawingTool || tool === 'add-node') && (
+            <span className="hidden sm:inline-flex items-center gap-1 text-sky-500 font-semibold">
+              {snapSettings.enabled ? `SNAP:${snapState.kind}` : 'SNAP:OFF'}
+              {snapSettings.ortho ? ' · ORTHO' : ''}
+            </span>
+          )}
+          <span className="hidden md:inline">
+            {levelZones.length} zones · {levelNodes.length} nœuds · {levelFlowLines.length} flux · {levelEquipment.length} BHS
           </span>
         </div>
         <div className="flex items-center gap-3">

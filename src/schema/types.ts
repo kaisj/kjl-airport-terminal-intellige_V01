@@ -306,6 +306,8 @@ export type NodeType =
 
 export type TransportMode = 'PEDESTRIAN' | 'VEHICLE' | 'BAGGAGE' | 'SERVICE_VEHICLE' | 'AIRSIDE_VEHICLE';
 
+export type VerticalElementCategory = 'PAX' | 'STAFF' | 'VVIP' | 'EMERGENCY';
+
 export interface CirculationNode {
   id: string;
   code: string;
@@ -317,12 +319,83 @@ export interface CirculationNode {
   isVerticalConnector?: boolean;
   connectedLevelIds?: string[]; // when vertical connector links floors
   linkedNodeId?: string;        // target node on another level
+  verticalCategory?: VerticalElementCategory;
+  flowDirectionLabel?: 'Up' | 'Down' | 'Up/Down';
+  connectionLabel?: string;
+  functionDesc?: string;
   capacityPerHour: MeasuredValue<number>;
   processingTimeSec?: MeasuredValue<number>;
   accessRestriction?: AccessRestriction;
 }
 
 export type SegmentDirection = 'ONE_WAY' | 'BIDIRECTIONAL';
+
+export type FlowLineStyle =
+  | 'solid'
+  | 'dashed'
+  | 'dotted'
+  | 'double'
+  | 'chevron'
+  | 'neon'
+  | 'beads'
+  | 'arrows';
+
+export type FlowRoutingMode = 'orthogonal' | 'straight' | 'rounded' | 'bezier';
+export type FlowArrowHead = 'arrow' | 'triangle' | 'dot' | 'bar' | 'none';
+export type FlowAnimationDir = 'forward' | 'reverse' | 'bidirectional' | 'none';
+
+export type TerminalFlowCategory =
+  | 'OD_INT_DEP'
+  | 'OD_INT_DEP_BIZ'
+  | 'OD_INT_DEP_PF'
+  | 'OD_DOM_DEP'
+  | 'OD_INT_ARR_REMOTE'
+  | 'OD_INT_ARR_CONTACT'
+  | 'OD_DOM_ARR'
+  | 'TRANSFER'
+  | 'GOODS'
+  | 'WASTE'
+  | 'CREW_STAFF'
+  | 'VVIP'
+  | 'EMERGENCY';
+
+export interface FlowStepMarker {
+  id: string;
+  stepNumber: number;
+  label: string;
+  position: Point2D;
+  levelId: string;
+  nodeShape?: 'step' | 'decision' | 'transition' | 'endpoint';
+  note?: string;
+  transitionToLevelId?: string;
+}
+
+export interface DrawnFlowLine {
+  id: string;
+  code: string;
+  name: string;
+  levelId: string;
+  category: TerminalFlowCategory;
+  domain: 'PASSENGER' | 'TRANSFER' | 'GOODS' | 'WASTE' | 'CREW_STAFF' | 'VVIP' | 'EMERGENCY' | 'VERTICAL';
+  points: Point2D[];
+  colorHex: string;
+  width: number;
+  opacity: number;
+  lineStyle: FlowLineStyle;
+  routing: FlowRoutingMode;
+  startHead: FlowArrowHead;
+  endHead: FlowArrowHead;
+  animated: boolean;
+  animationDir: FlowAnimationDir;
+  animationSpeed: number; // 0.3 .. 3.0
+  glow: boolean;
+  showStepNumbers: boolean;
+  steps: FlowStepMarker[];
+  calloutFrom?: string;
+  calloutTo?: string;
+  visible: boolean;
+  createdAt: string;
+}
 
 export interface CirculationSegment {
   id: string;
@@ -344,6 +417,9 @@ export interface CirculationSegment {
   laneCount?: number;
   restrictions: string[];
   active: boolean;
+  lineStyle?: FlowLineStyle;
+  routing?: FlowRoutingMode;
+  colorOverride?: string;
 }
 
 export type RouteDomain = 'LANDSIDE' | 'AIRSIDE' | 'PASSENGER' | 'BHS' | 'VEHICLE';
@@ -741,6 +817,7 @@ export interface AirportProject {
   routes: Route[];
   passengerFlows: PassengerFlow[];
   vehicleFlows: VehicleFlow[];
+  drawnFlowLines?: DrawnFlowLine[];
   equipment: Equipment[];
   baggageFlows: BaggageFlow[];
   scenarios: Scenario[];             // Layer 3

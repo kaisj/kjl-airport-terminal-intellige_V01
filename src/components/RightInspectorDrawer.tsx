@@ -1,15 +1,27 @@
 import React from 'react';
-import { AlertTriangle, Crosshair, Layers, Shield, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpDown, Crosshair, Layers, Shield, Sparkles, Trash2, X } from 'lucide-react';
 import type {
   AccessRestriction,
   AirportProject,
   AppLanguage,
   CirculationNode,
   CirculationSegment,
+  DrawnFlowLine,
   Equipment,
+  FlowAnimationDir,
+  FlowArrowHead,
+  FlowLineStyle,
+  FlowRoutingMode,
   ProgressRecord,
+  TerminalFlowCategory,
+  VerticalElementCategory,
   Zone,
 } from '../schema/types';
+import {
+  LINE_STYLE_OPTIONS,
+  TERMINAL_FLOW_PRESETS,
+  VERTICAL_ELEMENT_PRESETS,
+} from '../engines/cadDrawingEngine';
 import type { SelectionTarget } from './PlanCanvas';
 import { ACCESS_LABELS } from '../i18n';
 
@@ -18,14 +30,19 @@ interface RightInspectorDrawerProps {
   selectedTargets: SelectionTarget[];
   onClose: () => void;
   onUpdateZone: (id: string, patch: Partial<Zone>) => void;
+  onDeleteZone?: (id: string) => void;
   onUpdateProgress: (zoneId: string, patch: Partial<ProgressRecord>) => void;
   onUpdateNode: (id: string, patch: Partial<CirculationNode>) => void;
   onUpdateSegment: (id: string, patch: Partial<CirculationSegment>) => void;
   onUpdateEquipment: (id: string, patch: Partial<Equipment>) => void;
   onDeleteEquipment: (id: string) => void;
+  onUpdateFlowLine?: (id: string, patch: Partial<DrawnFlowLine>) => void;
+  onDeleteFlowLine?: (id: string) => void;
   onJumpToLevel: (lvId: string) => void;
   lang: AppLanguage;
 }
+
+const ZONE_COLOR_SWATCHES = ['#0284C7', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899', '#22C55E', '#CA8A04'];
 
 function ProvenanceBadge({ src }: { src: string }) {
   const col =
@@ -37,8 +54,9 @@ function ProvenanceBadge({ src }: { src: string }) {
 }
 
 export function RightInspectorDrawer({
-  project, selectedTargets, onClose, onUpdateZone, onUpdateProgress,
-  onUpdateNode, onUpdateSegment, onUpdateEquipment, onDeleteEquipment, onJumpToLevel, lang,
+  project, selectedTargets, onClose, onUpdateZone, onDeleteZone, onUpdateProgress,
+  onUpdateNode, onUpdateSegment, onUpdateEquipment, onDeleteEquipment,
+  onUpdateFlowLine, onDeleteFlowLine, onJumpToLevel, lang,
 }: RightInspectorDrawerProps) {
   const primary = selectedTargets[0];
 
@@ -182,6 +200,31 @@ export function RightInspectorDrawer({
               />
             </div>
             <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Couleur personnalisée' : 'Color override'}</label>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {ZONE_COLOR_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => onUpdateZone(zone.id, { colorOverride: hex })}
+                    className={`w-5 h-5 rounded border-2 cursor-pointer ${
+                      zone.colorOverride?.toLowerCase() === hex.toLowerCase() ? 'border-white ring-1 ring-sky-500 scale-110' : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+                {zone.colorOverride && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateZone(zone.id, { colorOverride: undefined })}
+                    className="text-[10px] studio-ink-muted underline ml-1 cursor-pointer"
+                  >
+                    {lang === 'fr' ? 'Auto' : 'Reset'}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div>
               <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Observations' : 'Notes'}</label>
               <textarea rows={2} value={zone.observations} onChange={(e) => onUpdateZone(zone.id, { observations: e.target.value })} className="studio-input w-full px-2.5 py-1.5 resize-none" />
             </div>
@@ -201,9 +244,20 @@ export function RightInspectorDrawer({
             <input value={prog?.contractor ?? ''} onChange={(e) => onUpdateProgress(zone.id, { contractor: e.target.value })} placeholder={lang === 'fr' ? 'Entreprise' : 'Contractor'} className="studio-input w-full px-2.5 py-1.5" />
           </div>
 
+          {zone.syncState === 'APP_ONLY' && onDeleteZone && (
+            <button
+              type="button"
+              onClick={() => onDeleteZone(zone.id)}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-xs font-medium cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {lang === 'fr' ? 'Supprimer cette zone tracée' : 'Delete drawn zone'}
+            </button>
+          )}
+
           <div className="border-t studio-border pt-3 text-[10px] font-mono studio-ink-muted space-y-0.5">
             <div>geomRefs: {zone.geometryRefs.length} · conf: {Math.round(zone.identificationConfidence * 100)}%</div>
-            <div>adjacentes: {zone.adjacentZoneIds.length} zone(s)</div>
+            <div>adjacentes: {zone.adjacentZoneIds.length} zone(s) · sync: {zone.syncState}</div>
           </div>
         </div>
       </aside>
@@ -215,19 +269,110 @@ export function RightInspectorDrawer({
     const node = project.nodes.find((n) => n.id === primary.id);
     if (!node) return null;
     const otherLvId = node.connectedLevelIds?.find((id) => id !== node.levelId);
+    const otherLevels = project.levels.filter((l) => l.id !== node.levelId);
     return (
       <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-center justify-between">
           <div>
-            <div className="font-mono text-xs font-bold studio-ink">{node.code}</div>
+            <div className="font-mono text-xs font-bold studio-ink flex items-center gap-1.5">
+              {node.code}
+              {node.verticalCategory && (
+                <span
+                  className="px-1.5 py-0.5 rounded text-[9px] font-bold"
+                  style={{
+                    backgroundColor: VERTICAL_ELEMENT_PRESETS.find((v) => v.category === node.verticalCategory)?.colorHex,
+                    color: VERTICAL_ELEMENT_PRESETS.find((v) => v.category === node.verticalCategory)?.textColorHex,
+                  }}
+                >
+                  {node.verticalCategory}
+                </span>
+              )}
+            </div>
             <div className="text-[10px] studio-ink-muted">{node.type}</div>
           </div>
           <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>
         </div>
         <div className="p-4 space-y-3 text-xs overflow-y-auto">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">Code</label>
+              <input value={node.code} onChange={(e) => onUpdateNode(node.id, { code: e.target.value })} className="studio-input w-full px-2 py-1.5 font-mono" />
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Cat. verticale' : 'Vertical cat.'}</label>
+              <select
+                value={node.verticalCategory ?? ''}
+                onChange={(e) =>
+                  onUpdateNode(node.id, {
+                    verticalCategory: (e.target.value || undefined) as VerticalElementCategory | undefined,
+                    isVerticalConnector: Boolean(e.target.value) || node.isVerticalConnector,
+                  })
+                }
+                className="studio-input w-full px-2 py-1.5 text-[11px]"
+              >
+                <option value="">—</option>
+                {VERTICAL_ELEMENT_PRESETS.map((v) => (
+                  <option key={v.category} value={v.category}>{v.category}</option>
+                ))}
+              </select>
+            </div>
+          </div>
           <div>
             <label className="text-[10px] font-semibold studio-ink-muted block mb-1">Label</label>
             <input value={node.label} onChange={(e) => onUpdateNode(node.id, { label: e.target.value })} className="studio-input w-full px-2.5 py-1.5" />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Sens flux' : 'Flow dir.'}</label>
+              <select
+                value={node.flowDirectionLabel ?? 'Up/Down'}
+                onChange={(e) => onUpdateNode(node.id, { flowDirectionLabel: e.target.value as 'Up' | 'Down' | 'Up/Down' })}
+                className="studio-input w-full px-2 py-1.5 text-[11px]"
+              >
+                <option value="Up/Down">Up/Down</option>
+                <option value="Up">Up</option>
+                <option value="Down">Down</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Niveau relié' : 'Linked floor'}</label>
+              <select
+                value={otherLvId ?? ''}
+                onChange={(e) => {
+                  const target = e.target.value;
+                  onUpdateNode(node.id, {
+                    isVerticalConnector: Boolean(target),
+                    connectedLevelIds: target ? [node.levelId, target] : [node.levelId],
+                    connectionLabel: target
+                      ? `${project.levels.find((l) => l.id === node.levelId)?.code ?? ''} - ${project.levels.find((l) => l.id === target)?.code ?? ''}`
+                      : undefined,
+                  });
+                }}
+                className="studio-input w-full px-2 py-1.5 text-[11px] font-mono"
+              >
+                <option value="">—</option>
+                {otherLevels.map((l) => <option key={l.id} value={l.id}>{l.code}</option>)}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Connexion (libellé table)' : 'Connection label'}</label>
+            <input
+              value={node.connectionLabel ?? ''}
+              onChange={(e) => onUpdateNode(node.id, { connectionLabel: e.target.value })}
+              placeholder="Level 1- Level 2"
+              className="studio-input w-full px-2.5 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Fonction' : 'Function'}</label>
+            <textarea
+              rows={2}
+              value={node.functionDesc ?? ''}
+              onChange={(e) => onUpdateNode(node.id, { functionDesc: e.target.value })}
+              placeholder="For arriving international passengers"
+              className="studio-input w-full px-2.5 py-1.5 resize-none"
+            />
           </div>
           <div>
             <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Temps de traitement (s)' : 'Processing time (s)'}</label>
@@ -365,6 +510,194 @@ export function RightInspectorDrawer({
             <Trash2 className="w-3.5 h-3.5" />
             {lang === 'fr' ? 'Retirer équipement' : 'Remove equipment'}
           </button>
+        </div>
+      </aside>
+    );
+  }
+
+  // FLOW_LINE (Drawn modern animated terminal flow line)
+  if (primary.kind === 'FLOW_LINE') {
+    const fl = (project.drawnFlowLines ?? []).find((x) => x.id === primary.id);
+    if (!fl || !onUpdateFlowLine) return null;
+    return (
+      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+        <div className="px-4 py-3 border-b studio-border flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-mono text-xs font-bold studio-ink flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: fl.colorHex }} />
+              {fl.code}
+            </div>
+            <div className="text-[10px] studio-ink-muted truncate">{fl.domain} · {fl.points.length} pts</div>
+          </div>
+          <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+          <div>
+            <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Nom du flux' : 'Flow name'}</label>
+            <input value={fl.name} onChange={(e) => onUpdateFlowLine(fl.id, { name: e.target.value })} className="studio-input w-full px-2.5 py-1.5" />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">Code</label>
+              <input value={fl.code} onChange={(e) => onUpdateFlowLine(fl.id, { code: e.target.value })} className="studio-input w-full px-2 py-1.5 font-mono" />
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Couleur' : 'Color'}</label>
+              <input type="color" value={fl.colorHex} onChange={(e) => onUpdateFlowLine(fl.id, { colorHex: e.target.value })} className="w-full h-8 rounded border studio-border bg-transparent p-0.5 cursor-pointer" />
+            </div>
+          </div>
+          <div>
+            <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Catégorie terminal' : 'Terminal category'}</label>
+            <select
+              value={fl.category}
+              onChange={(e) => {
+                const cat = e.target.value as TerminalFlowCategory;
+                const p = TERMINAL_FLOW_PRESETS.find((x) => x.category === cat);
+                if (p) {
+                  onUpdateFlowLine(fl.id, {
+                    category: cat,
+                    domain: p.domain,
+                    colorHex: p.colorHex,
+                    lineStyle: p.defaultStyle,
+                    routing: p.defaultRouting,
+                    glow: p.defaultGlow,
+                  });
+                }
+              }}
+              className="studio-input w-full px-2 py-1.5 text-[11px]"
+            >
+              {TERMINAL_FLOW_PRESETS.map((p) => (
+                <option key={p.category} value={p.category}>{lang === 'fr' ? p.labelFr : p.labelEn}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Style animé' : 'Line style'}</label>
+              <select value={fl.lineStyle} onChange={(e) => onUpdateFlowLine(fl.id, { lineStyle: e.target.value as FlowLineStyle })} className="studio-input w-full px-2 py-1.5 text-[11px]">
+                {LINE_STYLE_OPTIONS.map((o) => <option key={o.id} value={o.id}>{lang === 'fr' ? o.labelFr : o.labelEn}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Routage' : 'Routing'}</label>
+              <select value={fl.routing} onChange={(e) => onUpdateFlowLine(fl.id, { routing: e.target.value as FlowRoutingMode })} className="studio-input w-full px-2 py-1.5 text-[11px]">
+                <option value="orthogonal">Orthogonal</option>
+                <option value="rounded">{lang === 'fr' ? 'Arrondi' : 'Rounded'}</option>
+                <option value="bezier">Bezier</option>
+                <option value="straight">{lang === 'fr' ? 'Direct' : 'Straight'}</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Flèche début' : 'Start head'}</label>
+              <select value={fl.startHead} onChange={(e) => onUpdateFlowLine(fl.id, { startHead: e.target.value as FlowArrowHead })} className="studio-input w-full px-2 py-1.5 text-[11px]">
+                <option value="dot">Dot</option>
+                <option value="none">None</option>
+                <option value="bar">Bar</option>
+                <option value="arrow">Arrow</option>
+                <option value="triangle">Triangle</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Flèche fin' : 'End head'}</label>
+              <select value={fl.endHead} onChange={(e) => onUpdateFlowLine(fl.id, { endHead: e.target.value as FlowArrowHead })} className="studio-input w-full px-2 py-1.5 text-[11px]">
+                <option value="arrow">Arrow</option>
+                <option value="triangle">Triangle</option>
+                <option value="dot">Dot</option>
+                <option value="bar">Bar</option>
+                <option value="none">None</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Épaisseur' : 'Width'} {fl.width.toFixed(1)}</label>
+              <input type="range" min={0.6} max={3.0} step={0.1} value={fl.width} onChange={(e) => onUpdateFlowLine(fl.id, { width: Number(e.target.value) })} className="w-full accent-sky-600" />
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Opacité' : 'Opacity'} {Math.round(fl.opacity * 100)}%</label>
+              <input type="range" min={0.2} max={1} step={0.05} value={fl.opacity} onChange={(e) => onUpdateFlowLine(fl.id, { opacity: Number(e.target.value) })} className="w-full accent-sky-600" />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 items-center">
+            <label className="inline-flex items-center gap-1.5 text-[11px] studio-ink cursor-pointer">
+              <input type="checkbox" checked={fl.animated} onChange={(e) => onUpdateFlowLine(fl.id, { animated: e.target.checked })} className="accent-sky-600" />
+              <Sparkles className="w-3 h-3 text-amber-500" />
+              {lang === 'fr' ? 'Animée' : 'Animated'}
+            </label>
+            <select value={fl.animationDir} onChange={(e) => onUpdateFlowLine(fl.id, { animationDir: e.target.value as FlowAnimationDir })} className="studio-input px-2 py-1 text-[11px]">
+              <option value="forward">{lang === 'fr' ? 'Avant →' : 'Forward →'}</option>
+              <option value="reverse">{lang === 'fr' ? 'Inverse ←' : 'Reverse ←'}</option>
+              <option value="bidirectional">{lang === 'fr' ? 'Double ↔' : 'Bi-dir ↔'}</option>
+              <option value="none">{lang === 'fr' ? 'Statique' : 'Static'}</option>
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer studio-ink">
+              <input type="checkbox" checked={fl.glow} onChange={(e) => onUpdateFlowLine(fl.id, { glow: e.target.checked })} className="accent-sky-600" />
+              Glow
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer studio-ink">
+              <input type="checkbox" checked={fl.showStepNumbers} onChange={(e) => onUpdateFlowLine(fl.id, { showStepNumbers: e.target.checked })} className="accent-sky-600" />
+              ① ② ③
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer studio-ink">
+              <input type="checkbox" checked={fl.visible} onChange={(e) => onUpdateFlowLine(fl.id, { visible: e.target.checked })} className="accent-sky-600" />
+              {lang === 'fr' ? 'Visible' : 'Visible'}
+            </label>
+          </div>
+
+          <div>
+            <label className="text-[10px] font-semibold studio-ink-muted block mb-1">{lang === 'fr' ? 'Vitesse animation' : 'Speed'} {fl.animationSpeed.toFixed(1)}×</label>
+            <input type="range" min={0.3} max={2.5} step={0.1} value={fl.animationSpeed} onChange={(e) => onUpdateFlowLine(fl.id, { animationSpeed: Number(e.target.value) })} className="w-full accent-sky-600" />
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <input value={fl.calloutFrom ?? ''} onChange={(e) => onUpdateFlowLine(fl.id, { calloutFrom: e.target.value || undefined })} placeholder="Tag début" className="studio-input px-2 py-1 text-[11px]" />
+            <input value={fl.calloutTo ?? ''} onChange={(e) => onUpdateFlowLine(fl.id, { calloutTo: e.target.value || undefined })} placeholder="Tag fin" className="studio-input px-2 py-1 text-[11px]" />
+          </div>
+
+          {fl.steps.length > 0 && (
+            <div className="border-t studio-border pt-2.5 space-y-1.5">
+              <div className="text-[10px] font-bold uppercase tracking-wider studio-ink-muted flex items-center gap-1">
+                <ArrowUpDown className="w-3 h-3" />
+                {lang === 'fr' ? 'Étapes numérotées' : 'Numbered steps'} ({fl.steps.length})
+              </div>
+              {fl.steps.map((s) => (
+                <div key={s.id} className="flex items-center gap-1.5">
+                  <span className="w-5 h-5 rounded-full bg-slate-800 text-white font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                    {s.stepNumber}
+                  </span>
+                  <input
+                    value={s.label}
+                    onChange={(e) => {
+                      const nextSteps = fl.steps.map((st) => (st.id === s.id ? { ...st, label: e.target.value } : st));
+                      onUpdateFlowLine(fl.id, { steps: nextSteps });
+                    }}
+                    className="studio-input flex-1 px-2 py-1 text-[11px]"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {onDeleteFlowLine && (
+            <button
+              type="button"
+              onClick={() => onDeleteFlowLine(fl.id)}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-xs font-medium cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {lang === 'fr' ? 'Supprimer cette ligne de flux' : 'Delete flow line'}
+            </button>
+          )}
         </div>
       </aside>
     );

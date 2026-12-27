@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_SNAP_SETTINGS,
+  FLOW_PROCESS_TEMPLATES,
+  TERMINAL_FLOW_PRESETS,
+  buildFlowSvgPath,
+  buildZoneFromPolygon,
+  computeSnapPoint,
+  instantiateFlowTemplate,
+  polygonAreaAndPerimeter,
+} from '../src/engines/cadDrawingEngine';
+import type { CirculationNode, EntityGeometry } from '../src/schema/types';
+import { createEntityGeometry } from '../src/engines/geometryEngine';
+
+describe('cadDrawingEngine', () => {
+  const sampleNode: CirculationNode = {
+    id: 'n-test',
+    code: 'ESC-A01',
+    label: 'Escalator A01',
+    type: 'ESCALATOR',
+    levelId: 'lv-1',
+    position: { x: 10, y: 20 },
+    isVerticalConnector: true,
+    verticalCategory: 'PAX',
+    capacityPerHour: { value: null, unit: 'pax/h', dataSource: 'USER_INPUT', isEstimate: false },
+  };
+
+  const sampleGeom: EntityGeometry = createEntityGeometry({
+    dwgHandle: 'H-1',
+    drawingId: 'dwg-1',
+    levelId: 'lv-1',
+    layerId: 'lyr-1',
+    entityType: 'LightweightPolyline',
+    rawGeometry: {
+      kind: 'Polyline',
+      closed: true,
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 20, y: 0 },
+        { x: 20, y: 10 },
+        { x: 0, y: 10 },
+      ],
+    },
+    trueColorHex: '#0284C7',
+    syncStatus: 'APP_LOGICAL',
+  });
+
+  it('snaps to circulation node with highest priority when within tolerance', () => {
+    const res = computeSnapPoint(
+      { x: 10.9, y: 20.5 },
+      DEFAULT_SNAP_SETTINGS,
+      { nodes: [sampleNode], geometries: [sampleGeom], flowLines: [] }
+    );
+    expect(res.kind).toBe('NODE');
+    expect(res.point).toEqual({ x: 10, y: 20 });
+    expect(res.label).toBe('ESC-A01');
+  });
+
+  it('snaps to polygon vertex and falls back to close draft polygon', () => {
+    const closeRes = computeSnapPoint(
+      { x: 0.5, y: 0.4 },
+      DEFAULT_SNAP_SETTINGS,
+      {
+        nodes: [],
+        geometries: [],
+        flowLines: [],
+        draftPoints: [
+          { x: 0, y: 0 },
+          { x: 12, y: 0 },
+          { x: 12, y: 8 },
+        ],
+      }
+    );
+    expect(closeRes.kind).toBe('VERTEX');
+    expect(closeRes.label).toBe('FERMER');
+    expect(closeRes.point).toEqual({ x: 0, y: 0 });
+  });
+
+  it('locks ortho axis relative to anchor and snaps to grid when enabled', () => {
+    const orthoRes = computeSnapPoint(
+      { x: 35.4, y: 12.2 },
+      { ...DEFAULT_SNAP_SETTINGS, ortho: true, snapToNodes: false, snapToVertices: false, snapToMidpoints: false },
+      { anchor: { x: 10, y: 10 }, nodes: [], geometries: [], flowLines: [] }
+    );
+    expect(orthoRes.kind).toBe('ORTHO');
+    expect(orthoRes.point.y).toBe(10);
+    expect(orthoRes.guideH).toBe(10);
+
+    const gridRes = computeSnapPoint(
+      { x: 3.1, y: 5.9 },
+      { ...DEFAULT_SNAP_SETTINGS, gridStep: 2, snapToNodes: false, snapToVertices: false, snapToMidpoints: false },
+      { nodes: [], geometries: [], flowLines: [] }
+    );
+    expect(gridRes.kind).toBe('GRID');
+    expect(gridRes.point).toEqual({ x: 4, y: 6 });
+
+    const freeRes = computeSnapPoint(
+      { x: 3.14, y: 5.92 },
+      { ...DEFAULT_SNAP_SETTINGS, enabled: false },
+      { nodes: [sampleNode], geometries: [sampleGeom], flowLines: [] }
+    );
+    expect(freeRes.kind).toBe('NONE');
+    expect(freeRes.point).toEqual({ x: 3.14, y: 5.92 });
+  });
+
+  it('builds SVG paths for straight, orthogonal, rounded, and bezier routing modes (Y inverted)', () => {
+    const pts = [
+      { x: 0, y: 0 },
+      { x: 10, y: 10 },
+      { x: 20, y: 0 },
+    ];
+    expect(buildFlowSvgPath(pts, 'straight')).toBe('M 0 0 L 10 -10 L 20 0');
+    expect(buildFlowSvgPath(pts, 'orthogonal')).toContain('M 0 0');
+    expect(buildFlowSvgPath(pts, 'rounded')).toContain('Q ');
+    expect(buildFlowSvgPath(pts, 'bezier')).toContain('C ');
+  });
+
+  it('computes polygon area/perimeter and creates linked Layer 1 + Layer 2 zone', () => {
+    const rect = [
+      { x: 0, y: 0 },
+      { x: 20, y: 0 },
+      { x: 20, y: 10 },
+      { x: 0, y: 10 },
+    ];
+    const ap = polygonAreaAndPerimeter(rect);
+    expect(ap.area).toBeCloseTo(200, 3);
+    expect(ap.perimeter).toBeCloseTo(60, 3);
+
+    const { geometry, zone } = buildZoneFromPolygon({
+      vertices: rect,
+      levelId: 'lv-1',
+      drawingId: 'dwg-1',
+      layerId: 'lyr-1',
+      code: 'Z-W01',
+      name: 'Zone Test',
+      categoryId: 'cat-retail',
+      accessRestriction: 'AIRSIDE_STERILE',
+      colorOverride: '#0284C7',
+    });
+    expect(geometry.syncStatus).toBe('APP_LOGICAL');
+    expect(zone.syncState).toBe('APP_ONLY');
+    expect(zone.geometryRefs).toEqual([geometry.id]);
+    expect(zone.areaMeters2).toBeCloseTo(200, 2);
+  });
+
+  it('exposes all terminal flow presets and instantiates process templates cleanly', () => {
+    expect(TERMINAL_FLOW_PRESETS.length).toBeGreaterThanOrEqual(13);
+    const categories = new Set(TERMINAL_FLOW_PRESETS.map((p) => p.category));
+    expect(categories.has('TRANSFER')).toBe(true);
+    expect(categories.has('GOODS')).toBe(true);
+    expect(categories.has('WASTE')).toBe(true);
+    expect(categories.has('CREW_STAFF')).toBe(true);
+
+    const depTpl = FLOW_PROCESS_TEMPLATES.find((t) => t.id === 'tpl-int-dep-eco')!;
+    const line = instantiateFlowTemplate(depTpl, 'lv-2', { x: 50, y: 20 }, 60);
+    expect(line.steps.length).toBe(10);
+    expect(line.points.length).toBe(10);
+    expect(line.showStepNumbers).toBe(true);
+    expect(line.levelId).toBe('lv-2');
+    expect(line.animated).toBe(true);
+  });
+});
