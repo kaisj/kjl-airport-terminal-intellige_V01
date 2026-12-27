@@ -11,7 +11,11 @@
     "clean": "rm -rf dist server.js",
     "lint": "node ./node_modules/typescript/bin/tsc --noEmit",
     "test": "node ./node_modules/vitest/vitest.mjs run",
-    "zip": "python3 scripts/package_zip.py"
+    "zip": "python3 scripts/package_zip.py",
+    "deploy:plugin": "node scripts/deploy-plugin.mjs",
+    "deploy:plugin:tests": "node scripts/deploy-plugin.mjs --tests-only",
+    "plugin:verify-live": "node scripts/deploy-plugin.mjs --verify-live",
+    "plugin:inventory": "node scripts/deploy-plugin.mjs --inventory"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
