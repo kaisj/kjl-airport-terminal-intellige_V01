@@ -59,6 +59,39 @@ try {
 
 const MAX_PROXY_RESPONSE_BYTES = 10 * 1024 * 1024;
 
+// Import Drawing (DWG via Bridge) : server.ts tourne sur le même hôte Windows
+// que le Bridge loopback. Après un export-dxf réussi (DxfOut), le chemin du
+// DXF généré est enregistré ici (TTL court) ; seul un chemin enregistré peut
+// ensuite être relu par POST /api/bridge/drawing-content — jamais un chemin
+// arbitraire fourni par le navigateur.
+const MAX_EXPORTED_DXF_BYTES = 25 * 1024 * 1024;
+const EXPORTED_DXF_TTL_MS = 30 * 60 * 1000;
+const exportedDxfFiles = new Map<string, number>();
+
+function exportedDxfKey(rawPath: string): string {
+  const resolved = path.resolve(rawPath);
+  return IS_WIN ? resolved.toLowerCase() : resolved;
+}
+
+function rememberExportedDxf(rawPath: string): void {
+  const now = Date.now();
+  for (const [key, expiresAt] of exportedDxfFiles) {
+    if (expiresAt <= now) exportedDxfFiles.delete(key);
+  }
+  exportedDxfFiles.set(exportedDxfKey(rawPath), now + EXPORTED_DXF_TTL_MS);
+}
+
+function isRememberedExportedDxf(rawPath: string): boolean {
+  const key = exportedDxfKey(rawPath);
+  const expiresAt = exportedDxfFiles.get(key);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    exportedDxfFiles.delete(key);
+    return false;
+  }
+  return true;
+}
+
 // Exact allowlist mirrored from backend/bridge_deployer.py PROXY_ROUTES
 const PROXY_ROUTES: Record<string, ReadonlySet<string>> = {
   GET: new Set([
@@ -1337,6 +1370,42 @@ app.post('/api/bridge/launch', async (req: Request, res: Response) => {
   }
 });
 
+// Relit le DXF fraîchement exporté par le Bridge (export-dxf / DxfOut) pour
+// l'assistant d'import. Réservé aux chemins enregistrés lors d'un export
+// réussi sur cet hôte (voir rememberExportedDxf) : aucun autre fichier du
+// disque n'est accessible via cet endpoint.
+app.post('/api/bridge/drawing-content', async (req: Request, res: Response) => {
+  const schema = z.object({ path: z.string().min(1).max(500) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ ok: false, error: 'Chemin DXF invalide.' });
+  if (!isRememberedExportedDxf(parsed.data.path)) {
+    return res.status(403).json({
+      ok: false,
+      error: 'DXF non autorisé : seul un fichier généré par un export-dxf (DxfOut) réussi sur cet hôte peut être relu. Convertissez d\'abord le DWG via le Bridge.',
+    });
+  }
+  const resolved = path.resolve(parsed.data.path);
+  if (!resolved.toLowerCase().endsWith('.dxf')) {
+    return res.status(400).json({ ok: false, error: 'Extension .dxf attendue.' });
+  }
+  try {
+    const stat = await fs.promises.stat(resolved);
+    if (!stat.isFile()) {
+      return res.status(404).json({ ok: false, error: 'DXF exporté introuvable.' });
+    }
+    if (stat.size > MAX_EXPORTED_DXF_BYTES) {
+      return res.status(413).json({
+        ok: false,
+        error: `DXF exporté trop volumineux (${Math.round(stat.size / (1024 * 1024))} Mo > ${Math.round(MAX_EXPORTED_DXF_BYTES / (1024 * 1024))} Mo) : importez-le directement via le sélecteur .dxf.`,
+      });
+    }
+    const content = await fs.promises.readFile(resolved, 'utf8');
+    return res.json({ ok: true, fileName: path.basename(resolved), path: resolved, content });
+  } catch {
+    return res.status(404).json({ ok: false, error: `DXF exporté introuvable : ${resolved}` });
+  }
+});
+
 // Exact same-origin loopback proxy mirrored from backend/bridge_deployer.py:/proxy/<subpath>
 app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
   const method = req.method.toUpperCase();
@@ -1406,9 +1475,13 @@ app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
   const timeoutMs =
     normPath === '/api/v1/selection/interactive' || normPath === '/api/v1/selection/point'
       ? 300000
-      : normPath === '/api/v1/blocks/rename-selected'
+      : normPath === '/api/v1/document/export-dxf'
         ? 120000
-        : 15000;
+        : normPath === '/api/v1/blocks/rename-selected'
+          ? 120000
+          : normPath === '/api/v1/document/open'
+            ? 60000
+            : 15000;
 
   try {
     const upstream = await fetch(targetUrl, {
@@ -1424,6 +1497,18 @@ app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
     const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
     if (!ctype.includes('application/json')) {
       return res.status(502).json({ ok: false, error: 'Réponse non-JSON reçue du bridge AutoCAD.' });
+    }
+    // Import Drawing : mémorise le DXF produit par DxfOut pour permettre sa
+    // relecture par /api/bridge/drawing-content (cet hôte uniquement).
+    if (method === 'POST' && normPath === '/api/v1/document/export-dxf') {
+      try {
+        const exported = JSON.parse(text) as { exported?: unknown; path?: unknown };
+        if (exported.exported === true && typeof exported.path === 'string') {
+          rememberExportedDxf(exported.path);
+        }
+      } catch {
+        // Réponse non parsable : simplement pas d'enregistrement.
+      }
     }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     return res.status(upstream.status).send(text);

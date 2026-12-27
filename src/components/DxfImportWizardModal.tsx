@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Building2, Check, FileUp, Layers, X } from 'lucide-react';
 import { importDxfFile, inspectDxfFile, type DxfImportResult } from '../engines/dxfParser';
 import type { AppLanguage, DrawingUnits, Level } from '../schema/types';
@@ -11,12 +11,18 @@ interface DxfImportWizardModalProps {
   lang: AppLanguage;
   onCompleteImport: (result: DxfImportResult, autoDetectZones: boolean, newLevelsCreated: Level[]) => void;
   onImportProjectJson: (jsonText: string) => void;
+  /**
+   * Fichier DXF déjà chargé en amont — import local direct ou DXF fraîchement
+   * converti depuis un DWG via le Bridge V01 (Import Drawing). Le nonce
+   * garantit qu'un même pré-remplissage n'est appliqué qu'une seule fois.
+   */
+  prefilledFile?: { fileName: string; content: string; nonce: number } | null;
 }
 
 const UNIT_OPTIONS: DrawingUnits[] = ['Meters', 'Millimeters', 'Centimeters', 'Feet', 'Inches', 'Unitless'];
 
 export function DxfImportWizardModal({
-  open, onClose, levels, activeLevelId, lang, onCompleteImport, onImportProjectJson,
+  open, onClose, levels, activeLevelId, lang, onCompleteImport, onImportProjectJson, prefilledFile,
 }: DxfImportWizardModalProps) {
   const [fileName, setFileName] = useState<string | null>(null);
   const [rawContent, setRawContent] = useState<string | null>(null);
@@ -44,6 +50,39 @@ export function DxfImportWizardModal({
     }
   }, [rawContent, fileName]);
 
+  const appliedPrefillNonceRef = useRef<number | null>(null);
+
+  const loadDxfContent = useCallback((name: string, text: string, levelsPool: Level[]) => {
+    setFileName(name);
+    setRawContent(text);
+    setExcludedLayers(new Set());
+    try {
+      const info = inspectDxfFile(text, name);
+      if (info.detectedUnits !== 'Unitless') setOverrideUnits(info.detectedUnits);
+      const suggestedMap: Record<string, string> = {};
+      for (const l of info.layers) {
+        if (l.suggestedLevelHint) {
+          const match = levelsPool.find((lv) => lv.code.toUpperCase() === l.suggestedLevelHint?.toUpperCase());
+          if (match) suggestedMap[l.name] = match.id;
+        }
+      }
+      setLayerToLevelMap(suggestedMap);
+    } catch (err) {
+      setErrorMsg(`Erreur lecture DXF : ${(err as Error).message}`);
+    }
+  }, []);
+
+  // Pré-remplissage Import Drawing : DXF direct ou DXF converti via le Bridge
+  // (document/open + export-dxf). Appliqué une seule fois par nonce, pour ne
+  // jamais écraser la sélection manuelle lors d'une réouverture ordinaire.
+  useEffect(() => {
+    if (!open || !prefilledFile) return;
+    if (appliedPrefillNonceRef.current === prefilledFile.nonce) return;
+    appliedPrefillNonceRef.current = prefilledFile.nonce;
+    setErrorMsg(null);
+    loadDxfContent(prefilledFile.fileName, prefilledFile.content, levels);
+  }, [open, prefilledFile, levels, loadDxfContent]);
+
   if (!open) return null;
 
   const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -56,23 +95,7 @@ export function DxfImportWizardModal({
       onClose();
       return;
     }
-    setFileName(file.name);
-    setRawContent(text);
-    setExcludedLayers(new Set());
-    try {
-      const info = inspectDxfFile(text, file.name);
-      if (info.detectedUnits !== 'Unitless') setOverrideUnits(info.detectedUnits);
-      const suggestedMap: Record<string, string> = {};
-      for (const l of info.layers) {
-        if (l.suggestedLevelHint) {
-          const match = allLevels.find((lv) => lv.code.toUpperCase() === l.suggestedLevelHint?.toUpperCase());
-          if (match) suggestedMap[l.name] = match.id;
-        }
-      }
-      setLayerToLevelMap(suggestedMap);
-    } catch (err) {
-      setErrorMsg(`Erreur lecture DXF : ${(err as Error).message}`);
-    }
+    loadDxfContent(file.name, text, allLevels);
   };
 
   const toggleLayer = (name: string) => {
