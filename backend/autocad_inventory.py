@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover - plateformes non Windows
     winreg = None
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CSPROJ_PATH = REPO_ROOT / "autocad_plugin" / "KJLAutomationStudioBridge" / "KJLAutomationStudioBridge.csproj"
+CSPROJ_PATH = REPO_ROOT / "autocad-bridge" / "KJLAutomationStudioBridge" / "KJLAutomationStudioBridge.csproj"
 DEFAULT_BUNDLE_NAME = "KJLAutomationStudioBridge"
 DEFAULT_PRODUCT_CODE = "{0BA4B1BA-2CCD-44DE-80E8-77161DAF637E}"
 DEFAULT_UPGRADE_CODE = "{EDA3241E-EF22-4A2B-996F-1B42084C0171}"

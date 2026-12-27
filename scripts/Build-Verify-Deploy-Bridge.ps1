@@ -69,7 +69,7 @@ $AllowedOriginList = @($AllowedOrigins -split ',' | ForEach-Object { $_.Trim() }
 if ($IsBuildPipeline -and $AllowedOriginList.Count -eq 0) { throw 'AllowedOrigins ne peut pas etre vide.' }
 
 $RepoRoot   = Split-Path -Parent $PSScriptRoot
-$ProjDir    = Join-Path $RepoRoot 'autocad_plugin\KJLAutomationStudioBridge'
+$ProjDir    = Join-Path $RepoRoot 'autocad-bridge\KJLAutomationStudioBridge'
 $Csproj     = Join-Path $ProjDir 'KJLAutomationStudioBridge.csproj'
 $BackupRoot = Join-Path $env:LOCALAPPDATA "KJLAutomationStudio\Backups\$BundleName"
 
@@ -448,7 +448,7 @@ $manifest = @{ bundle=$BundleName; appId=$AppId; productCode=$ProductCode; upgra
 Add-Gate 'G08' 'Integrite SHA-256 & Unblock-File' $true 'pass' "$($hashes.Count) fichier(s) hashes et debloques (Zone.Identifier retire)"
 
 # G09 : Tests d'integration TCP/HTTP REELS (KJLAutomationStudioBridge.Tests) + sonde loopback port $Port
-$testProj = Join-Path $RepoRoot 'autocad_plugin\KJLAutomationStudioBridge.Tests\KJLAutomationStudioBridge.Tests.csproj'
+$testProj = Join-Path $RepoRoot 'autocad-bridge\KJLAutomationStudioBridge.Tests\KJLAutomationStudioBridge.Tests.csproj'
 $csTestOk = $true; $csTestMsg = ''
 if (Test-Path $testProj) {
   $testTfm = if ((@(& dotnet --list-sdks 2>$null) -join ' ') -match '\b8\.') { 'net8.0' } else { 'net10.0' }

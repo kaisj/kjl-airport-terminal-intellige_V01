@@ -147,7 +147,7 @@ async function runCSharpTests() {
     line('tests', red, 'dotnet CLI introuvable — installez .NET SDK 8.0 ou 10.0 pour exécuter les 22 tests TCP/HTTP C#.');
     return 2;
   }
-  const proj = path.join('autocad_plugin', 'KJLAutomationStudioBridge.Tests', 'KJLAutomationStudioBridge.Tests.csproj');
+  const proj = path.join('autocad-bridge', 'KJLAutomationStudioBridge.Tests', 'KJLAutomationStudioBridge.Tests.csproj');
   if (!fs.existsSync(path.join(ROOT, proj))) {
     line('tests', red, `Projet de test introuvable : ${proj}`);
     return 2;
