@@ -50,6 +50,23 @@ export function DxfImportWizardModal({
     }
   }, [rawContent, fileName]);
 
+  // Resynchronisation à chaque ouverture : l'assistant est monté en permanence
+  // par App, donc targetLevelId/extraLevels (useState initiaux) désignaient
+  // encore les niveaux de l'ANCIEN projet après création/ouverture d'un projet
+  // (ex. nouveau projet L0 'lvl-l0' vs cible figée 'lvl-1' de la démo) — les
+  // entités importées partaient sur un niveau inexistant et l'interface
+  // paraissait vide. On repart donc des niveaux actuels à chaque ouverture.
+  useEffect(() => {
+    if (!open) return;
+    setExtraLevels([]);
+    setTargetLevelId(
+      levels.some((l) => l.id === activeLevelId) ? activeLevelId : levels[0]?.id ?? activeLevelId,
+    );
+    // Volontairement [open] uniquement : les niveaux capturés sont ceux du
+    // projet au moment de l'ouverture.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
   const appliedPrefillNonceRef = useRef<number | null>(null);
 
   const loadDxfContent = useCallback((name: string, text: string, levelsPool: Level[]) => {
@@ -129,13 +146,24 @@ export function DxfImportWizardModal({
 
   const handleConfirm = () => {
     if (!rawContent || !fileName) return;
+    // Double garde-fou : ne jamais importer vers un niveau absent du projet
+    // courant (cible ou mapping de calques hérités d'un ancien projet).
+    const validLevelIds = new Set(allLevels.map((l) => l.id));
+    const safeTargetLevelId = validLevelIds.has(targetLevelId)
+      ? targetLevelId
+      : validLevelIds.has(activeLevelId)
+        ? activeLevelId
+        : allLevels[0]?.id ?? targetLevelId;
+    const safeLayerToLevelMap = Object.fromEntries(
+      Object.entries(layerToLevelMap).filter(([, levelId]) => validLevelIds.has(levelId)),
+    );
     const res = importDxfFile(
       rawContent,
       fileName,
       {
-        targetLevelId,
+        targetLevelId: safeTargetLevelId,
         mode,
-        layerToLevelMap,
+        layerToLevelMap: safeLayerToLevelMap,
         excludedLayers: Array.from(excludedLayers),
         overrideUnits,
         originOffset: { x: Number(offsetX) || 0, y: Number(offsetY) || 0 },

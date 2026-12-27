@@ -8,7 +8,12 @@ import {
   UNIT_TO_METERS,
   wcsBBoxToSvgViewBox,
 } from '../src/engines/geometryEngine';
-import { importDxfFile, inspectDxfFile } from '../src/engines/dxfParser';
+import {
+  firstImportedLevelId,
+  importDxfFile,
+  inspectDxfFile,
+  sanitizeImportedLevels,
+} from '../src/engines/dxfParser';
 
 describe('geometryEngine', () => {
   it('converts AutoCAD drawing units accurately to meters', () => {
@@ -134,5 +139,37 @@ describe('dxfParser (multi-level)', () => {
     expect(res.geometries.find((g) => g.dwgHandle === '1A')?.areaMeters2).toBeCloseTo(200, 3);
     expect(res.geometries.find((g) => g.dwgHandle === '2B')?.areaMeters2).toBeCloseTo(300, 3);
     expect(res.geometries[0].bbox.minX).toBe(5);
+  });
+
+  it('remaps orphan imported levels to the fallback instead of losing the plan', () => {
+    // Scénario du bug « interface vide après import vers un nouveau projet » :
+    // l'assistant ciblait 'lvl-1' (ancien projet démo) alors que le nouveau
+    // projet ne contient que 'lvl-l0'. Sans remap, le Canvas filtre par
+    // niveau actif et n'affiche rien.
+    const res = importDxfFile(sampleDxf, 'terminal.dxf', {
+      targetLevelId: 'lvl-1',
+      mode: 'SINGLE_LEVEL',
+      excludedLayers: [],
+      originOffset: { x: 0, y: 0 },
+    });
+    expect(firstImportedLevelId(res.geometries, res.layers)).toBe('lvl-1');
+
+    const sanitized = sanitizeImportedLevels(res.geometries, res.layers, new Set(['lvl-l0']), 'lvl-l0');
+    expect(sanitized.geometries.every((g) => g.levelId === 'lvl-l0')).toBe(true);
+    expect(sanitized.layers.every((l) => l.levelId === 'lvl-l0')).toBe(true);
+    // L'original n'est pas muté.
+    expect(res.geometries[0].levelId).toBe('lvl-1');
+  });
+
+  it('keeps valid imported levels untouched', () => {
+    const res = importDxfFile(sampleDxf, 'terminal.dxf', {
+      targetLevelId: 'lvl-0',
+      mode: 'SINGLE_LEVEL',
+      excludedLayers: [],
+      originOffset: { x: 0, y: 0 },
+    });
+    const sanitized = sanitizeImportedLevels(res.geometries, res.layers, ['lvl-0'], 'lvl-fallback');
+    expect(sanitized.geometries).toEqual(res.geometries);
+    expect(firstImportedLevelId([], [])).toBeNull();
   });
 });

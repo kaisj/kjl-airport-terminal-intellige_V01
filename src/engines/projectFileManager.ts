@@ -95,6 +95,28 @@ const STANDARD_CLASSIFICATION_RULES: AirportProject['classificationRules'] = [
   { id: 'rule-3', name: 'Calques Airside', enabled: true, priority: 3, matchType: 'layerPrefix', pattern: 'DASH_ZONES_AIR', targetCategoryId: 'cat-lounge', targetLotId: 'lot-sec' },
 ];
 
+/**
+ * Rattache les géométries/calques orphelins (levelId inexistant dans le
+ * projet — ex. import effectué avant le correctif de synchronisation du
+ * niveau cible) au premier niveau du projet. Sans cela, ces entités
+ * restent invisibles car le Canvas filtre strictement par niveau actif.
+ * Les calques sans levelId (généraux) sont conservés tels quels.
+ */
+export function remapOrphanProjectLevels(project: AirportProject): AirportProject {
+  const levels = project.levels ?? [];
+  if (levels.length === 0) return project;
+  const valid = new Set(levels.map((l) => l.id));
+  const fallback = levels[0].id;
+  const hasOrphanGeometry = (project.geometries ?? []).some((g) => !valid.has(g.levelId));
+  const hasOrphanLayer = (project.layers ?? []).some((l) => !!l.levelId && !valid.has(l.levelId));
+  if (!hasOrphanGeometry && !hasOrphanLayer) return project;
+  return {
+    ...project,
+    geometries: (project.geometries ?? []).map((g) => (valid.has(g.levelId) ? g : { ...g, levelId: fallback })),
+    layers: (project.layers ?? []).map((l) => (!l.levelId || valid.has(l.levelId) ? l : { ...l, levelId: fallback })),
+  };
+}
+
 export interface CreateBlankProjectOptions {
   now?: string;
   id?: string;
@@ -260,7 +282,7 @@ export function parseProjectFile(text: string, options: { now?: string } = {}): 
   project.isDemoData = project.isDemoData === true;
   project.createdAt = typeof project.createdAt === 'string' && project.createdAt ? project.createdAt : now;
   project.updatedAt = typeof project.updatedAt === 'string' && project.updatedAt ? project.updatedAt : now;
-  return { ok: true, project };
+  return { ok: true, project: remapOrphanProjectLevels(project) };
 }
 
 /* ------------------------------------------------------------------ */
