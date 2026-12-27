@@ -6,6 +6,7 @@ import {
   insertVertexOnEdge,
   moveVertex,
   removeVertex,
+  vertexHandleHalfSize,
 } from '../src/engines/zoneEditor';
 import { createEntityGeometry } from '../src/engines/geometryEngine';
 import type { EntityGeometry, Zone } from '../src/schema/types';
@@ -57,6 +58,30 @@ describe('zoneEditor — éligibilité à l’édition de sommets', () => {
       },
     });
     expect(getEditableZoneContour(zoneOf(['g3']), byId([withHole]))).toBeNull();
+  });
+});
+
+describe('zoneEditor — taille des poignées en pixels écran', () => {
+  it('keeps handles at constant screen size across zoom levels and coordinate scales', () => {
+    // Vue plan entier sur terminal métrique (viewBox 800 m sur 1600 px) :
+    // demi-taille 8 px => 4 m dans le plan, toujours ~16 px à l'écran.
+    const metric = vertexHandleHalfSize(800, 500, 1600, 1000);
+    expect(metric).toBeCloseTo(4, 6);
+    expect((metric * 2) / 800 * 1600).toBeCloseTo(16, 6);
+
+    // Même plan importé en unités mm (viewBox 800 000 sur 1600 px).
+    const mm = vertexHandleHalfSize(800_000, 500_000, 1600, 1000);
+    expect(mm).toBeCloseTo(4000, 6);
+    expect((mm * 2) / 800_000 * 1600).toBeCloseTo(16, 6);
+
+    // Zoom avant sur une zone (viewBox 40 m) : toujours 16 px.
+    const zoomed = vertexHandleHalfSize(40, 25, 1600, 1000);
+    expect((zoomed * 2) / 40 * 1600).toBeCloseTo(16, 6);
+  });
+
+  it('falls back to a viewBox-relative size when the SVG rect is unknown', () => {
+    expect(vertexHandleHalfSize(200, 100, 0, 0)).toBeCloseTo(1.5, 6);
+    expect(vertexHandleHalfSize(100_000, 100_000, 0, 0)).toBe(2.4); // plafond du repli
   });
 });
 
