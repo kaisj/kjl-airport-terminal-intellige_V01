@@ -1360,8 +1360,8 @@ export default function App() {
         onRedo={handleRedo}
         mouseMoveEnabled={ui.mouseMoveEnabled}
         onChangeMouseMoveEnabled={(enabled) => setUi((u) => ({ ...u, mouseMoveEnabled: enabled }))}
-        snapEnabled={ui.snapEnabled}
-        onChangeSnapEnabled={(enabled) => setUi((u) => ({ ...u, snapEnabled: enabled }))}
+        snapEnabled={ui.snap.enabled}
+        onChangeSnapEnabled={(enabled) => setUi((u) => ({ ...u, snap: { ...u.snap, enabled } }))}
         domainFilter={domainFilter}
         badgeTierFilter={badgeTierFilter}
         selectedZoneCode={selectedZone?.code}
@@ -1470,8 +1470,8 @@ export default function App() {
               onSelect={handleSelectTarget}
               onSelectMany={handleSelectManyTargets}
               mouseMoveEnabled={ui.mouseMoveEnabled}
-              snapEnabled={ui.snapEnabled}
-              onChangeSnapEnabled={(enabled) => setUi((u) => ({ ...u, snapEnabled: enabled }))}
+              snapSettings={ui.snap}
+              onChangeSnapSettings={(next) => setUi((u) => ({ ...u, snap: next }))}
               onJumpToLevel={setActiveLevelId}
               pendingBhsType={pendingBhsType}
               onPlaceNode={handlePlaceNode}
@@ -1578,6 +1578,8 @@ export default function App() {
               onAddCategory={(cat: Category) => commitProject((p) => ({ ...p, categories: [...p.categories, cat] }))}
               onAddLot={(lot: Lot) => commitProject((p) => ({ ...p, lots: [...p.lots, lot] }))}
               onToggleSeparationRule={(rid) => commitProject((p) => ({ ...p, separationRules: p.separationRules.map((r) => (r.id === rid ? { ...r, enabled: !r.enabled } : r)) }))}
+              snap={ui.snap}
+              onChangeSnap={(next) => setUi((u) => ({ ...u, snap: next }))}
               onResetDemo={handleResetDemo}
               lang={ui.language}
             />

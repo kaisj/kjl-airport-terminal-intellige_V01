@@ -4,6 +4,7 @@
  */
 import type { AirportProject } from '../schema/types';
 import { remapOrphanProjectLevels } from './projectFileManager';
+import { DEFAULT_SNAP_SETTINGS, type SnapSettings } from './cadDrawingEngine';
 
 const STORAGE_KEY = 'kjl_airport_terminal_project_v2';
 const PREFS_KEY = 'kjl_airport_ui_prefs_v2';
@@ -16,8 +17,13 @@ export interface UiPreferences {
   railExpanded: boolean;
   /** Déplacement souris des zones/nœuds sur le plan (case à cocher barre supérieure). */
   mouseMoveEnabled: boolean;
-  /** Interrupteur maître d'accrochage CAD (sommets, nœuds, milieux, grille) — tracé et édition de poignées. */
-  snapEnabled: boolean;
+  /**
+   * Configuration complète de l'accrochage CAD (modes extrémités/milieux/
+   * intersections/sur-trait/nœuds/grille, ortho, ouverture en px) —
+   * source unique Pilotée par la barre supérieure, la barre de dessin
+   * et l'onglet Paramètres & Normes ; persistée entre sessions.
+   */
+  snap: SnapSettings;
 }
 
 export const DEFAULT_UI_PREFS: UiPreferences = {
@@ -27,14 +33,21 @@ export const DEFAULT_UI_PREFS: UiPreferences = {
   rightDrawerOpen: false,
   railExpanded: false,
   mouseMoveEnabled: true,
-  snapEnabled: true,
+  snap: { ...DEFAULT_SNAP_SETTINGS },
 };
 
 export function loadUiPrefs(): UiPreferences {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return DEFAULT_UI_PREFS;
-    return { ...DEFAULT_UI_PREFS, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw) as Partial<UiPreferences>;
+    // `snap` fusionné champ par champ : un ancien jeu de préférences
+    // (sans snap, ou partiel) hérite des modes par défaut sans les perdre.
+    return {
+      ...DEFAULT_UI_PREFS,
+      ...parsed,
+      snap: { ...DEFAULT_SNAP_SETTINGS, ...(parsed.snap ?? {}) },
+    };
   } catch {
     return DEFAULT_UI_PREFS;
   }

@@ -31,20 +31,31 @@ describe('UiPreferences.mouseMoveEnabled (case « Déplacer zones »)', () => {
   });
 });
 
-describe('UiPreferences.snapEnabled (case « Accrochage »)', () => {
-  it('defaults to enabled (snap available while drawing and editing handles)', () => {
-    expect(DEFAULT_UI_PREFS.snapEnabled).toBe(true);
+describe('UiPreferences.snap (configuration d’accrochage CAD)', () => {
+  it('defaults to the standard CAD snap profile (all modes on, 12 px aperture)', () => {
+    expect(DEFAULT_UI_PREFS.snap.enabled).toBe(true);
+    expect(DEFAULT_UI_PREFS.snap.aperturePx).toBe(12);
+    expect(DEFAULT_UI_PREFS.snap.snapToVertices).toBe(true);
+    expect(DEFAULT_UI_PREFS.snap.snapToMidpoints).toBe(true);
+    expect(DEFAULT_UI_PREFS.snap.snapToIntersections).toBe(true);
+    expect(DEFAULT_UI_PREFS.snap.snapToNearest).toBe(true);
+    expect(DEFAULT_UI_PREFS.snap.snapToNodes).toBe(true);
   });
 
-  it('stays enabled for prefs saved before the toggle existed (back-compat merge)', () => {
-    stubStoredPrefs(JSON.stringify({ language: 'en', mouseMoveEnabled: false }));
+  it('stays enabled for prefs saved before snap settings existed (back-compat merge)', () => {
+    stubStoredPrefs(JSON.stringify({ language: 'en', mouseMoveEnabled: false, snapEnabled: true }));
     const prefs = loadUiPrefs();
     expect(prefs.mouseMoveEnabled).toBe(false);
-    expect(prefs.snapEnabled).toBe(true);
+    expect(prefs.snap.enabled).toBe(true);
+    expect(prefs.snap.aperturePx).toBe(12);
   });
 
-  it('restores an explicitly disabled toggle', () => {
-    stubStoredPrefs(JSON.stringify({ snapEnabled: false }));
-    expect(loadUiPrefs().snapEnabled).toBe(false);
+  it('restores saved snap settings field by field (missing fields fall back to defaults)', () => {
+    stubStoredPrefs(JSON.stringify({ snap: { enabled: false, aperturePx: 16, snapToNearest: false } }));
+    const prefs = loadUiPrefs();
+    expect(prefs.snap.enabled).toBe(false);
+    expect(prefs.snap.aperturePx).toBe(16);
+    expect(prefs.snap.snapToNearest).toBe(false);
+    expect(prefs.snap.snapToVertices).toBe(true); // champ absent -> défaut
   });
 });
