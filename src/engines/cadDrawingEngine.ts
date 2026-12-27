@@ -23,10 +23,17 @@ export interface SnapSettings {
   enabled: boolean;
   gridStep: number; // 0.5, 1, 2, 5 m
   snapToGrid: boolean;
+  /** Extrémités : sommets des zones et des géométries DWG, points des flux. */
   snapToVertices: boolean;
   snapToNodes: boolean;
   snapToMidpoints: boolean;
+  /** Intersections des traits du dessin (croisements arête × arête). */
+  snapToIntersections: boolean;
+  /** Point le plus proche sur un trait (« sur l'objet » façon AutoCAD). */
+  snapToNearest: boolean;
   ortho: boolean;
+  /** Ouverture d'accrochage en pixels écran (convertie en WCS au fil du zoom). */
+  aperturePx: number;
   toleranceMeters: number;
 }
 
@@ -37,11 +44,89 @@ export const DEFAULT_SNAP_SETTINGS: SnapSettings = {
   snapToVertices: true,
   snapToNodes: true,
   snapToMidpoints: true,
+  snapToIntersections: true,
+  snapToNearest: true,
   ortho: false,
+  aperturePx: 12,
   toleranceMeters: 3.2,
 };
 
-export type SnapKind = 'NONE' | 'NODE' | 'VERTEX' | 'MIDPOINT' | 'ORTHO' | 'GRID';
+export type SnapKind = 'NONE' | 'NODE' | 'VERTEX' | 'MIDPOINT' | 'INTERSECTION' | 'NEAREST' | 'ORTHO' | 'GRID';
+
+/**
+ * Profils d'accrochage prédéfinis (onglet Paramètres & Normes) : jeu
+ * complet de modes + pas de grille + ortho + ouverture. Un réglage
+ * manuel qui s'écarte d'un profil retombe en « Personnalisé ».
+ */
+export interface SnapPreset {
+  id: string;
+  labelFr: string;
+  labelEn: string;
+  settings: SnapSettings;
+}
+
+export const SNAP_PRESETS: SnapPreset[] = [
+  {
+    id: 'standard',
+    labelFr: 'Standard CAD',
+    labelEn: 'Standard CAD',
+    settings: {
+      ...DEFAULT_SNAP_SETTINGS,
+      enabled: true, snapToGrid: true, gridStep: 2,
+      snapToVertices: true, snapToNodes: true, snapToMidpoints: true,
+      snapToIntersections: true, snapToNearest: true,
+      ortho: false, aperturePx: 12,
+    },
+  },
+  {
+    id: 'precis',
+    labelFr: 'Précis',
+    labelEn: 'Precise',
+    settings: {
+      ...DEFAULT_SNAP_SETTINGS,
+      enabled: true, snapToGrid: false, gridStep: 2,
+      snapToVertices: true, snapToNodes: true, snapToMidpoints: false,
+      snapToIntersections: true, snapToNearest: false,
+      ortho: false, aperturePx: 8,
+    },
+  },
+  {
+    id: 'guide',
+    labelFr: 'Grille guidée',
+    labelEn: 'Guided grid',
+    settings: {
+      ...DEFAULT_SNAP_SETTINGS,
+      enabled: true, snapToGrid: true, gridStep: 1,
+      snapToVertices: true, snapToNodes: false, snapToMidpoints: false,
+      snapToIntersections: false, snapToNearest: false,
+      ortho: true, aperturePx: 12,
+    },
+  },
+  {
+    id: 'off',
+    labelFr: 'Désactivé',
+    labelEn: 'Off',
+    settings: {
+      ...DEFAULT_SNAP_SETTINGS,
+      enabled: false, snapToGrid: true, gridStep: 2,
+      snapToVertices: true, snapToNodes: true, snapToMidpoints: true,
+      snapToIntersections: true, snapToNearest: true,
+      ortho: false, aperturePx: 12,
+    },
+  },
+];
+
+/** Identifiant du profil correspondant aux réglages, ou 'custom' (Personnalisé). */
+export function matchSnapPreset(settings: SnapSettings): string {
+  const keys: Array<keyof SnapSettings> = [
+    'enabled', 'snapToGrid', 'gridStep', 'snapToVertices', 'snapToNodes',
+    'snapToMidpoints', 'snapToIntersections', 'snapToNearest', 'ortho', 'aperturePx',
+  ];
+  for (const preset of SNAP_PRESETS) {
+    if (keys.every((k) => preset.settings[k] === settings[k])) return preset.id;
+  }
+  return 'custom';
+}
 
 export interface SnapResult {
   point: Point2D;
@@ -147,6 +232,59 @@ export function computeSnapPoint(
     }
   }
 
+  // 3b. Intersections (croisements de traits) & point le plus proche sur un
+  // trait — modes OSNAP façon AutoCAD, priorité pondérée : l'extrémité et
+  // le nœud restent dominants, « sur trait » n'attrape que le vide proche.
+  if (settings.snapToIntersections || settings.snapToNearest) {
+    const edges: Array<{ a: Point2D; b: Point2D }> = [];
+    const pushEdges = (pts: Point2D[], closed: boolean) => {
+      if (pts.length < 2) return;
+      const count = closed ? pts.length : pts.length - 1;
+      for (let i = 0; i < count; i++) {
+        edges.push({ a: pts[i], b: pts[(i + 1) % pts.length] });
+      }
+    };
+    for (const g of context.geometries) {
+      if (g.rawGeometry.kind === 'Polyline') {
+        pushEdges(g.rawGeometry.vertices, g.rawGeometry.closed);
+      } else if (g.rawGeometry.kind === 'Contours') {
+        for (const c of g.rawGeometry.contours) pushEdges(c.vertices, c.closed);
+      }
+    }
+    for (const fl of context.flowLines) pushEdges(fl.points, false);
+
+    if (settings.snapToNearest) {
+      for (const e of edges) {
+        const proj = closestPointOnSegment(rawWcs, e.a, e.b);
+        // Une projection sur une extrémité relève du mode Extrémités.
+        if (Math.hypot(proj.x - e.a.x, proj.y - e.a.y) < 0.05) continue;
+        if (Math.hypot(proj.x - e.b.x, proj.y - e.b.y) < 0.05) continue;
+        tryCandidate(proj, 'NEAREST', 'SUR LIGNE', 1.6);
+      }
+    }
+
+    if (settings.snapToIntersections) {
+      // Seuls les traits dont la boîte élargie contient le curseur peuvent
+      // se croiser près de lui : le balayage reste borné sur les gros DWG.
+      const nearby = edges.filter((e) =>
+        rawWcs.x >= Math.min(e.a.x, e.b.x) - tol && rawWcs.x <= Math.max(e.a.x, e.b.x) + tol &&
+        rawWcs.y >= Math.min(e.a.y, e.b.y) - tol && rawWcs.y <= Math.max(e.a.y, e.b.y) + tol
+      );
+      for (let i = 0; i < nearby.length; i++) {
+        for (let j = i + 1; j < nearby.length; j++) {
+          const e1 = nearby[i];
+          const e2 = nearby[j];
+          const pt = segmentIntersectionPoint(e1.a, e1.b, e2.a, e2.b);
+          if (!pt) continue;
+          // Un croisement confondu avec une extrémité = mode Extrémités.
+          const ends = [e1.a, e1.b, e2.a, e2.b];
+          if (ends.some((p) => Math.hypot(pt.x - p.x, pt.y - p.y) < 0.05)) continue;
+          tryCandidate(pt, 'INTERSECTION', 'INTERSECT', 0.85);
+        }
+      }
+    }
+  }
+
   const picked = bestPt as Point2D | null;
   if (picked) {
     return {
@@ -194,6 +332,30 @@ export function computeSnapPoint(
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+/** Point le plus proche de p sur le segment [a,b] (projection bornée). */
+function closestPointOnSegment(p: Point2D, a: Point2D, b: Point2D): Point2D {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 <= 0) return { x: a.x, y: a.y };
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+  return { x: a.x + t * dx, y: a.y + t * dy };
+}
+
+/** Intersection des segments [a,b] et [c,d], ou null (parallèles / hors segments). */
+function segmentIntersectionPoint(a: Point2D, b: Point2D, c: Point2D, d: Point2D): Point2D | null {
+  const rx = b.x - a.x;
+  const ry = b.y - a.y;
+  const sx = d.x - c.x;
+  const sy = d.y - c.y;
+  const denom = rx * sy - ry * sx;
+  if (Math.abs(denom) < 1e-12) return null;
+  const t = ((c.x - a.x) * sy - (c.y - a.y) * sx) / denom;
+  const u = ((c.x - a.x) * ry - (c.y - a.y) * rx) / denom;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+  return { x: a.x + t * rx, y: a.y + t * ry };
 }
 
 /**

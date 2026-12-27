@@ -260,6 +260,24 @@ export function DrawingStudioBar({
                 />
                 {lang === 'fr' ? 'Milieux' : 'Mids'}
               </label>
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={snap.snapToIntersections}
+                  onChange={(e) => onChangeSnap({ ...snap, snapToIntersections: e.target.checked })}
+                  className="accent-sky-600"
+                />
+                {lang === 'fr' ? 'Intersect.' : 'Intersect.'}
+              </label>
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={snap.snapToNearest}
+                  onChange={(e) => onChangeSnap({ ...snap, snapToNearest: e.target.checked })}
+                  className="accent-sky-600"
+                />
+                {lang === 'fr' ? 'Sur ligne' : 'On edge'}
+              </label>
             </div>
             <select
               value={snap.gridStep}

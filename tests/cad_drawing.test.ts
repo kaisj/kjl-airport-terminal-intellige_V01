@@ -3,10 +3,12 @@ import {
   DEFAULT_SNAP_SETTINGS,
   FLOW_PROCESS_TEMPLATES,
   TERMINAL_FLOW_PRESETS,
+  SNAP_PRESETS,
   buildFlowSvgPath,
   buildZoneFromPolygon,
   computeSnapPoint,
   instantiateFlowTemplate,
+  matchSnapPreset,
   polygonAreaAndPerimeter,
   snapToleranceMeters,
 } from '../src/engines/cadDrawingEngine';
@@ -131,6 +133,60 @@ describe('cadDrawingEngine', () => {
     });
     expect(far.kind).toBe('NONE');
     expect(far.point).toEqual({ x: 60, y: 40 });
+  });
+
+  it('snaps to edge intersections and nearest-on-edge points (OSNAP modes)', () => {
+    // Trait vertical traversant le rectangle : croise le côté bas en (10,0).
+    const crossingLine = createEntityGeometry({
+      dwgHandle: 'H-2',
+      drawingId: 'dwg-1',
+      levelId: 'lv-1',
+      layerId: 'lyr-1',
+      entityType: 'Line',
+      rawGeometry: {
+        kind: 'Polyline',
+        closed: false,
+        vertices: [
+          { x: 10, y: -5 },
+          { x: 10, y: 15 },
+        ],
+      },
+      trueColorHex: '#EF4444',
+      syncStatus: 'APP_LOGICAL',
+    });
+    const settings = { ...DEFAULT_SNAP_SETTINGS, snapToGrid: false, toleranceMeters: 3.2 };
+
+    const hit = computeSnapPoint({ x: 10.7, y: 0.5 }, settings, {
+      nodes: [], geometries: [sampleGeom, crossingLine], flowLines: [],
+    });
+    expect(hit.kind).toBe('INTERSECTION');
+    expect(hit.point).toEqual({ x: 10, y: 0 });
+
+    // Mode intersection coupé : bascule sur le point le plus proche du trait bas.
+    const noIntersect = computeSnapPoint({ x: 10.7, y: 0.5 }, { ...settings, snapToIntersections: false }, {
+      nodes: [], geometries: [sampleGeom, crossingLine], flowLines: [],
+    });
+    expect(noIntersect.kind).toBe('NEAREST');
+    expect(noIntersect.point).toEqual({ x: 10.7, y: 0 });
+
+    // Près du côté droit, loin des extrémités et du milieu : « sur trait ».
+    const near = computeSnapPoint({ x: 21.2, y: 7.6 }, { ...settings, toleranceMeters: 6 }, {
+      nodes: [], geometries: [sampleGeom], flowLines: [],
+    });
+    expect(near.kind).toBe('NEAREST');
+    expect(near.point).toEqual({ x: 20, y: 7.6 });
+  });
+
+  it('matches snap presets and falls back to custom', () => {
+    expect(matchSnapPreset(DEFAULT_SNAP_SETTINGS)).toBe('standard');
+    expect(matchSnapPreset({ ...DEFAULT_SNAP_SETTINGS, enabled: false })).toBe('off');
+    expect(matchSnapPreset({ ...DEFAULT_SNAP_SETTINGS, snapToGrid: false, snapToMidpoints: false, snapToNearest: false, aperturePx: 8 })).toBe('precis');
+    expect(matchSnapPreset({ ...DEFAULT_SNAP_SETTINGS, aperturePx: 20 })).toBe('custom');
+    expect(SNAP_PRESETS).toHaveLength(4);
+    for (const p of SNAP_PRESETS) {
+      expect(typeof p.settings.aperturePx).toBe('number');
+      expect(matchSnapPreset(p.settings)).toBe(p.id);
+    }
   });
 
   it('sizes the snap aperture in screen pixels (constant on screen at any zoom or coordinate scale)', () => {
