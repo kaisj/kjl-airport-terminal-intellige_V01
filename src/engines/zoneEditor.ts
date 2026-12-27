@@ -84,6 +84,29 @@ export function insertVertexOnEdge(
   return { vertices: next, index: edgeIndex + 1 };
 }
 
+/**
+ * Demi-taille des poignées de sommets, dimensionnée en PIXELS écran
+ * (convertie en unités WCS via l'échelle courante du viewBox) : les
+ * poignées gardent la même taille apparente quel que soient le zoom et
+ * l'échelle des coordonnées du plan (mètres, ou unités mm d'un import).
+ * Un dimensionnement absolu en mètres les rendait invisibles en vue
+ * « plan entier » sur les grands terminaux. Repli viewBox si la taille
+ * du SVG est inconnue (premier rendu).
+ */
+export function vertexHandleHalfSize(
+  viewBoxW: number,
+  viewBoxH: number,
+  rectW: number,
+  rectH: number,
+  targetPx = 8
+): number {
+  if (rectW > 0 && rectH > 0 && viewBoxW > 0 && viewBoxH > 0) {
+    const metersPerPixel = Math.max(viewBoxW / rectW, viewBoxH / rectH);
+    return metersPerPixel * targetPx;
+  }
+  return Math.max(0.55, Math.min(2.4, viewBoxW * 0.0075));
+}
+
 /** Supprime un sommet ; refuse sous 3 sommets (un polygone fermé en exige au moins 3). */
 export function removeVertex(vertices: CadVertex[], index: number): CadVertex[] | null {
   if (index < 0 || index >= vertices.length || vertices.length <= 3) return null;

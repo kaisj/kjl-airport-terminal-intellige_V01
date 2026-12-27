@@ -57,6 +57,7 @@ import {
   insertVertexOnEdge,
   moveVertex,
   removeVertex,
+  vertexHandleHalfSize,
   type EditableZoneContour,
 } from '../engines/zoneEditor';
 import { applyScenarioOverrides } from '../engines/scenarioEngine';
@@ -1365,7 +1366,10 @@ export function PlanCanvas({
   const editingFlowLine = editingFlowLineId ? ((project.drawnFlowLines ?? []).find((f) => f.id === editingFlowLineId) ?? null) : null;
   const zoneVertexDrag = vertexDrag?.target === 'ZONE' && editingZone && vertexDrag.id === editingZone.id ? vertexDrag : null;
   const flowVertexDrag = vertexDrag?.target === 'FLOW_LINE' && editingFlowLine && vertexDrag.id === editingFlowLine.id ? vertexDrag : null;
-  const vertexHandleHalf = Math.max(0.55, Math.min(2.4, vb.w * 0.0075));
+  // Poignées dimensionnées en pixels écran (~16 px) : toujours visibles et
+  // saisissables, quel que soient le zoom et l'échelle du plan importé.
+  const svgRectForHandles = svgRef.current?.getBoundingClientRect();
+  const vertexHandleHalf = vertexHandleHalfSize(vb.w, vb.h, svgRectForHandles?.width ?? 0, svgRectForHandles?.height ?? 0);
 
   return (
     <div className="relative flex-1 min-w-0 h-full overflow-hidden studio-canvas-bg select-none">
