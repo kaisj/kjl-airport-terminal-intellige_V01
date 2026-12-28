@@ -3509,6 +3509,17 @@ namespace KJL.AutomationStudio.Bridge.Services
                 new TypedValue((int)DxfCode.ExtendedDataAsciiString, "V:1"));
         }
 
+        private static void SyncSetXData(Entity ent, string uuid, string zoneCode, string hash)
+        {
+            // Ecriture XData en .NET : propriete XData de DBObject.
+            // (SetXData est l'API C++ ObjectARX, absent des assemblies .NET.)
+            // Le RegApp doit exister avant l'ecriture (SyncEnsureRegApp).
+            using (ResultBuffer rb = SyncBuildXData(uuid, zoneCode, hash))
+            {
+                ent.XData = rb;
+            }
+        }
+
         private static Dictionary<string, string> SyncReadXData(Entity ent)
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -3559,7 +3570,8 @@ namespace KJL.AutomationStudio.Bridge.Services
             try
             {
                 long hv = Convert.ToInt64((handleStr ?? "").Trim(), 16);
-                return db.GetObjectId(false, new Handle(hv));
+                ObjectId found;
+                return db.TryGetObjectId(new Handle(hv), out found) ? found : ObjectId.Null;
             }
             catch { return ObjectId.Null; }
         }
@@ -3646,7 +3658,7 @@ namespace KJL.AutomationStudio.Bridge.Services
             }
             ms.AppendEntity(pl);
             tr.AddNewlyCreatedDBObject(pl, true);
-            pl.SetXData(SyncBuildXData(uuid, GetString(prev, "zoneCode", ""), GetString(prev, "hash", "")));
+            SyncSetXData(pl, uuid, GetString(prev, "zoneCode", ""), GetString(prev, "hash", ""));
             return pl;
         }
 
@@ -3747,7 +3759,7 @@ namespace KJL.AutomationStudio.Bridge.Services
                         }
                         ms.AppendEntity(pl);
                         tr.AddNewlyCreatedDBObject(pl, true);
-                        pl.SetXData(SyncBuildXData(uuid, code, hash));
+                        SyncSetXData(pl, uuid, code, hash);
                         journal.Add(new Dictionary<string, object>
                         {
                             { "action", "create" }, { "handle", pl.Handle.ToString() }, { "uuid", uuid }
@@ -3772,7 +3784,7 @@ namespace KJL.AutomationStudio.Bridge.Services
                         pl.ColorIndex = HasNumber(op, "colorIndex") ? (int)GetDouble(op, "colorIndex", prevColor) : prevColor;
                         ms.AppendEntity(pl);
                         tr.AddNewlyCreatedDBObject(pl, true);
-                        pl.SetXData(SyncBuildXData(uuid, code, hash));
+                        SyncSetXData(pl, uuid, code, hash);
                         string newHandle = pl.Handle.ToString();
                         ent.Erase();
                         journal.Add(new Dictionary<string, object>

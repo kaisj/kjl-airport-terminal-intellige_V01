@@ -4,21 +4,21 @@
   AutodeskProduct="AutoCAD"
   ProductType="Application"
   Name="KjlAirportTerminalIntelBridge"
-  AppVersion="3.2.0"
+  AppVersion="3.2.1"
   Description="KJL AutoCAD Automation Studio — Bridge HTTP loopback dedie (id: kjl-airport-terminal-intel-bridge, port 5280, AutoCAD 2015 a 2027)"
   Author="KJL Engineering"
   AppNameSpace="kjl.airport.terminal.intel.bridge"
   ProductCode="{712C113C-E7C5-43FA-BE6C-32366DAE0E1F}"
   UpgradeCode="{0C3EE577-8718-4E0E-9E7A-160CC15F9648}"
   SupportedLocales="Enu|Fra"
-  FriendlyVersion="3.2.0">
+  FriendlyVersion="3.2.1">
 
   <CompanyDetails Name="KJL Engineering" Url="https://github.com/kaisj" Email="support@kjl-airport-terminal-intel.local" />
 
   <!-- AutoCAD 2015-2016 (R20.0 - R20.1) : .NET Framework 4.5 -->
   <Components Description="KjlAirportTerminalIntelBridge R20 (AutoCAD 2015-2016, net45)">
     <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R20.0" SeriesMax="R20.1" />
-    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.0" ModuleName="./Contents/Win64/R20_net45/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R20" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
+    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.1" ModuleName="./Contents/Win64/R20_net45/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R20" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
       <Commands GroupName="KJLAUTOSTUDIO">
         <Command Global="KJLASTUDIO_START" Local="KJLASTUDIO_START" />
         <Command Global="KJLASTUDIO_STOP" Local="KJLASTUDIO_STOP" />
@@ -32,7 +32,7 @@
   <!-- AutoCAD 2017 (R21.0) : .NET Framework 4.6 -->
   <Components Description="KjlAirportTerminalIntelBridge R21 (AutoCAD 2017, net46)">
     <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R21.0" SeriesMax="R21.0" />
-    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.0" ModuleName="./Contents/Win64/R21_net46/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R21" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
+    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.1" ModuleName="./Contents/Win64/R21_net46/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R21" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
       <Commands GroupName="KJLAUTOSTUDIO">
         <Command Global="KJLASTUDIO_START" Local="KJLASTUDIO_START" />
         <Command Global="KJLASTUDIO_STOP" Local="KJLASTUDIO_STOP" />
@@ -46,7 +46,7 @@
   <!-- AutoCAD 2018 (R22.0) : .NET Framework 4.6 -->
   <Components Description="KjlAirportTerminalIntelBridge R22 (AutoCAD 2018, net46)">
     <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R22.0" SeriesMax="R22.0" />
-    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.0" ModuleName="./Contents/Win64/R22_net46/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R22" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
+    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.1" ModuleName="./Contents/Win64/R22_net46/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R22" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
       <Commands GroupName="KJLAUTOSTUDIO">
         <Command Global="KJLASTUDIO_START" Local="KJLASTUDIO_START" />
         <Command Global="KJLASTUDIO_STOP" Local="KJLASTUDIO_STOP" />
@@ -60,7 +60,7 @@
   <!-- AutoCAD 2019-2020 (R23.0 - R23.1) : .NET Framework 4.7 -->
   <Components Description="KjlAirportTerminalIntelBridge R23 (AutoCAD 2019-2020, net47)">
     <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R23.0" SeriesMax="R23.1" />
-    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.0" ModuleName="./Contents/Win64/R23_net47/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R23" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
+    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.1" ModuleName="./Contents/Win64/R23_net47/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R23" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
       <Commands GroupName="KJLAUTOSTUDIO">
         <Command Global="KJLASTUDIO_START" Local="KJLASTUDIO_START" />
         <Command Global="KJLASTUDIO_STOP" Local="KJLASTUDIO_STOP" />
@@ -74,7 +74,7 @@
   <!-- AutoCAD 2021-2024 (R24.0 - R24.3) : .NET Framework 4.8 -->
   <Components Description="KjlAirportTerminalIntelBridge R24 (AutoCAD 2021-2024, net48)">
     <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R24.0" SeriesMax="R24.3" />
-    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.0" ModuleName="./Contents/Win64/R24_net48/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R24" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
+    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.1" ModuleName="./Contents/Win64/R24_net48/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R24" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
       <Commands GroupName="KJLAUTOSTUDIO">
         <Command Global="KJLASTUDIO_START" Local="KJLASTUDIO_START" />
         <Command Global="KJLASTUDIO_STOP" Local="KJLASTUDIO_STOP" />
@@ -88,7 +88,7 @@
   <!-- AutoCAD 2025-2026 (R25.0 - R25.1) : .NET 8.0 Windows -->
   <Components Description="KjlAirportTerminalIntelBridge R25 (AutoCAD 2025-2026, net8.0-windows)">
     <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R25.0" SeriesMax="R25.1" />
-    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.0" ModuleName="./Contents/Win64/R25_net8/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R25" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
+    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.1" ModuleName="./Contents/Win64/R25_net8/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R25" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
       <Commands GroupName="KJLAUTOSTUDIO">
         <Command Global="KJLASTUDIO_START" Local="KJLASTUDIO_START" />
         <Command Global="KJLASTUDIO_STOP" Local="KJLASTUDIO_STOP" />
@@ -102,7 +102,7 @@
   <!-- AutoCAD 2027 (R26.0) : .NET 10.0 Windows (rupture binaire avec R25) -->
   <Components Description="KjlAirportTerminalIntelBridge R26 (AutoCAD 2027, net10.0-windows)">
     <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R26.0" SeriesMax="R26.0" />
-    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.0" ModuleName="./Contents/Win64/R26_net10/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R26" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
+    <ComponentEntry AppName="KjlAirportTerminalIntelBridge" Version="3.2.1" ModuleName="./Contents/Win64/R26_net10/KjlAirportTerminalIntelBridge.dll" AppDescription="KJL Automation Studio Bridge R26" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="True">
       <Commands GroupName="KJLAUTOSTUDIO">
         <Command Global="KJLASTUDIO_START" Local="KJLASTUDIO_START" />
         <Command Global="KJLASTUDIO_STOP" Local="KJLASTUDIO_STOP" />

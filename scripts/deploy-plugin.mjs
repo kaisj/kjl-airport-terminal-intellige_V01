@@ -54,7 +54,7 @@ ${bold('Options principales')}
   --sdk-mode Hybrid|NuGet|Local
   --configuration Release|Debug
   --bundle-name <nom>       (défaut KjlAirportTerminalIntelBridge)
-  --app-version <x.y.z>     (défaut 3.2.0)
+  --app-version <x.y.z>     (défaut 3.2.1)
   --port <n>                Port HTTP dédié (défaut 5280)
   --auth-token <t>          Jeton bridge (sinon jeton local fort généré et réutilisé)
   --require-token           Conservé pour compatibilité : l'authentification est toujours active
@@ -180,7 +180,7 @@ async function runInventory() {
 async function main() {
   console.log(`${stamp()} ${cyan('┌─────────────────────────────────────────────────────────────┐')}`);
   console.log(`${stamp()} ${cyan('│')} ${bold('KJL Automation Studio — Pipeline Build · Verify · Deploy')}     ${cyan('│')}`);
-  console.log(`${stamp()} ${cyan('│')} ${dim('Plugin dédié : KjlAirportTerminalIntelBridge · port 5280 · v3.2.0')} ${cyan('│')}`);
+  console.log(`${stamp()} ${cyan('│')} ${dim('Plugin dédié : KjlAirportTerminalIntelBridge · port 5280 · v3.2.1')} ${cyan('│')}`);
   console.log(`${stamp()} ${cyan('└─────────────────────────────────────────────────────────────┘')}`);
 
   if (IS_WIN) {
