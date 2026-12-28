@@ -5,8 +5,10 @@ import {
   drawingExtension,
   fetchFilteredExportedDxfContent,
   formatMegabytes,
+  DXF_DIRECT_READ_LIMIT_BYTES,
   importDrawingViaBridge,
   importDwgFileViaBridge,
+  importLargeDxfViaServer,
   validateWindowsDrawingPath,
   type DrawingImportStep,
   type ExportedDxfLayerInfo,
@@ -58,6 +60,8 @@ export function ImportDrawingModal({
   const [pickedDwgFile, setPickedDwgFile] = useState<File | null>(null);
   /** Mode avancé : chemin hôte explicite (plans à XREF relatifs, ou fichier déjà sur la machine AutoCAD). */
   const [useHostPath, setUseHostPath] = useState(false);
+  /** DXF direct volumineux (> limite de lecture navigateur) : envoi au serveur local pour filtrage par calques. */
+  const [pickedLargeDxfFile, setPickedLargeDxfFile] = useState<File | null>(null);
   const [dwgPath, setDwgPath] = useState('');
   const [steps, setSteps] = useState<DrawingImportStep[]>([]);
   const [busy, setBusy] = useState(false);
@@ -77,6 +81,7 @@ export function ImportDrawingModal({
     setPickedFileSize(null);
     setPickedDwgFile(null);
     setUseHostPath(false);
+    setPickedLargeDxfFile(null);
     setDwgPath('');
     setSteps([]);
     setBusy(false);
@@ -115,11 +120,27 @@ export function ImportDrawingModal({
     setLayerFilter(null);
     setPickedDwgFile(null);
     setUseHostPath(false);
+    setPickedLargeDxfFile(null);
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     const ext = drawingExtension(file.name);
     if (ext === '.dxf') {
+      if (file.size > DXF_DIRECT_READ_LIMIT_BYTES) {
+        // DXF de grand projet : le lire en entier dans le navigateur serait
+        // lent/périlleux. On l'envoie au serveur local qui l'inspecte en
+        // streaming et ne renvoie que les calques choisis (sans Bridge).
+        setPickedFileName(file.name);
+        setPickedKind('dxf');
+        setPickedFileSize(file.size);
+        setPickedLargeDxfFile(file);
+        setInfoMsg(
+          fr
+            ? `Étape 2 sur 2 : cliquez « Importer via le serveur » — « ${file.name} » (${formatMegabytes(file.size)}) sera inspecté côté serveur et seuls les calques choisis seront importés. Aucune conversion AutoCAD nécessaire.`
+            : `Step 2 of 2: click "Import via server" — "${file.name}" (${formatMegabytes(file.size)}) will be inspected on the server and only the chosen layers imported. No AutoCAD conversion needed.`
+        );
+        return;
+      }
       const content = await file.text();
       setPickedFileName(file.name);
       setPickedKind('dxf');
@@ -210,6 +231,47 @@ export function ImportDrawingModal({
       else selected.delete(name);
       return { ...prev, selected };
     });
+  };
+
+  const handleLargeDxfImport = async () => {
+    if (!pickedLargeDxfFile) return;
+    setErrorMsg(null);
+    setLayerFilter(null);
+    const myJob = ++jobRef.current;
+    setBusy(true);
+    try {
+      const result = await importLargeDxfViaServer({
+        file: pickedLargeDxfFile,
+        onProgress: (s) => {
+          if (jobRef.current === myJob) setSteps(s);
+        },
+      });
+      if (jobRef.current !== myJob) return;
+      setSteps(result.steps);
+      if (result.code === 'NEEDS_LAYER_FILTER' && result.dxfPath && result.layers) {
+        setLayerFilter({
+          dxfPath: result.dxfPath,
+          sizeBytes: result.sizeBytes ?? 0,
+          layers: result.layers,
+          selected: new Set(result.layers.filter((l) => l.entities > 0).map((l) => l.name)),
+        });
+        setInfoMsg(
+          fr
+            ? 'DXF inspecté côté serveur. Choisissez les calques à importer ci-dessous — seuls ceux-là seront lus par l’assistant.'
+            : 'DXF inspected on the server. Pick the layers to import below — only those will be read by the wizard.'
+        );
+        return;
+      }
+      if (!result.ok || !result.content || !result.fileName) {
+        setErrorMsg(result.error ?? (fr ? 'Import du DXF volumineux impossible.' : 'Large DXF import failed.'));
+        return;
+      }
+      onReady({ fileName: result.fileName, content: result.content });
+    } catch (err) {
+      if (jobRef.current === myJob) setErrorMsg((err as Error).message);
+    } finally {
+      if (jobRef.current === myJob) setBusy(false);
+    }
   };
 
   const handleFilteredImport = async () => {
@@ -450,6 +512,64 @@ export function ImportDrawingModal({
                 </p>
               )}
 
+
+            </div>
+          )}
+
+          {pickedKind === 'dxf' && pickedLargeDxfFile && (
+            <div className="space-y-3">
+              <ol className="space-y-1.5 text-[11px]">
+                <li className="flex items-center gap-2 studio-ink-2">
+                  <Check className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                  <span>
+                    {fr ? 'Étape 1 — fichier choisi' : 'Step 1 — file picked'} : <span className="font-mono">{pickedFileName}</span>
+                    {pickedFileSize !== null ? ` (${formatMegabytes(pickedFileSize)})` : ''}
+                  </span>
+                </li>
+                <li className="flex items-center gap-2 studio-ink-2">
+                  <span className="w-3.5 h-3.5 shrink-0 rounded-full border-2 border-sky-500" />
+                  <span>
+                    {fr ? 'Étape 2 — cliquez « Importer via le serveur » (inspection + filtrage par calques)' : 'Step 2 — click "Import via server" (inspect + layer filtering)'}
+                  </span>
+                </li>
+              </ol>
+              <p className="text-[10px] studio-ink-muted leading-relaxed">
+                {fr
+                  ? 'Ce DXF dépasse la limite de lecture directe du navigateur : il est envoyé au serveur local (copie temporaire), inspecté calque par calque en streaming, puis seuls les calques choisis sont lus par l’assistant — sans conversion Bridge, le DXF étant déjà du texte. L’original n’est pas modifié ; la copie serveur est purgée automatiquement après 7 jours.'
+                  : 'This DXF exceeds the browser direct-read limit: it is sent to the local server (temporary copy), inspected layer by layer in streaming, then only the chosen layers are read by the wizard — no Bridge conversion, as DXF is already text. Your original is untouched; the server copy is auto-purged after 7 days.'}
+              </p>
+              {steps.length > 0 && (
+                <ol className="space-y-1.5">
+                  {steps.map((s) => (
+                    <li key={s.id} className="flex items-center gap-2 text-[11px] studio-ink-2">
+                      {s.status === 'running' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-sky-500" />
+                      ) : s.status === 'done' ? (
+                        <Check className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                      ) : s.status === 'error' ? (
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-red-500" />
+                      ) : (
+                        <span className="w-3.5 h-3.5 shrink-0 rounded-full border studio-border" />
+                      )}
+                      <span className={s.status === 'skipped' ? 'line-through studio-ink-muted' : ''}>
+                        {stepLabel(s.id)}
+                        {s.status === 'running' && elapsedSec > 0 ? <span className="font-mono text-sky-600 dark:text-sky-400"> ({elapsedSec} s)</span> : null}
+                        {s.detail && s.status !== 'error' ? <span className="font-mono studio-ink-muted"> — {s.detail}</span> : null}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {busy && (
+                <p className="text-[11px] text-sky-700 dark:text-sky-300 bg-sky-500/10 border border-sky-500/25 rounded-lg px-3 py-2">
+                  {fr
+                    ? `Inspection du DXF côté serveur depuis ${elapsedSec} s…`
+                    : `Inspecting the DXF on the server for ${elapsedSec} s…`}
+                </p>
+              )}
+            </div>
+          )}
+
               {layerFilter && (
                 <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
                   <p className="text-xs font-semibold text-amber-700 dark:text-amber-300 flex items-start gap-1.5">
@@ -498,8 +618,6 @@ export function ImportDrawingModal({
                   </div>
                 </div>
               )}
-            </div>
-          )}
         </div>
 
         <div className="px-5 py-3.5 border-t studio-border flex items-center justify-between gap-2 studio-surface-alt">
@@ -525,6 +643,17 @@ export function ImportDrawingModal({
             <button type="button" onClick={onClose} disabled={busy} className="px-3.5 py-1.5 rounded-lg border studio-border text-xs font-medium studio-ink-2 hover:bg-slate-500/10 cursor-pointer disabled:opacity-40">
               {fr ? 'Annuler' : 'Cancel'}
             </button>
+            {pickedKind === 'dxf' && pickedLargeDxfFile && !layerFilter && (
+              <button
+                type="button"
+                onClick={handleLargeDxfImport}
+                disabled={busy}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
+              >
+                {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PlugZap className="w-3.5 h-3.5" />}
+                {busy ? (fr ? 'Import via le serveur…' : 'Importing via server…') : fr ? 'Importer via le serveur' : 'Import via server'}
+              </button>
+            )}
             {pickedKind === 'dwg' && !layerFilter && (
               <button
                 type="button"

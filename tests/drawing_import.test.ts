@@ -8,7 +8,9 @@ import {
   formatMegabytes,
   importDrawingViaBridge,
   importDwgFileViaBridge,
+  importLargeDxfViaServer,
   uploadDwgFile,
+  uploadDxfFile,
   isSimulatedBridgeData,
   validateWindowsDrawingPath,
   type BridgeCallFn,
@@ -337,5 +339,61 @@ describe('drawingImport — DWG choisi envoyé sans chemin (comme un DXF)', () =
     expect(result.steps).toHaveLength(1);
     expect(result.steps[0].status).toBe('error');
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('drawingImport — gros DXF direct via serveur (sans Bridge)', () => {
+  it('uploadDxfFile deposits the DXF through the same host upload endpoint', async () => {
+    const originalFetch = globalThis.fetch;
+    let capturedUrl = '';
+    globalThis.fetch = (async (url: unknown) => {
+      capturedUrl = String(url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, dwgPath: 'C:\\tmp\\big.dxf', fileName: 'big.dxf', sizeBytes: 99, extension: '.dxf' }),
+      };
+    }) as typeof fetch;
+    try {
+      const res = await uploadDxfFile(new File(['x'], 'big.dxf'));
+      expect(res.ok).toBe(true);
+      expect(res.dwgPath).toBe('C:\\tmp\\big.dxf');
+      expect(capturedUrl).toContain('/api/bridge/drawing-upload?filename=big.dxf');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('importLargeDxfViaServer returns NEEDS_LAYER_FILTER for huge DXFs without any Bridge call', async () => {
+    let fetchContentPath: string | null = null;
+    const result = await importLargeDxfViaServer({
+      file: new File(['x'], 'GrandPlan.dxf'),
+      uploadFile: async () => ({ ok: true, dwgPath: 'C:\\srv\\GrandPlan.dxf', sizeBytes: 93 * 1024 * 1024 }),
+      fetchContent: async (dxfPath) => {
+        fetchContentPath = dxfPath;
+        return {
+          ok: true,
+          tooLarge: true,
+          sizeBytes: 93 * 1024 * 1024,
+          layers: [{ name: 'A-PLAN', entities: 90000, approxBytes: 48 * 1024 * 1024 }],
+        };
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('NEEDS_LAYER_FILTER');
+    expect(fetchContentPath).toBe('C:\\srv\\GrandPlan.dxf');
+    expect(result.steps.map((s) => s.id)).toEqual(['upload', 'read-dxf']);
+    expect(result.layers?.[0].name).toBe('A-PLAN');
+  });
+
+  it('importLargeDxfViaServer passes content through when the server can serve it whole', async () => {
+    const result = await importLargeDxfViaServer({
+      file: new File(['x'], 'Plan.dxf'),
+      uploadFile: async () => ({ ok: true, dwgPath: 'C:\\srv\\Plan.dxf', sizeBytes: 10 }),
+      fetchContent: async () => ({ ok: true, fileName: 'Plan.dxf', content: '0\nEOF\n', sizeBytes: 10 }),
+    });
+    expect(result.ok).toBe(true);
+    expect(result.content).toContain('EOF');
+    expect(result.steps.map((s) => s.status)).toEqual(['done', 'done']);
   });
 });

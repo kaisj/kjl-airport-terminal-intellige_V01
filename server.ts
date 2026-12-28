@@ -87,15 +87,16 @@ function dwgUploadRoot(): string {
   return path.join(os.homedir(), 'Documents', 'KJLStudio', 'imports');
 }
 
-/** Nom de fichier DWG sûr pour un dépôt local (base name, sans traversée). */
-function sanitizeUploadFileName(raw: string): string | null {
+/** Nom de fichier de dessin sûr pour un dépôt local (base name, sans traversée). */
+function sanitizeUploadFileName(raw: string, extensions: string[]): string | null {
   const base = path
     .basename(String(raw ?? ''))
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
     .replace(/\.\.+/g, '.')
     .trim()
     .replace(/^\.+/, '');
-  if (!base.toLowerCase().endsWith('.dwg')) return null;
+  const lower = base.toLowerCase();
+  if (!extensions.some((ext) => lower.endsWith(ext))) return null;
   if (base.length <= 4 || base.length > 180) return null;
   return base;
 }
@@ -1526,20 +1527,23 @@ app.post('/api/bridge/drawing-content/filtered', async (req: Request, res: Respo
   }
 });
 
-// Réception d'un DWG choisi dans le navigateur : dépôt d'une copie
-// temporaire sur l'hôte AutoCAD, renvoyée ensuite au flux Bridge habituel
-// (document/open en lecture seule sur cette copie — l'original de
-// l'utilisateur n'est jamais touché). Même geste que pour un DXF : aucun
-// chemin n'est à saisir. Garder le mode « chemin hôte » pour les plans
-// dont les XREF relatifs vivent dans le dossier d'origine.
+// Réception d'un dessin (.dwg ou .dxf) choisi dans le navigateur : dépôt
+// d'une copie temporaire sur l'hôte.
+// - .dwg : renvoyé ensuite au flux Bridge habituel (document/open en lecture
+//   seule sur cette copie — l'original n'est jamais touché). Même geste que
+//   pour un DXF : aucun chemin n'est à saisir. Garder le mode « chemin hôte »
+//   pour les plans dont les XREF relatifs vivent dans le dossier d'origine.
+// - .dxf volumineux : enregistré comme DXF relisible (même registre que les
+//   exports Bridge) afin que l'inspection/filtrage par calques en streaming
+//   s'applique aussi aux DXF directs des grands projets, sans Bridge.
 app.post(
   '/api/bridge/drawing-upload',
   express.raw({ type: '*/*', limit: DWG_UPLOAD_MAX_BYTES }),
   async (req: Request, res: Response) => {
     const rawName = String(req.query.filename ?? req.headers['x-kjl-filename'] ?? '');
-    const safeName = sanitizeUploadFileName(rawName);
+    const safeName = sanitizeUploadFileName(rawName, ['.dwg', '.dxf']);
     if (!safeName) {
-      return res.status(400).json({ ok: false, error: 'Nom de fichier DWG invalide (extension .dwg requise).' });
+      return res.status(400).json({ ok: false, error: 'Nom de fichier invalide (extension .dwg ou .dxf requise).' });
     }
     const body = req.body as Buffer;
     if (!Buffer.isBuffer(body) || body.length === 0) {
@@ -1553,7 +1557,13 @@ app.post(
       await fs.promises.mkdir(dir, { recursive: true });
       const target = path.join(dir, safeName);
       await fs.promises.writeFile(target, body);
-      return res.json({ ok: true, dwgPath: target, fileName: safeName, sizeBytes: body.length });
+      const extension = safeName.toLowerCase().endsWith('.dxf') ? '.dxf' : '.dwg';
+      if (extension === '.dxf') {
+        // DXF déposé éligible à l'inspection/filtrage par calques
+        // (/drawing-content + /drawing-content/filtered), comme un export Bridge.
+        rememberExportedDxf(target);
+      }
+      return res.json({ ok: true, dwgPath: target, fileName: safeName, sizeBytes: body.length, extension });
     } catch (err) {
       return res.status(500).json({ ok: false, error: `Dépôt du DWG impossible sur l’hôte (${(err as Error).message}).` });
     }

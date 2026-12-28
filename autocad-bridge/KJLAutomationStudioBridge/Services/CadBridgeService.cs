@@ -1640,7 +1640,29 @@ namespace KJL.AutomationStudio.Bridge.Services
                 };
             }
 
-            Document opened = AcadApp.DocumentManager.Open(fullPath, readOnly);
+            // FILEDIA/CMDDIA = 0 pendant l'ouverture : sans cela, AutoCAD peut
+            // afficher des boîtes modales (polices manquantes, XREF/proxies)
+            // qui bloquent le thread et font échouer les longs imports Bridge.
+            // Les valeurs sont restaurées dans tous les cas.
+            object prevFileDia = null;
+            object prevCmdDia = null;
+            bool diaCaptured = false;
+            Document opened;
+            try
+            {
+                try { prevFileDia = AcadApp.GetSystemVariable("FILEDIA"); AcadApp.SetSystemVariable("FILEDIA", 0); } catch { }
+                try { prevCmdDia = AcadApp.GetSystemVariable("CMDDIA"); AcadApp.SetSystemVariable("CMDDIA", 0); } catch { }
+                diaCaptured = true;
+                opened = AcadApp.DocumentManager.Open(fullPath, readOnly);
+            }
+            finally
+            {
+                if (diaCaptured)
+                {
+                    try { if (prevFileDia != null) AcadApp.SetSystemVariable("FILEDIA", prevFileDia); } catch { }
+                    try { if (prevCmdDia != null) AcadApp.SetSystemVariable("CMDDIA", prevCmdDia); } catch { }
+                }
+            }
             BridgeRuntimeInfo.TouchActivity();
             SyncSessionCacheNow();
             return new Dictionary<string, object>
