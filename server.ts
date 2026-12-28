@@ -1503,6 +1503,7 @@ app.post('/api/bridge/drawing-content/filtered', async (req: Request, res: Respo
     path: z.string().min(1).max(500),
     layers: z.array(z.string().min(1).max(255)).min(1).max(2000),
     stripHeavyEntities: z.boolean().optional(),
+    preserveHatchPatterns: z.array(z.string().min(1).max(100)).max(100).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1527,7 +1528,10 @@ app.post('/api/bridge/drawing-content/filtered', async (req: Request, res: Respo
       dxfFileLines(resolved),
       new Set(parsed.data.layers),
       parsed.data.stripHeavyEntities
-        ? { excludeEntityTypes: HEAVY_NON_ZONE_ENTITY_TYPES }
+        ? {
+            excludeEntityTypes: HEAVY_NON_ZONE_ENTITY_TYPES,
+            preserveHatchLayerPatterns: parsed.data.preserveHatchPatterns,
+          }
         : undefined,
     );
     const bytes = Buffer.byteLength(content, 'utf8');

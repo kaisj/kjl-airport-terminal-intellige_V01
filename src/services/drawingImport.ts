@@ -41,6 +41,8 @@ export interface ExportedDxfLayerInfo {
   approxBytes: number;
   compactBytes?: number;
   heavyEntities?: number;
+  hatchEntities?: number;
+  hatchBytes?: number;
 }
 
 export interface ExportedDxfContent {
@@ -280,11 +282,14 @@ export async function fetchExportedDxfContent(
 export async function fetchFilteredExportedDxfContent(
   dxfPath: string,
   layers: string[],
-  options?: { stripHeavyEntities?: boolean; signal?: AbortSignal },
+  options?: { stripHeavyEntities?: boolean; preserveHatchPatterns?: string[]; signal?: AbortSignal },
 ): Promise<ExportedDxfContent> {
   try {
     const payload: Record<string, unknown> = { path: dxfPath, layers };
     if (options?.stripHeavyEntities) payload.stripHeavyEntities = true;
+    if (options?.preserveHatchPatterns && options.preserveHatchPatterns.length > 0) {
+      payload.preserveHatchPatterns = options.preserveHatchPatterns;
+    }
     const res = await fetch('/api/bridge/drawing-content/filtered', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -9,6 +9,7 @@ import type {
   CirculationNode,
   CirculationSegment,
   DrawnFlowLine,
+  EntityGeometry,
   Equipment,
   FlowColorPalette,
   LayerVisibilityState,
@@ -41,7 +42,12 @@ import {
 } from './engines/airsideSecurityEngine';
 import { computeSegmentLength } from './engines/circulationEngine';
 import { analyzeRawGeometry, hashString } from './engines/geometryEngine';
-import { firstImportedLevelId, sanitizeImportedLevels, type DxfImportResult } from './engines/dxfParser';
+import {
+  firstImportedLevelId,
+  isDuplicateZoneGeometry,
+  sanitizeImportedLevels,
+  type DxfImportResult,
+} from './engines/dxfParser';
 import { exportProjectJson } from './engines/exportEngine';
 import {
   createBlankProject,
@@ -1098,9 +1104,36 @@ export default function App() {
       const allLayers = [...prev.layers, ...importedLayers.filter((l) => !existingLayerIds.has(l.id))];
       const allDrawings = existingDrawingIds.has(result.drawing.id) ? prev.drawings : [...prev.drawings, result.drawing];
       const candidateSet = new Set(result.candidateZoneGeomIds);
+      let candidateGeoms = autoDetectZones
+        ? importedGeometries.filter((g) => candidateSet.has(g.id))
+        : [];
+      if (autoDetectZones && candidateGeoms.length > 0 && prev.zones.length > 0) {
+        const LOG_BUCKET = Math.log(1.05);
+        const existingBuckets = new Map<string, EntityGeometry[]>();
+        const prevGeomById = new Map(prev.geometries.map((g) => [g.id, g]));
+        for (const z of prev.zones) {
+          const refId = z.geometryRefs[0];
+          const g = refId ? prevGeomById.get(refId) : undefined;
+          if (!g || g.areaMeters2 < 0.5) continue;
+          const b = Math.floor(Math.log(g.areaMeters2) / LOG_BUCKET);
+          const key = `${g.levelId}:${b}`;
+          const list = existingBuckets.get(key);
+          if (list) list.push(g);
+          else existingBuckets.set(key, [g]);
+        }
+        candidateGeoms = candidateGeoms.filter((g) => {
+          if (g.areaMeters2 < 0.5) return true;
+          const b = Math.floor(Math.log(g.areaMeters2) / LOG_BUCKET);
+          for (let d = -1; d <= 1; d += 1) {
+            const list = existingBuckets.get(`${g.levelId}:${b + d}`);
+            if (list && list.some((ez) => isDuplicateZoneGeometry(ez, g))) return false;
+          }
+          return true;
+        });
+      }
       const newZones = autoDetectZones
         ? convertGeometriesToZones(
-            importedGeometries.filter((g) => candidateSet.has(g.id)),
+            candidateGeoms,
             allLayers, result.texts, prev.classificationRules, prev.categories, existingGeomIds
           )
         : [];

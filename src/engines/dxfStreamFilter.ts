@@ -25,6 +25,10 @@ export interface DxfLayerStat {
   compactBytes?: number;
   /** Nombre d'entités lourdes présentes sur ce calque. */
   heavyEntities?: number;
+  /** Nombre d'entités HATCH sur ce calque (permet d'estimer en direct la préservation zonage). */
+  hatchEntities?: number;
+  /** Poids approximatif des entités HATCH sur ce calque, en octets. */
+  hatchBytes?: number;
 }
 
 export interface DxfStreamInspection {
@@ -37,6 +41,8 @@ export interface DxfStreamInspection {
 export interface DxfFilterOptions {
   /** Types d'entités DXF (code 0, majuscules) à exclure même sur les calques conservés. */
   excludeEntityTypes?: ReadonlySet<string>;
+  /** Motifs de calques (jokers `*`, `?` ou sous-chaînes insensibles à la casse) dont les HATCH sont conservés malgré l'allègement. */
+  preserveHatchLayerPatterns?: readonly string[];
 }
 
 interface DxfPair {
@@ -69,6 +75,54 @@ export const HEAVY_NON_ZONE_ENTITY_TYPES: ReadonlySet<string> = new Set([
   'VIEWPORT',
   'ATTDEF',
 ]);
+
+/**
+ * Motifs par défaut de calques de zonage dont les HATCH doivent être préservés
+ * lors de l'allègement afin de ne jamais perdre les zones prédéfinies AutoCAD.
+ */
+export const DEFAULT_HATCH_PRESERVE_PATTERNS: readonly string[] = [
+  '*zone*',
+  '*zoni*',
+  '*lot*',
+  '*area*',
+  '*surf*',
+  '*room*',
+  '*space*',
+  '*sector*',
+  '*prog*',
+];
+
+/** Découpe une saisie utilisateur (virgules, points-virgules, espaces) en liste de motifs non vides. */
+export function parseLayerPatternList(raw: string): string[] {
+  return raw
+    .split(/[,;\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Teste si un nom de calque correspond à l'un des motifs fournis (insensible à
+ * la casse). Supporte les jokers `*` et `?` ; un mot sans joker correspond en
+ * sous-chaîne (ex. `lot` matche `A-LOT-01`).
+ */
+export function matchesLayerPatterns(layerName: string, patterns: readonly string[]): boolean {
+  if (!patterns || patterns.length === 0) return false;
+  const target = layerName.toLowerCase();
+  for (const raw of patterns) {
+    const p = raw.trim().toLowerCase();
+    if (!p) continue;
+    if (!p.includes('*') && !p.includes('?')) {
+      if (target.includes(p)) return true;
+      continue;
+    }
+    const escaped = p
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '.*')
+      .replace(/\?/g, '.');
+    if (new RegExp(`^${escaped}$`).test(target)) return true;
+  }
+  return false;
+}
 
 /**
  * Transforme un flux de lignes DXF en flux de paires (code, valeur).
@@ -107,7 +161,7 @@ export async function inspectDxfStream(lines: AsyncIterable<string>): Promise<Dx
   const ensure = (name: string): DxfLayerStat => {
     let stat = layers.get(name);
     if (!stat) {
-      stat = { name, entities: 0, approxBytes: 0, compactBytes: 0, heavyEntities: 0 };
+      stat = { name, entities: 0, approxBytes: 0, compactBytes: 0, heavyEntities: 0, hatchEntities: 0, hatchBytes: 0 };
       layers.set(name, stat);
     }
     return stat;
@@ -125,6 +179,10 @@ export async function inspectDxfStream(lines: AsyncIterable<string>): Promise<Dx
     const stat = ensure(current.layer);
     stat.entities += 1;
     stat.approxBytes += current.bytes;
+    if (current.type === 'HATCH') {
+      stat.hatchEntities = (stat.hatchEntities ?? 0) + 1;
+      stat.hatchBytes = (stat.hatchBytes ?? 0) + current.bytes;
+    }
     if (HEAVY_NON_ZONE_ENTITY_TYPES.has(current.type)) {
       stat.heavyEntities = (stat.heavyEntities ?? 0) + 1;
       totalHeavyEntities += 1;
@@ -206,6 +264,7 @@ export async function* filterDxfStream(
   options?: DxfFilterOptions,
 ): AsyncGenerator<string> {
   const excludedTypes = options?.excludeEntityTypes;
+  const preserveHatchPatterns = options?.preserveHatchLayerPatterns;
   let section = '';
   let expectingSectionName = false;
   let pendingSectionPair: DxfPair | null = null;
@@ -214,10 +273,15 @@ export async function* filterDxfStream(
   let entityType = '';
 
   const flushEntity = function* (): Generator<string> {
+    const isExcluded = Boolean(excludedTypes && excludedTypes.has(entityType));
+    const keepZoningHatch =
+      entityType === 'HATCH' &&
+      Boolean(preserveHatchPatterns && preserveHatchPatterns.length > 0) &&
+      matchesLayerPatterns(entityLayer, preserveHatchPatterns!);
     if (
       entityBuffer &&
       keepLayers.has(entityLayer) &&
-      !(excludedTypes && excludedTypes.has(entityType))
+      (!isExcluded || keepZoningHatch)
     ) {
       for (const pair of entityBuffer) yield pairLines(pair);
     }

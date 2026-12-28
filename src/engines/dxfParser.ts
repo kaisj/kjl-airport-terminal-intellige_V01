@@ -22,6 +22,7 @@ import {
   hashString,
   UNIT_TO_METERS,
 } from './geometryEngine';
+import { DEFAULT_HATCH_PRESERVE_PATTERNS, matchesLayerPatterns } from './dxfStreamFilter';
 
 const INSUNITS_MAP: Record<number, DrawingUnits> = {
   0: 'Unitless',
@@ -312,12 +313,14 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
         else if (c === 92) {
           const pathType = parseInt(v, 10) || 0;
           cur.advance();
-          if ((pathType & 1) === 1) {
+          if ((pathType & 2) === 2 || (pathType & 1) === 1) {
+            const isStandardPolyline = (pathType & 2) === 2;
             let closed = false;
             const pts: CadVertex[] = [];
             while (!atPathBoundary()) {
               const cc = cur.code;
-              if (cc === 72) closed = parseInt(cur.value, 10) === 1;
+              if (isStandardPolyline && cc === 73) closed = parseInt(cur.value, 10) === 1;
+              else if (!isStandardPolyline && cc === 72) closed = parseInt(cur.value, 10) === 1;
               else if (cc === 10) pts.push({ x: num(cur.value), y: 0, bulge: 0 });
               else if (cc === 20 && pts.length) pts[pts.length - 1].y = num(cur.value);
               else if (cc === 42 && pts.length) pts[pts.length - 1].bulge = num(cur.value);
@@ -1291,7 +1294,112 @@ function* buildImportResultGen(
     notes: levelSummary ? `Import DXF nettoyé vers niveaux: ${levelSummary}` : 'Import DXF local (lecture seule)',
   };
 
-  return { drawing, layers: outLayers, geometries, texts, candidateZoneGeomIds, warnings, detectedUnits };
+  // Dédoublonnage des zones candidates : si une hachure et son contour fermé
+  // (polyligne/cercle) ont la même surface et la même emprise, on ne propose
+  // qu'un seul d'entre eux comme zone.
+  let finalCandidateIds = candidateZoneGeomIds;
+  if (candidateZoneGeomIds.length > 1) {
+    const geomById = new Map<string, EntityGeometry>();
+    for (const g of geometries) geomById.set(g.id, g);
+    const layerNameById = new Map<string, string>();
+    for (const l of outLayers) layerNameById.set(l.id, l.name);
+    const { keptIds, droppedCount } = dedupeCandidateZoneGeoms(candidateZoneGeomIds, geomById, layerNameById);
+    finalCandidateIds = keptIds;
+    if (droppedCount > 0) {
+      warnings.push(`${droppedCount} zone(s) en doublon ignorée(s) (contour de hachure de même surface/emprise qu'une polyligne ou zone déjà candidate).`);
+    }
+  }
+
+  return { drawing, layers: outLayers, geometries, texts, candidateZoneGeomIds: finalCandidateIds, warnings, detectedUnits };
+}
+
+/**
+ * Indique si deux géométries représentent la même zone (même niveau, même
+ * surface à ±2 %, même centroïde et même emprise). Sert à éviter le doublon
+ * entre un contour fermé et sa hachure intérieure.
+ */
+export function isDuplicateZoneGeometry(a: EntityGeometry, b: EntityGeometry): boolean {
+  if (a.levelId !== b.levelId) return false;
+  const maxArea = Math.max(a.areaMeters2, b.areaMeters2);
+  if (maxArea < 0.5 || Math.min(a.areaMeters2, b.areaMeters2) < 0.5) return false;
+  const areaDiff = Math.abs(a.areaMeters2 - b.areaMeters2);
+  if (areaDiff > Math.max(0.15, maxArea * 0.02)) return false;
+
+  const distTol = Math.max(0.25, 0.03 * Math.sqrt(maxArea));
+  if (Math.hypot(a.centroid.x - b.centroid.x, a.centroid.y - b.centroid.y) > distTol) return false;
+
+  const aw = a.bbox.maxX - a.bbox.minX;
+  const ah = a.bbox.maxY - a.bbox.minY;
+  const bw = b.bbox.maxX - b.bbox.minX;
+  const bh = b.bbox.maxY - b.bbox.minY;
+  const wTol = Math.max(0.25, 0.03 * Math.max(aw, bw));
+  const hTol = Math.max(0.25, 0.03 * Math.max(ah, bh));
+  return Math.abs(aw - bw) <= wTol && Math.abs(ah - bh) <= hTol;
+}
+
+/**
+ * Élimine les zones candidates en doublon (hachure + contour fermé identique).
+ * Priorité : calque de zonage > contour natif (polyligne/cercle) > boucle HATCH.
+ */
+export function dedupeCandidateZoneGeoms(
+  candidateIds: readonly string[],
+  geomById: ReadonlyMap<string, EntityGeometry>,
+  layerNameById?: ReadonlyMap<string, string>,
+  zoningPatterns: readonly string[] = DEFAULT_HATCH_PRESERVE_PATTERNS,
+): { keptIds: string[]; droppedCount: number } {
+  const rank = (g: EntityGeometry): number => {
+    const layerName = layerNameById?.get(g.layerId) ?? '';
+    const isZoning = layerName ? matchesLayerPatterns(layerName, zoningPatterns) : false;
+    const isHatch = Boolean(g.attributes?.HATCH_PATTERN);
+    return (isZoning ? 2 : 0) + (isHatch ? 0 : 1);
+  };
+
+  // Tri par priorité décroissante puis surface croissante pour des comparaisons rapides.
+  const entries: Array<{ id: string; geom: EntityGeometry; r: number }> = [];
+  for (const id of candidateIds) {
+    const geom = geomById.get(id);
+    if (geom) entries.push({ id, geom, r: rank(geom) });
+  }
+  entries.sort((a, b) => b.r - a.r || a.geom.areaMeters2 - b.geom.areaMeters2);
+
+  // Regroupement par niveau + tranche de surface logarithmique (évite O(N²)).
+  const kept: EntityGeometry[] = [];
+  const keptSet = new Set<string>();
+  const buckets = new Map<string, EntityGeometry[]>();
+  let droppedCount = 0;
+
+  const bucketKey = (levelId: string, bIdx: number) => `${levelId}:${bIdx}`;
+  const areaBucket = (area: number) => Math.floor(Math.log(Math.max(area, 0.5)) / Math.log(1.05));
+
+  for (const entry of entries) {
+    const g = entry.geom;
+    const bi = areaBucket(g.areaMeters2);
+    let duplicate = false;
+    for (let d = -1; d <= 1 && !duplicate; d++) {
+      const list = buckets.get(bucketKey(g.levelId, bi + d));
+      if (!list) continue;
+      for (const existing of list) {
+        if (isDuplicateZoneGeometry(existing, g)) {
+          duplicate = true;
+          break;
+        }
+      }
+    }
+    if (duplicate) {
+      droppedCount++;
+      continue;
+    }
+    kept.push(g);
+    keptSet.add(entry.id);
+    const key = bucketKey(g.levelId, bi);
+    const list = buckets.get(key);
+    if (list) list.push(g);
+    else buckets.set(key, [g]);
+  }
+
+  // Conserve l'ordre initial parmi les identifiants retenus.
+  const keptIds = candidateIds.filter((id) => keptSet.has(id));
+  return { keptIds, droppedCount };
 }
 
 export function importDxfFile(content: string, fileName: string, options: DxfImportOptions, existingLevels?: Level[]): DxfImportResult {

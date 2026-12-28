@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, FileUp, Loader2, PlugZap, Search, X } from 'lucide-react';
 import {
   drawingBaseName,
@@ -14,6 +14,11 @@ import {
   type DrawingImportStep,
   type ExportedDxfLayerInfo,
 } from '../services/drawingImport';
+import {
+  DEFAULT_HATCH_PRESERVE_PATTERNS,
+  matchesLayerPatterns,
+  parseLayerPatternList,
+} from '../engines/dxfStreamFilter';
 import type { AppLanguage } from '../schema/types';
 
 export interface PrefilledDrawingFile {
@@ -42,9 +47,14 @@ interface LayerFilterState {
 
 const NOISE_LAYER_RE = /(?:^|[\s_\-.])(hatch|hach|cot|dim|anno|text|txt|label|grid|axe|xref|img|image|photo|wipe|3d|solid|mesh|mob|furn|tree|veg|defpoints|view|viewport|title|cartouche|legend)(?:$|[\s_\-.])/i;
 
-function suggestEssentialLayers(layers: ExportedDxfLayerInfo[]): Set<string> {
+function suggestEssentialLayers(
+  layers: ExportedDxfLayerInfo[],
+  preservePatterns: readonly string[] = DEFAULT_HATCH_PRESERVE_PATTERNS,
+): Set<string> {
   const nonEmpty = layers.filter((l) => l.entities > 0);
-  const essential = nonEmpty.filter((l) => !NOISE_LAYER_RE.test(l.name));
+  const essential = nonEmpty.filter(
+    (l) => !NOISE_LAYER_RE.test(l.name) || matchesLayerPatterns(l.name, preservePatterns),
+  );
   return new Set((essential.length > 0 ? essential : nonEmpty).map((l) => l.name));
 }
 
@@ -80,7 +90,15 @@ export function ImportDrawingModal({
   const [layerFilter, setLayerFilter] = useState<LayerFilterState | null>(null);
   const [compactExport, setCompactExport] = useState(true);
   const [stripHeavyEntities, setStripHeavyEntities] = useState(true);
+  const [preserveZoneHatches, setPreserveZoneHatches] = useState(true);
+  const [hatchPatternsInput, setHatchPatternsInput] = useState(
+    () => DEFAULT_HATCH_PRESERVE_PATTERNS.join(', '),
+  );
   const [layerSearch, setLayerSearch] = useState('');
+  const activeHatchPatterns = useMemo(
+    () => parseLayerPatternList(hatchPatternsInput),
+    [hatchPatternsInput],
+  );
   const pathInputRef = useRef<HTMLInputElement | null>(null);
   /** Séquence de tâche : abandonner l’attente invalide les résultats tardifs. */
   const jobRef = useRef(0);
@@ -110,6 +128,8 @@ export function ImportDrawingModal({
     setLayerFilter(null);
     setCompactExport(true);
     setStripHeavyEntities(true);
+    setPreserveZoneHatches(true);
+    setHatchPatternsInput(DEFAULT_HATCH_PRESERVE_PATTERNS.join(', '));
     setLayerSearch('');
   }, [open]);
 
@@ -248,7 +268,7 @@ export function ImportDrawingModal({
           dxfPath: result.dxfPath,
           sizeBytes: result.sizeBytes ?? 0,
           layers: result.layers,
-          selected: suggestEssentialLayers(result.layers),
+          selected: suggestEssentialLayers(result.layers, activeHatchPatterns),
         });
         setInfoMsg(
           fr
@@ -300,7 +320,9 @@ export function ImportDrawingModal({
   };
 
   const selectEssentialLayers = () => {
-    setLayerFilter((prev) => (prev ? { ...prev, selected: suggestEssentialLayers(prev.layers) } : prev));
+    setLayerFilter((prev) =>
+      prev ? { ...prev, selected: suggestEssentialLayers(prev.layers, activeHatchPatterns) } : prev,
+    );
   };
 
   const handleLargeDxfImport = async () => {
@@ -328,7 +350,7 @@ export function ImportDrawingModal({
           dxfPath: result.dxfPath,
           sizeBytes: result.sizeBytes ?? 0,
           layers: result.layers,
-          selected: suggestEssentialLayers(result.layers),
+          selected: suggestEssentialLayers(result.layers, activeHatchPatterns),
         });
         setInfoMsg(
           fr
@@ -364,7 +386,14 @@ export function ImportDrawingModal({
       const filtered = await fetchFilteredExportedDxfContent(
         layerFilter.dxfPath,
         [...layerFilter.selected],
-        { stripHeavyEntities, signal: ctrl.signal },
+        {
+          stripHeavyEntities,
+          preserveHatchPatterns:
+            stripHeavyEntities && preserveZoneHatches && activeHatchPatterns.length > 0
+              ? activeHatchPatterns
+              : undefined,
+          signal: ctrl.signal,
+        },
       );
       if (jobRef.current !== myJob) return;
       if (!filtered.ok || !filtered.content) {
@@ -396,8 +425,17 @@ export function ImportDrawingModal({
     );
   };
 
-  const layerWeight = (l: ExportedDxfLayerInfo) =>
-    stripHeavyEntities && typeof l.compactBytes === 'number' ? l.compactBytes : l.approxBytes;
+  const hasPreservedHatch = (l: ExportedDxfLayerInfo) =>
+    preserveZoneHatches &&
+    (l.hatchEntities ?? 0) > 0 &&
+    matchesLayerPatterns(l.name, activeHatchPatterns);
+
+  const layerWeight = (l: ExportedDxfLayerInfo) => {
+    if (stripHeavyEntities && typeof l.compactBytes === 'number') {
+      return l.compactBytes + (preserveZoneHatches && matchesLayerPatterns(l.name, activeHatchPatterns) ? (l.hatchBytes ?? 0) : 0);
+    }
+    return l.approxBytes;
+  };
 
   const pathValid = !validateWindowsDrawingPath(dwgPath, '.dwg');
   const livePathError = dwgPath.trim() ? validateWindowsDrawingPath(dwgPath, '.dwg') : null;
@@ -413,6 +451,12 @@ export function ImportDrawingModal({
     : [];
   const selectedBytes = layerFilter
     ? layerFilter.layers.reduce((sum, l) => (layerFilter.selected.has(l.name) ? sum + layerWeight(l) : sum), 0)
+    : 0;
+  const totalHatchLayers = layerFilter
+    ? layerFilter.layers.filter((l) => hasPreservedHatch(l)).length
+    : 0;
+  const selectedHatchLayers = layerFilter
+    ? layerFilter.layers.filter((l) => layerFilter.selected.has(l.name) && hasPreservedHatch(l)).length
     : 0;
   const budgetPct = Math.min(100, Math.round((selectedBytes / DXF_FILTERED_LIMIT_BYTES) * 100));
   const overBudget = selectedBytes > DXF_FILTERED_LIMIT_BYTES;
@@ -701,10 +745,46 @@ export function ImportDrawingModal({
                     />
                     <span>
                       {fr
-                        ? 'Alléger automatiquement (exclure hachures, cotations, 3D, images, wipeouts)'
-                        : 'Auto-lighten (strip hatches, dimensions, 3D solids, images, wipeouts)'}
+                        ? 'Alléger automatiquement (exclure hachures hors zonage, cotations, 3D, images, wipeouts)'
+                        : 'Auto-lighten (strip non-zoning hatches, dimensions, 3D solids, images, wipeouts)'}
                     </span>
                   </label>
+
+                  {stripHeavyEntities && (
+                    <div className="pl-5 space-y-1.5">
+                      <label className="flex items-center gap-2 text-[11px] studio-ink cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={preserveZoneHatches}
+                          onChange={(e) => setPreserveZoneHatches(e.target.checked)}
+                          disabled={busy}
+                          className="accent-emerald-600"
+                        />
+                        <span>
+                          {fr
+                            ? 'Conserver les hachures sur les calques de zonage'
+                            : 'Keep hatches on zoning layers'}
+                        </span>
+                      </label>
+                      {preserveZoneHatches && (
+                        <div className="space-y-1">
+                          <input
+                            type="text"
+                            value={hatchPatternsInput}
+                            onChange={(e) => setHatchPatternsInput(e.target.value)}
+                            placeholder="*zone*, *zoni*, *lot*, *area*, *room*"
+                            disabled={busy}
+                            className="studio-input w-full px-2 py-1 text-[10.5px] font-mono"
+                          />
+                          <p className="text-[10px] studio-ink-muted">
+                            {fr
+                              ? `${selectedHatchLayers}/${totalHatchLayers} calque(s) sélectionné(s) avec hachures conservées. Les contours identiques aux hachures sont dédoublonnés automatiquement.`
+                              : `${selectedHatchLayers}/${totalHatchLayers} selected layer(s) keeping hatches. Duplicate hatch/contour boundaries are deduplicated automatically.`}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-2 flex-wrap">
                     <div className="relative flex-1 min-w-[160px]">
@@ -740,6 +820,11 @@ export function ImportDrawingModal({
                           className="accent-sky-600"
                         />
                         <span className="font-mono flex-1 truncate">{l.name}</span>
+                        {stripHeavyEntities && hasPreservedHatch(l) && (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-semibold">
+                            HATCH
+                          </span>
+                        )}
                         <span className="studio-ink-muted shrink-0 font-mono text-[10px]">
                           {formatMegabytes(layerWeight(l))} · {l.entities.toLocaleString(fr ? 'fr-FR' : 'en-US')}
                         </span>

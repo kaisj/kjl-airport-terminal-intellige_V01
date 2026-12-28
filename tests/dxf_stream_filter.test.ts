@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   collectFilteredDxf,
+  DEFAULT_HATCH_PRESERVE_PATTERNS,
   HEAVY_NON_ZONE_ENTITY_TYPES,
   inspectDxfStream,
+  matchesLayerPatterns,
+  parseLayerPatternList,
 } from '../src/engines/dxfStreamFilter';
 import { importDxfFile } from '../src/engines/dxfParser';
 
@@ -130,5 +133,56 @@ describe('filterDxfStream / collectFilteredDxf', () => {
     expect(stripped).not.toContain('HATCH');
     expect(stripped).not.toContain('DIMENSION');
     expect(stripped).not.toContain('WIPEOUT');
+  });
+
+  it('parses and matches zoning layer wildcard patterns (case-insensitive)', () => {
+    const patterns = parseLayerPatternList(' *zoni* , *LOT* ; zone ');
+    expect(patterns).toEqual(['*zoni*', '*LOT*', 'zone']);
+    expect(matchesLayerPatterns('A-ZONING-HATCH', patterns)).toBe(true);
+    expect(matchesLayerPatterns('lot-01', patterns)).toBe(true);
+    expect(matchesLayerPatterns('SUBZONE_B', patterns)).toBe(true);
+    expect(matchesLayerPatterns('A-WALL', patterns)).toBe(false);
+    expect(matchesLayerPatterns('0', patterns)).toBe(false);
+    expect(matchesLayerPatterns('A-ZONING', DEFAULT_HATCH_PRESERVE_PATTERNS)).toBe(true);
+  });
+
+  it('reports hatchEntities/hatchBytes and preserves HATCH only on matching zoning layers', async () => {
+    const dxfWithZoningHatches = pairs(
+      [0, 'SECTION'], [2, 'HEADER'], [9, '$INSUNITS'], [70, '6'], [0, 'ENDSEC'],
+      [0, 'SECTION'], [2, 'TABLES'],
+      [0, 'LAYER'], [2, 'A-ZONING'],
+      [0, 'LAYER'], [2, 'LOT-01'],
+      [0, 'LAYER'], [2, 'A-WALL'],
+      [0, 'ENDSEC'],
+      [0, 'SECTION'], [2, 'ENTITIES'],
+      [0, 'HATCH'], [5, 'H1'], [8, 'A-ZONING'], [2, 'SOLID'], [10, '0'], [20, '0'],
+      [0, 'HATCH'], [5, 'H2'], [8, 'LOT-01'], [2, 'ANSI31'], [10, '0'], [20, '0'],
+      [0, 'HATCH'], [5, 'H3'], [8, 'A-WALL'], [2, 'SOLID'], [10, '0'], [20, '0'],
+      [0, 'DIMENSION'], [5, 'D1'], [8, 'A-ZONING'], [10, '0'], [20, '0'],
+      [0, 'LWPOLYLINE'], [5, 'P1'], [8, 'A-WALL'], [70, '1'], [10, '0'], [20, '0'], [10, '5'], [20, '0'], [10, '5'], [20, '5'],
+      [0, 'ENDSEC'],
+      [0, 'EOF'],
+    );
+
+    const inspection = await inspectDxfStream(toLines(dxfWithZoningHatches));
+    const byName = new Map(inspection.layers.map((l) => [l.name, l]));
+    expect(byName.get('A-ZONING')?.hatchEntities).toBe(1);
+    expect((byName.get('A-ZONING')?.hatchBytes ?? 0)).toBeGreaterThan(0);
+    expect(byName.get('LOT-01')?.hatchEntities).toBe(1);
+    expect(byName.get('A-WALL')?.hatchEntities).toBe(1);
+
+    const filtered = await collectFilteredDxf(
+      toLines(dxfWithZoningHatches),
+      new Set(['A-ZONING', 'LOT-01', 'A-WALL']),
+      {
+        excludeEntityTypes: HEAVY_NON_ZONE_ENTITY_TYPES,
+        preserveHatchLayerPatterns: ['*zoni*', '*lot*'],
+      },
+    );
+    expect(filtered).toContain('\nH1\n');
+    expect(filtered).toContain('\nH2\n');
+    expect(filtered).not.toContain('\nH3\n');
+    expect(filtered).not.toContain('\nD1\n');
+    expect(filtered).toContain('\nP1\n');
   });
 });

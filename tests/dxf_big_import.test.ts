@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  dedupeCandidateZoneGeoms,
   importDxfFile,
   importDxfFileAsync,
   importFromParsedDxfAsync,
   inspectDxfFile,
   inspectDxfFileAsync,
+  isDuplicateZoneGeometry,
   MAX_EXPANDED_CHILDREN,
   parseDxfRawAsync,
   type DxfImportStageInfo,
@@ -200,5 +202,63 @@ describe('dxfParser gros fichiers (async + plafonds de dépliage)', () => {
       expect(arcBig.rawGeometry.vertices).toHaveLength(3);
       expect(Math.abs(arcBig.rawGeometry.vertices[0].bulge ?? 0)).toBeLessThan(1);
     }
+  });
+
+  it('deduplicates HATCH boundaries against identical closed contours and prioritizes zoning layers then native polylines', () => {
+    const hatchRect = (handle: string, layer: string, x0: number, y0: number, w: number, h: number) => [
+      '0', 'HATCH', '5', handle, '8', layer,
+      '2', 'SOLID', '70', '1',
+      '91', '1', '92', '3', '72', '0', '73', '1', '93', '4',
+      '10', String(x0), '20', String(y0),
+      '10', String(x0 + w), '20', String(y0),
+      '10', String(x0 + w), '20', String(y0 + h),
+      '10', String(x0), '20', String(y0 + h),
+      '97', '0',
+    ];
+    const polyRect = (handle: string, layer: string, x0: number, y0: number, w: number, h: number) => [
+      '0', 'LWPOLYLINE', '5', handle, '8', layer, '70', '1',
+      '10', String(x0), '20', String(y0),
+      '10', String(x0 + w), '20', String(y0),
+      '10', String(x0 + w), '20', String(y0 + h),
+      '10', String(x0), '20', String(y0 + h),
+    ];
+
+    const dxf = [
+      '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '6', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      // Paire 1 : même calque de zonage → polyline native prioritaire sur le HATCH
+      ...hatchRect('H_SAME', 'A-ZONING', 0, 0, 20, 10),
+      ...polyRect('P_SAME', 'A-ZONING', 0, 0, 20, 10),
+      // Paire 2 : HATCH sur calque de zonage vs polyline sur calque neutre → HATCH de zonage prioritaire
+      ...polyRect('P_NEUTRAL', 'A-WALL', 50, 0, 20, 10),
+      ...hatchRect('H_ZONING', 'LOT-01', 50, 0, 20, 10),
+      // Pièce distincte (même surface mais décalée) → conservée
+      ...polyRect('P_OTHER', 'A-ZONING', 100, 0, 20, 10),
+      '0', 'ENDSEC', '0', 'EOF',
+    ].join('\n');
+
+    const res = importDxfFile(dxf, 'dedupe-zones.dxf', OPTS);
+    const byId = new Map(res.geometries.map((g) => [g.id, g]));
+    const keptHandles = res.candidateZoneGeomIds
+      .map((id) => byId.get(id)?.dwgHandle)
+      .filter((h): h is string => Boolean(h));
+
+    expect(keptHandles).toHaveLength(3);
+    expect(keptHandles).toContain('P_SAME');
+    expect(keptHandles).not.toContain('H_SAME-h0');
+    expect(keptHandles).toContain('H_ZONING-h0');
+    expect(keptHandles).not.toContain('P_NEUTRAL');
+    expect(keptHandles).toContain('P_OTHER');
+    expect(res.warnings.some((w) => w.includes('doublon'))).toBe(true);
+
+    const pSame = res.geometries.find((g) => g.dwgHandle === 'P_SAME')!;
+    const hSame = res.geometries.find((g) => g.dwgHandle === 'H_SAME-h0')!;
+    const pOther = res.geometries.find((g) => g.dwgHandle === 'P_OTHER')!;
+    expect(isDuplicateZoneGeometry(pSame, hSame)).toBe(true);
+    expect(isDuplicateZoneGeometry(pSame, pOther)).toBe(false);
+
+    const direct = dedupeCandidateZoneGeoms([hSame.id, pSame.id], byId, new Map([[hSame.layerId, 'A-ZONING'], [pSame.layerId, 'A-ZONING']]));
+    expect(direct.keptIds).toEqual([pSame.id]);
+    expect(direct.droppedCount).toBe(1);
   });
 });
