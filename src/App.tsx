@@ -933,19 +933,68 @@ export default function App() {
     }
   };
 
-  const handleDeleteZone = (id: string) => {
+  const handleDeleteZones = useCallback((ids: string[]) => {
+    const idSet = new Set(ids.filter(Boolean));
+    if (idSet.size === 0) return;
+    const validIds = project.zones.filter((z) => idSet.has(z.id)).map((z) => z.id);
+    if (validIds.length === 0) return;
+    const validSet = new Set(validIds);
     commitProject((prev) => {
-      const target = prev.zones.find((z) => z.id === id);
-      const geomRefSet = new Set(target?.geometryRefs ?? []);
+      const toDelete = prev.zones.filter((z) => validSet.has(z.id));
+      if (toDelete.length === 0) return prev;
+      const geomRefSet = new Set<string>();
+      for (const z of toDelete) {
+        for (const gid of z.geometryRefs) geomRefSet.add(gid);
+      }
       return {
         ...prev,
-        zones: prev.zones.filter((z) => z.id !== id),
+        zones: prev.zones
+          .filter((z) => !validSet.has(z.id))
+          .map((z) =>
+            z.adjacentZoneIds?.some((adjId) => validSet.has(adjId))
+              ? { ...z, adjacentZoneIds: z.adjacentZoneIds.filter((adjId) => !validSet.has(adjId)) }
+              : z,
+          ),
         geometries: prev.geometries.filter((g) => !(geomRefSet.has(g.id) && g.syncStatus === 'APP_LOGICAL')),
       };
     });
-    setSelectedTargets([]);
-    showToast('Zone supprimée.', 'info');
-  };
+    setSelectedTargets((prev) => prev.filter((t) => !(t.kind === 'ZONE' && validSet.has(t.id))));
+    showToast(
+      validIds.length === 1
+        ? 'Zone supprimée. (Ctrl+Z pour annuler)'
+        : `${validIds.length} zones supprimées. (Ctrl+Z pour annuler)`,
+      'info',
+    );
+  }, [project.zones, commitProject, showToast]);
+
+  const handleDeleteZone = (id: string) => handleDeleteZones([id]);
+
+  // Touche Suppr (Delete) : supprime toutes les zones sélectionnées (Ctrl+Z pour annuler).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Del') return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (validationOpen || helpOpen || tourOpen || dxfWizardOpen || importDrawingOpen || projectManagerOpen) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      const zoneIds = selectedTargets.filter((t) => t.kind === 'ZONE').map((t) => t.id);
+      if (zoneIds.length === 0) return;
+      e.preventDefault();
+      handleDeleteZones(zoneIds);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    selectedTargets,
+    validationOpen,
+    helpOpen,
+    tourOpen,
+    dxfWizardOpen,
+    importDrawingOpen,
+    projectManagerOpen,
+    handleDeleteZones,
+  ]);
 
   const handleCreateVerticalNode = (input: {
     pos: Point2D;
