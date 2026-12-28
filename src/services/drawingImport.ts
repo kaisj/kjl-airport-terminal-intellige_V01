@@ -64,6 +64,13 @@ export interface ExportedDxfContent {
  * échouer silencieusement tous les gros fichiers.
  */
 export const DWG_UPLOAD_TIMEOUT_MS = 600000;
+/**
+ * En dessous de cette taille, un DXF choisi est lu directement dans le
+ * navigateur (rapide) ; au-dessus, il transite par le serveur local qui
+ * l'inspecte en streaming et ne renvoie que les calques choisis
+ * (miroir de DIRECT_DXF_READ_LIMIT_BYTES côté server.ts).
+ */
+export const DXF_DIRECT_READ_LIMIT_BYTES = 40 * 1024 * 1024;
 export const DWG_OPEN_TIMEOUT_MS = 300000;
 export const DWG_EXPORT_TIMEOUT_MS = 900000;
 export const DXF_READ_TIMEOUT_MS = 180000;
@@ -319,7 +326,7 @@ export type UploadDwgFileFn = (file: File) => Promise<DwgUploadResult>;
  * Le navigateur ne révèle jamais de chemin : aucun chemin n'est donc à
  * saisir par l'utilisateur pour ce flux.
  */
-export async function uploadDwgFile(file: File, timeoutMs: number = DWG_UPLOAD_TIMEOUT_MS): Promise<DwgUploadResult> {
+async function uploadDrawingFileToHost(file: File, timeoutMs: number = DWG_UPLOAD_TIMEOUT_MS): Promise<DwgUploadResult> {
   try {
     const res = await fetch(`/api/bridge/drawing-upload?filename=${encodeURIComponent(file.name)}`, {
       method: 'POST',
@@ -354,6 +361,15 @@ export async function uploadDwgFile(file: File, timeoutMs: number = DWG_UPLOAD_T
         : `Envoi du DWG impossible (${(err as Error).message}).`,
     };
   }
+}
+
+export function uploadDwgFile(file: File, timeoutMs?: number): Promise<DwgUploadResult> {
+  return uploadDrawingFileToHost(file, timeoutMs);
+}
+
+/** Même dépôt local que le DWG, pour les DXF directs trop volumineux à parser côté navigateur. */
+export function uploadDxfFile(file: File, timeoutMs?: number): Promise<DwgUploadResult> {
+  return uploadDrawingFileToHost(file, timeoutMs);
 }
 
 export interface ImportDwgFileViaBridgeOptions {
@@ -539,6 +555,93 @@ export async function importDrawingViaBridge(options: ImportDrawingViaBridgeOpti
     content: content.content,
     dxfPath: exportedPath,
     dwgPath,
+    sizeBytes: content.sizeBytes,
+    steps,
+  };
+}
+
+export interface ImportLargeDxfViaServerOptions {
+  file: File;
+  uploadFile?: UploadDwgFileFn;
+  fetchContent?: FetchExportedDxfFn;
+  onProgress?: (steps: DrawingImportStep[]) => void;
+}
+
+/**
+ * Flux « gros DXF direct » (grands projets) : le DXF choisi dépasse la
+ * limite de lecture navigateur — il est déposé sur l'hôte (server.ts),
+ * inspecté en streaming, puis filtré par calques si nécessaire. Aucun
+ * Bridge/AutoCAD requis : le DXF est déjà du texte. Réutilise les codes
+ * de retour du flux Bridge (NEEDS_LAYER_FILTER compris) pour que la
+ * modale partage un seul panneau de choix des calques.
+ */
+export async function importLargeDxfViaServer(
+  options: ImportLargeDxfViaServerOptions,
+): Promise<ImportDrawingViaBridgeResult> {
+  const uploadFn = options.uploadFile ?? uploadDxfFile;
+  const fetchContent = options.fetchContent ?? fetchExportedDxfContent;
+  const steps: DrawingImportStep[] = [
+    { id: 'upload', status: 'running' },
+    { id: 'read-dxf', status: 'pending' },
+  ];
+  const emit = () => options.onProgress?.(steps.map((s) => ({ ...s })));
+  const setStep = (id: DrawingImportStepId, status: DrawingImportStepStatus, detail?: string) => {
+    const step = steps.find((s) => s.id === id);
+    if (step) {
+      step.status = status;
+      if (detail) step.detail = detail;
+    }
+    emit();
+  };
+  emit();
+
+  const uploaded = await uploadFn(options.file);
+  if (!uploaded.ok || !uploaded.dwgPath) {
+    return {
+      ok: false,
+      code: uploaded.timeout ? 'TIMEOUT' : 'UPLOAD_FAILED',
+      error: uploaded.error ?? 'Envoi du DXF au serveur local impossible.',
+      steps,
+    };
+  }
+  const dxfPath = uploaded.dwgPath;
+  setStep('upload', 'done', uploaded.sizeBytes ? `${options.file.name} — ${formatMegabytes(uploaded.sizeBytes)}` : options.file.name);
+
+  setStep('read-dxf', 'running');
+  const content = await fetchContent(dxfPath);
+  if (!content.ok) {
+    setStep('read-dxf', 'error', content.error);
+    return {
+      ok: false,
+      code: content.timeout ? 'TIMEOUT' : 'READ_FAILED',
+      error: content.error ?? 'DXF déposé illisible.',
+      dxfPath,
+      steps,
+    };
+  }
+  if (content.tooLarge) {
+    const sizeLabel = content.sizeBytes ? formatMegabytes(content.sizeBytes) : 'volumineux';
+    setStep('read-dxf', 'done', `DXF de ${sizeLabel} — filtrage par calques requis`);
+    return {
+      ok: false,
+      code: 'NEEDS_LAYER_FILTER',
+      error: `DXF trop volumineux (${sizeLabel}) pour être lu en entier par le navigateur : choisissez les calques à importer.`,
+      dxfPath,
+      sizeBytes: content.sizeBytes,
+      layers: content.layers ?? [],
+      steps,
+    };
+  }
+  if (typeof content.content !== 'string' || !content.content) {
+    setStep('read-dxf', 'error', 'DXF déposé vide ou illisible.');
+    return { ok: false, code: 'READ_FAILED', error: 'DXF déposé vide ou illisible.', dxfPath, steps };
+  }
+  setStep('read-dxf', 'done', content.fileName);
+  return {
+    ok: true,
+    fileName: content.fileName ?? drawingBaseName(dxfPath),
+    content: content.content,
+    dxfPath,
     sizeBytes: content.sizeBytes,
     steps,
   };
