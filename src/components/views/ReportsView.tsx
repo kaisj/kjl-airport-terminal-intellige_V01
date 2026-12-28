@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Archive, FileCode2, FileDown, FileImage, FileJson, FileSpreadsheet, Printer, ShieldCheck } from 'lucide-react';
+import { Accessibility, Archive, FileCode2, FileDown, FileImage, FileJson, FileSpreadsheet, Printer, ShieldCheck } from 'lucide-react';
 import {
   exportPngSheet,
   exportProjectBundleZip,
@@ -12,6 +12,7 @@ import {
 } from '../../engines/exportEngine';
 import { analyzeTopoCoverage } from '../../engines/topoTwinEngine';
 import { detectOpenings, openingCandidateMatchesStored } from '../../engines/openingEngine';
+import { analyzePmrGraph } from '../../engines/pmrGraphEngine';
 import type { AirportProject, AppLanguage } from '../../schema/types';
 
 interface ReportsViewProps {
@@ -31,6 +32,7 @@ export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, 
   const topo = useMemo(() => analyzeTopoCoverage(project), [project]);
   const topoOpenings = useMemo(() => detectOpenings(project, topo), [project, topo]);
   const storedOpenings = project.openings ?? [];
+  const pmr = useMemo(() => analyzePmrGraph(project), [project]);
   const unmatchedOpenings = topoOpenings.filter((c) => !openingCandidateMatchesStored(c, storedOpenings));
   const zoneCodeById = useMemo(() => new Map(project.zones.map((z) => [z.id, z.code])), [project.zones]);
   const levelLabel = (levelId: string) => {
@@ -298,6 +300,50 @@ export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, 
               </p>
             )}
           </div>
+
+          {storedOpenings.length > 0 && (
+            <div className="rounded-lg border border-sky-500/30 bg-sky-500/5 p-2.5 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 uppercase tracking-wider">
+                <Accessibility className="w-3.5 h-3.5" />
+                {lang === 'fr' ? 'Graphe PMR / évacuation' : 'PMR / egress graph'} · ≥ {pmr.minWidthM.toFixed(2).replace('.', ',')} m
+              </div>
+              <p className="text-[11px] studio-ink-2 leading-relaxed">
+                {lang === 'fr' ? 'Entrées publiques : ' : 'Public entrances: '}
+                <span className="font-mono font-semibold">{pmr.entryZoneIds.length}</span>
+                {' · '}
+                {lang === 'fr' ? 'zones atteignables en PMR : ' : 'PMR-reachable zones: '}
+                <span className="font-mono font-semibold">{pmr.pmrReachableZoneIds.size}/{project.zones.length}</span>
+                {' · '}
+                {lang === 'fr' ? 'avec issue PMR vers l’extérieur : ' : 'with PMR egress outside: '}
+                <span className="font-mono font-semibold">{pmr.pmrEgressZoneIds.size}/{project.zones.length}</span>
+              </p>
+              {(pmr.unreachableZones.length > 0 || pmr.noPmrEgressZones.length > 0 || pmr.narrowPmrOpenings.length > 0 || pmr.unknownWidthOpenings.length > 0) ? (
+                <ul className="text-[11px] space-y-0.5 text-amber-700 dark:text-amber-300">
+                  {pmr.unreachableZones.length > 0 && (
+                    <li>{lang === 'fr' ? 'Inatteignables en PMR depuis les entrées : ' : 'Unreachable for PMR from entrances: '}<span className="font-mono font-semibold">{pmr.unreachableZones.map((z) => z.code).join(', ')}</span></li>
+                  )}
+                  {pmr.noPmrEgressZones.length > 0 && (
+                    <li>{lang === 'fr' ? 'Sans issue PMR vers l’extérieur : ' : 'No PMR egress to the outside: '}<span className="font-mono font-semibold">{pmr.noPmrEgressZones.map((z) => z.code).join(', ')}</span></li>
+                  )}
+                  {pmr.narrowPmrOpenings.length > 0 && (
+                    <li>{lang === 'fr' ? `Passages piétons < ${pmr.minWidthM.toFixed(2).replace('.', ',')} m : ` : `Pedestrian passages < ${pmr.minWidthM.toFixed(2)} m: `}<span className="font-mono font-semibold">{pmr.narrowPmrOpenings.map((o) => o.code).join(', ')}</span></li>
+                  )}
+                  {pmr.unknownWidthOpenings.length > 0 && (
+                    <li>{lang === 'fr' ? `Largeur non renseignée (PMR non vérifiable) : ${pmr.unknownWidthOpenings.length} ouverture(s)` : `Width not declared (PMR unverifiable): ${pmr.unknownWidthOpenings.length} opening(s)`}</li>
+                  )}
+                </ul>
+              ) : (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                  {lang === 'fr' ? 'Toutes les zones sont reliées aux entrées et à l’extérieur par des parcours conformes PMR.' : 'Every zone connects to entrances and to the outside via PMR-compliant routes.'}
+                </p>
+              )}
+              <p className="text-[10px] studio-ink-muted">
+                {lang === 'fr'
+                  ? 'Basé sur les ouvertures enregistrées uniquement (piétonnes, non fermées) et les liaisons verticales ascenseur/rampe. Détail des alertes : onglet Validation (PMR_*).'
+                  : 'Based on registered openings only (pedestrian, not closed) and lift/ramp vertical links. Alert details: Validation tab (PMR_*).'}
+              </p>
+            </div>
+          )}
 
           <div className="text-[10.5px] studio-ink-muted">
             {lang === 'fr' ? 'Frontières partagées détectées : ' : 'Shared boundaries detected: '}
