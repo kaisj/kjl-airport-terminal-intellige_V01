@@ -34,7 +34,7 @@ namespace KJL.AutomationStudio.Bridge.Core
         public static string ProductCode = DefaultProductCode;
         public static string CommandPrefix = DefaultCommandPrefix;
         public static string AuthHeader = DefaultAuthHeader;
-        public static string Version = "3.2.0";
+        public static string Version = "3.2.1";
         public static string TargetSeries = "R25.1 (2026 / net8.0-windows)";
         public static DateTime StartedAtUtc = DateTime.UtcNow;
         public static bool IsRealAutoCadHost = false;
@@ -527,6 +527,9 @@ namespace KJL.AutomationStudio.Bridge.Core
         Dictionary<string, object> ProcessBatchDwgs(Dictionary<string, object> req);
         Dictionary<string, object> ExportPdf(Dictionary<string, object> req);
         Dictionary<string, object> ExportDxf(Dictionary<string, object> req);
+        Dictionary<string, object> ScanSyncOps(Dictionary<string, object> req);
+        Dictionary<string, object> ApplySyncOps(Dictionary<string, object> req);
+        Dictionary<string, object> RollbackSyncOps(Dictionary<string, object> req);
         Dictionary<string, object> FocusSession(Dictionary<string, object> req);
     }
 }

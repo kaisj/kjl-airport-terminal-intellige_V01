@@ -36,7 +36,7 @@ param(
   [string]$AuthHeader = 'X-KJL-Studio-Token',
   [string]$ProductCode = '{712C113C-E7C5-43FA-BE6C-32366DAE0E1F}',
   [string]$UpgradeCode = '{0C3EE577-8718-4E0E-9E7A-160CC15F9648}',
-  [string]$AppVersion = '3.2.0',
+  [string]$AppVersion = '3.2.1',
   [int]$Port = 5280,
   [string]$AllowedOrigins = 'http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173',
   [string]$AuthToken = '',

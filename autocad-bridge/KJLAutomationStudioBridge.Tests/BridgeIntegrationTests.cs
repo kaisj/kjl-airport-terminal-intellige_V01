@@ -74,6 +74,9 @@ namespace KJL.AutomationStudio.Bridge.Tests
             public Dictionary<string, object> ProcessBatchDwgs(Dictionary<string, object> req) { return new Dictionary<string, object> { { "ok", true }, { "count", 0 }, { "rows", new object[0] } }; }
             public Dictionary<string, object> ExportPdf(Dictionary<string, object> req) { return new Dictionary<string, object> { { "ok", true }, { "path", "probe.pdf" } }; }
             public Dictionary<string, object> ExportDxf(Dictionary<string, object> req) { return new Dictionary<string, object> { { "ok", true }, { "path", "probe.dxf" } }; }
+            public Dictionary<string, object> ScanSyncOps(Dictionary<string, object> req) { return new Dictionary<string, object> { { "ok", true }, { "entities", new List<object>() } }; }
+            public Dictionary<string, object> ApplySyncOps(Dictionary<string, object> req) { return new Dictionary<string, object> { { "ok", true }, { "applied", true }, { "journal", new List<object>() } }; }
+            public Dictionary<string, object> RollbackSyncOps(Dictionary<string, object> req) { return new Dictionary<string, object> { { "ok", true }, { "results", new List<object>() } }; }
             public Dictionary<string, object> FocusSession(Dictionary<string, object> req) { return new Dictionary<string, object> { { "ok", true }, { "focused", true } }; }
         }
 
