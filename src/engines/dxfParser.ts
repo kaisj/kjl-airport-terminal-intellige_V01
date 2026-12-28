@@ -20,6 +20,7 @@ import {
   analyzeRawGeometry,
   createEntityGeometry,
   hashString,
+  pointInRawGeometry,
   UNIT_TO_METERS,
 } from './geometryEngine';
 import { DEFAULT_HATCH_PRESERVE_PATTERNS, matchesLayerPatterns } from './dxfStreamFilter';
@@ -1465,6 +1466,36 @@ export function isDuplicateZoneGeometry(a: EntityGeometry, b: EntityGeometry): b
   const wTol = Math.max(0.25, 0.03 * Math.max(aw, bw));
   const hTol = Math.max(0.25, 0.03 * Math.max(ah, bh));
   return Math.abs(aw - bw) <= wTol && Math.abs(ah - bh) <= hTol;
+}
+
+/**
+ * Indique si une boucle HATCH et un contour fermé représentent la même pièce
+ * par contenance (ex. hachure légèrement en retrait / inset dans le contour
+ * de la zone).
+ */
+export function isHatchContourSameRoom(hatch: EntityGeometry, contour: EntityGeometry): boolean {
+  if (hatch.id === contour.id || hatch.levelId !== contour.levelId) return false;
+  if (hatch.areaMeters2 < 0.5 || contour.areaMeters2 < 0.5) return false;
+  // La hachure doit représenter la majorité de la surface du contour (pas un
+  // petit îlot ou équipement posé dans un grand hall), tout en tolérant un
+  // léger débordement géométrique (±2 %).
+  if (hatch.areaMeters2 > contour.areaMeters2 * 1.02) return false;
+  if (hatch.areaMeters2 < contour.areaMeters2 * 0.55) return false;
+
+  const cw = contour.bbox.maxX - contour.bbox.minX;
+  const ch = contour.bbox.maxY - contour.bbox.minY;
+  const tolX = Math.max(0.25, 0.03 * cw);
+  const tolY = Math.max(0.25, 0.03 * ch);
+  if (
+    hatch.bbox.minX < contour.bbox.minX - tolX ||
+    hatch.bbox.maxX > contour.bbox.maxX + tolX ||
+    hatch.bbox.minY < contour.bbox.minY - tolY ||
+    hatch.bbox.maxY > contour.bbox.maxY + tolY
+  ) {
+    return false;
+  }
+
+  return pointInRawGeometry(hatch.centroid, contour.rawGeometry);
 }
 
 /**
