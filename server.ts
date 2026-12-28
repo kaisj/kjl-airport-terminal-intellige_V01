@@ -35,7 +35,11 @@ import {
   DEFAULT_PRODUCT_CODE,
   DEFAULT_UPGRADE_CODE,
 } from './src/bridge/acadMatrix.ts';
-import { collectFilteredDxf, inspectDxfStream } from './src/engines/dxfStreamFilter.ts';
+import {
+  collectFilteredDxf,
+  HEAVY_NON_ZONE_ENTITY_TYPES,
+  inspectDxfStream,
+} from './src/engines/dxfStreamFilter.ts';
 import { loadOrCreateLocalApiToken } from './scripts/local-auth.mjs';
 
 const REQUESTED_PORT = Number(process.env.PORT) || 3000;
@@ -121,6 +125,7 @@ async function cleanupOldDwgUploads(root: string): Promise<void> {
   }
 }
 const EXPORTED_DXF_TTL_MS = 30 * 60 * 1000;
+const MAX_EXPORTED_DXF_ENTRIES = 200;
 const exportedDxfFiles = new Map<string, number>();
 
 /** Lignes d'un fichier DXF en streaming — jamais chargé en entier en mémoire. */
@@ -142,7 +147,14 @@ function rememberExportedDxf(rawPath: string): void {
   for (const [key, expiresAt] of exportedDxfFiles) {
     if (expiresAt <= now) exportedDxfFiles.delete(key);
   }
-  exportedDxfFiles.set(exportedDxfKey(rawPath), now + EXPORTED_DXF_TTL_MS);
+  const key = exportedDxfKey(rawPath);
+  if (exportedDxfFiles.has(key)) exportedDxfFiles.delete(key);
+  while (exportedDxfFiles.size >= MAX_EXPORTED_DXF_ENTRIES) {
+    const oldest = exportedDxfFiles.keys().next().value;
+    if (oldest === undefined) break;
+    exportedDxfFiles.delete(oldest);
+  }
+  exportedDxfFiles.set(key, now + EXPORTED_DXF_TTL_MS);
 }
 
 function isRememberedExportedDxf(rawPath: string): boolean {
@@ -652,7 +664,7 @@ async function fetchBridgeHealth(port: number): Promise<{ health: Record<string,
     const ctype = (res.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
     if (ctype !== 'application/json') return { health: null, nonce };
     const text = await res.text();
-    if (text.length > MAX_PROXY_RESPONSE_BYTES) return { health: null, nonce };
+    if (Buffer.byteLength(text, 'utf8') > MAX_PROXY_RESPONSE_BYTES) return { health: null, nonce };
     const parsed = JSON.parse(text) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { health: null, nonce };
     const hd = parsed as Record<string, unknown>;
@@ -1476,10 +1488,11 @@ app.post('/api/bridge/drawing-content', async (req: Request, res: Response) => {
       path: resolved,
       sizeBytes: stat.size,
       totalEntities: inspection.totalEntities,
+      totalHeavyEntities: inspection.totalHeavyEntities ?? 0,
       layers: inspection.layers,
     });
   } catch {
-    return res.status(404).json({ ok: false, error: `DXF exporté introuvable : ${resolved}` });
+    return res.status(404).json({ ok: false, error: 'DXF exporté introuvable.' });
   }
 });
 
@@ -1489,6 +1502,7 @@ app.post('/api/bridge/drawing-content/filtered', async (req: Request, res: Respo
   const schema = z.object({
     path: z.string().min(1).max(500),
     layers: z.array(z.string().min(1).max(255)).min(1).max(2000),
+    stripHeavyEntities: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1509,12 +1523,18 @@ app.post('/api/bridge/drawing-content/filtered', async (req: Request, res: Respo
     if (!stat.isFile()) {
       return res.status(404).json({ ok: false, error: 'DXF exporté introuvable.' });
     }
-    const content = await collectFilteredDxf(dxfFileLines(resolved), new Set(parsed.data.layers));
+    const content = await collectFilteredDxf(
+      dxfFileLines(resolved),
+      new Set(parsed.data.layers),
+      parsed.data.stripHeavyEntities
+        ? { excludeEntityTypes: HEAVY_NON_ZONE_ENTITY_TYPES }
+        : undefined,
+    );
     const bytes = Buffer.byteLength(content, 'utf8');
     if (bytes > FILTERED_DXF_LIMIT_BYTES) {
       return res.status(413).json({
         ok: false,
-        error: `DXF filtré trop volumineux (${Math.round(bytes / (1024 * 1024))} Mo > ${Math.round(FILTERED_DXF_LIMIT_BYTES / (1024 * 1024))} Mo) : réduisez la sélection de calques, ou purgez le DWG dans AutoCAD (PURGE, AUDIT, détacher XREF/raster inutiles) avant de réexporter.`,
+        error: `DXF filtré trop volumineux (${Math.round(bytes / (1024 * 1024))} Mo > ${Math.round(FILTERED_DXF_LIMIT_BYTES / (1024 * 1024))} Mo) : activez l'allègement des entités lourdes, réduisez la sélection de calques, ou purgez le DWG dans AutoCAD (PURGE, AUDIT, détacher XREF/raster inutiles).`,
       });
     }
     return res.json({
@@ -1523,10 +1543,11 @@ app.post('/api/bridge/drawing-content/filtered', async (req: Request, res: Respo
       path: resolved,
       sizeBytes: bytes,
       keptLayers: parsed.data.layers.length,
+      strippedHeavyEntities: Boolean(parsed.data.stripHeavyEntities),
       content,
     });
   } catch {
-    return res.status(404).json({ ok: false, error: `DXF exporté introuvable : ${resolved}` });
+    return res.status(404).json({ ok: false, error: 'DXF exporté introuvable.' });
   }
 });
 
@@ -1539,39 +1560,112 @@ app.post('/api/bridge/drawing-content/filtered', async (req: Request, res: Respo
 // - .dxf volumineux : enregistré comme DXF relisible (même registre que les
 //   exports Bridge) afin que l'inspection/filtrage par calques en streaming
 //   s'applique aussi aux DXF directs des grands projets, sans Bridge.
-app.post(
-  '/api/bridge/drawing-upload',
-  express.raw({ type: '*/*', limit: DWG_UPLOAD_MAX_BYTES }),
-  async (req: Request, res: Response) => {
-    const rawName = String(req.query.filename ?? req.headers['x-kjl-filename'] ?? '');
-    const safeName = sanitizeUploadFileName(rawName, ['.dwg', '.dxf']);
-    if (!safeName) {
-      return res.status(400).json({ ok: false, error: 'Nom de fichier invalide (extension .dwg ou .dxf requise).' });
-    }
-    const body = req.body as Buffer;
-    if (!Buffer.isBuffer(body) || body.length === 0) {
-      return res.status(400).json({ ok: false, error: 'Corps DWG vide : aucun fichier reçu.' });
-    }
+app.post('/api/bridge/drawing-upload', async (req: Request, res: Response) => {
+  const rawName = String(req.query.filename ?? req.headers['x-kjl-filename'] ?? '');
+  const safeName = sanitizeUploadFileName(rawName, ['.dwg', '.dxf']);
+  if (!safeName) {
+    return res.status(400).json({ ok: false, error: 'Nom de fichier invalide (extension .dwg ou .dxf requise).' });
+  }
+  const declaredLen = Number(req.headers['content-length'] ?? '');
+  if (Number.isFinite(declaredLen) && declaredLen > DWG_UPLOAD_MAX_BYTES) {
+    return res.status(413).json({
+      ok: false,
+      error: `Fichier trop volumineux (limite ${Math.round(DWG_UPLOAD_MAX_BYTES / (1024 * 1024))} Mo).`,
+    });
+  }
+
+  let dir = '';
+  let settled = false;
+  const cleanupDir = async () => {
+    if (!dir) return;
+    const toRemove = dir;
+    dir = '';
     try {
-      const root = dwgUploadRoot();
-      await cleanupOldDwgUploads(root);
-      const stamp = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-      const dir = path.join(root, stamp);
-      await fs.promises.mkdir(dir, { recursive: true });
-      const target = path.join(dir, safeName);
-      await fs.promises.writeFile(target, body);
+      await fs.promises.rm(toRemove, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup
+    }
+  };
+  const fail = async (status: number, error: string, ws?: fs.WriteStream) => {
+    if (settled) return;
+    settled = true;
+    ws?.destroy();
+    await cleanupDir();
+    if (!res.headersSent) res.status(status).json({ ok: false, error });
+  };
+
+  try {
+    const root = path.resolve(dwgUploadRoot());
+    await cleanupOldDwgUploads(root);
+    const stamp = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+    dir = path.resolve(root, stamp);
+    const target = path.resolve(dir, safeName);
+    const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+    if (!dir.startsWith(rootPrefix) || !target.startsWith(dir + path.sep)) {
+      dir = '';
+      return res.status(400).json({ ok: false, error: 'Destination de dépôt invalide.' });
+    }
+    await fs.promises.mkdir(dir, { recursive: true });
+    const ws = fs.createWriteStream(target, { flags: 'wx' });
+    let totalBytes = 0;
+
+    ws.on('error', (err) => {
+      console.error('[drawing-upload] write error:', err.message);
+      void fail(500, 'Dépôt du dessin impossible sur l’hôte.', ws);
+    });
+    req.on('aborted', () => {
+      void fail(400, 'Transfert interrompu avant la fin.', ws);
+    });
+    req.on('error', (err) => {
+      console.error('[drawing-upload] stream error:', err.message);
+      void fail(400, 'Lecture du flux de dépôt impossible.', ws);
+    });
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > DWG_UPLOAD_MAX_BYTES) {
+        req.pause();
+        void fail(
+          413,
+          `Fichier trop volumineux (limite ${Math.round(DWG_UPLOAD_MAX_BYTES / (1024 * 1024))} Mo).`,
+          ws,
+        );
+        return;
+      }
+      if (!ws.write(chunk)) {
+        req.pause();
+        ws.once('drain', () => {
+          if (!settled) req.resume();
+        });
+      }
+    });
+    req.on('end', () => {
+      if (settled) return;
+      if (totalBytes === 0) {
+        void fail(400, 'Corps de fichier vide : aucun fichier reçu.', ws);
+        return;
+      }
+      ws.end();
+    });
+    ws.on('finish', () => {
+      if (settled) return;
+      settled = true;
       const extension = safeName.toLowerCase().endsWith('.dxf') ? '.dxf' : '.dwg';
       if (extension === '.dxf') {
         // DXF déposé éligible à l'inspection/filtrage par calques
         // (/drawing-content + /drawing-content/filtered), comme un export Bridge.
         rememberExportedDxf(target);
       }
-      return res.json({ ok: true, dwgPath: target, fileName: safeName, sizeBytes: body.length, extension });
-    } catch (err) {
-      return res.status(500).json({ ok: false, error: `Dépôt du DWG impossible sur l’hôte (${(err as Error).message}).` });
+      res.json({ ok: true, dwgPath: target, fileName: safeName, sizeBytes: totalBytes, extension });
+    });
+  } catch (err) {
+    console.error('[drawing-upload] setup error:', (err as Error).message);
+    await cleanupDir();
+    if (!res.headersSent) {
+      return res.status(500).json({ ok: false, error: 'Dépôt du dessin impossible sur l’hôte.' });
     }
-  },
-);
+  }
+});
 
 // Exact same-origin loopback proxy mirrored from backend/bridge_deployer.py:/proxy/<subpath>
 app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
@@ -1663,7 +1757,7 @@ app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
       signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await upstream.text();
-    if (text.length > MAX_PROXY_RESPONSE_BYTES) {
+    if (Buffer.byteLength(text, 'utf8') > MAX_PROXY_RESPONSE_BYTES) {
       return res.status(502).json({ ok: false, error: 'Réponse bridge trop volumineuse.' });
     }
     const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
@@ -1708,7 +1802,7 @@ app.post('/api/bridge/events', (req: Request, res: Response) => {
   const providedToken = String(req.headers[AUTH_HEADER.toLowerCase()] || '').trim();
   const remoteIp = String(req.socket.remoteAddress || '');
   const isLoopbackIp = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
-  if ((!isLoopbackIp || providedToken) && !timingSafeTokenMatch(providedToken, BRIDGE_TOKEN)) {
+  if (!isLoopbackIp || !timingSafeTokenMatch(providedToken, BRIDGE_TOKEN)) {
     return res.status(401).json({ ok: false, error: `Jeton ${AUTH_HEADER} invalide.` });
   }
 

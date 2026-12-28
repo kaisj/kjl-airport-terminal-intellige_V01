@@ -6,8 +6,9 @@ import path from 'node:path';
 
 const LEGACY_INSECURE_TOKEN = 'kjl_autostudio_4d7a9c2e8f1b';
 const MIN_TOKEN_LENGTH = 32;
-const TRUSTED_SERVICE = 'KJLAutomationStudioBridge';
+const TRUSTED_SERVICE = 'KjlAirportTerminalIntelBridge';
 const TRUSTED_APP_IDS = new Set([
+  'kjl-airport-terminal-intel-bridge',
   'kjl-automation-studio-bridge',
   'kjl.autocad.automation.studio.bridge',
 ]);
@@ -70,12 +71,14 @@ function readDeployedBridgeToken() {
   const candidates = [];
   if (process.env.APPDATA) {
     candidates.push(
+      path.join(process.env.APPDATA, 'Autodesk', 'ApplicationPlugins', 'KjlAirportTerminalIntelBridge.bundle', 'Contents', 'bridge.config.json'),
       path.join(process.env.APPDATA, 'Autodesk', 'ApplicationPlugins', 'KJLAutomationStudioBridge.bundle', 'Contents', 'bridge.config.json'),
       path.join(process.env.APPDATA, 'KJLAutomationStudio', 'bridge.config.json'),
     );
   }
   if (process.env.PROGRAMDATA) {
     candidates.push(
+      path.join(process.env.PROGRAMDATA, 'Autodesk', 'ApplicationPlugins', 'KjlAirportTerminalIntelBridge.bundle', 'Contents', 'bridge.config.json'),
       path.join(process.env.PROGRAMDATA, 'Autodesk', 'ApplicationPlugins', 'KJLAutomationStudioBridge.bundle', 'Contents', 'bridge.config.json'),
     );
   }

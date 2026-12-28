@@ -73,6 +73,19 @@ export interface DxfImportOptions {
   zoneLayerFilter?: string[];
   /** Optional scale multiplier applied after unit conversion */
   scaleMultiplier?: number;
+  /** Expand INSERT block definitions into real geometries (default true). Set false on huge plans for fast navigation. */
+  expandBlocks?: boolean;
+  /** Custom cap for expanded block children (default MAX_EXPANDED_CHILDREN). */
+  maxExpandedChildren?: number;
+}
+
+export interface DxfImportStageInfo {
+  stage: 'parse' | 'expand' | 'convert' | 'finalize';
+  /** Progress 0..1 overall */
+  progress: number;
+  /** Entities processed in current stage when known */
+  done?: number;
+  total?: number;
 }
 
 export interface DxfImportResult {
@@ -115,7 +128,7 @@ interface RawLayerInfo {
   name: string; aci: number; flags: number; count: number; closedCount: number; lineWeight: number;
 }
 
-interface RawDxfParseResult {
+export interface RawDxfParseResult {
   detectedUnits: DrawingUnits;
   insunitsFound: boolean;
   layers: Map<string, RawLayerInfo>;
@@ -125,6 +138,10 @@ interface RawDxfParseResult {
 
 /** Cède le thread principal au navigateur (barre de progression / repaint). */
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/** Horloge monotone légère pour céder le thread toutes les ~16 ms sans surcoût. */
+const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+const FRAME_BUDGET_MS = 16;
 
 function guessLevelHint(layerName: string): string | null {
   const u = layerName.toUpperCase();
@@ -169,40 +186,85 @@ interface BlockDef {
   entities: RawDxfEntity[];
 }
 
-function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> {
-  // Construction des couples code/valeur par morceaux : sur un DXF de
-  // dizaines de Mo, un split+parseInt synchrones bloquent l'onglet
-  // (« Page ne répondant pas ») — le générateur rend la main régulièrement.
-  const lines = content.split(/\r\n|\r|\n/);
-  const pairs: ParsedPair[] = [];
-  for (let li = 0; li + 1 < lines.length; li += 2) {
-    const code = parseInt(lines[li].trim(), 10);
-    if (!Number.isNaN(code)) pairs.push({ code, value: lines[li + 1].trim() });
-    if (li > 0 && li % 200_000 === 0) yield li / lines.length;
+/**
+ * Curseur zéro-copie sur un DXF ASCII : remplace `content.split(...)` +
+ * `pairs[]` (plusieurs centaines de Mo de RAM sur un fichier de 58 Mo) par
+ * une lecture directe par index avec lookahead d'une paire.
+ */
+class DxfPairCursor {
+  private pos = 0;
+  private readonly len: number;
+  private _cur: ParsedPair | null = null;
+  private _next: ParsedPair | null = null;
+
+  constructor(private readonly text: string) {
+    this.len = text.length;
+    this._cur = this.readRawPair();
+    this._next = this.readRawPair();
   }
-  // Le générateur conserve ses locales entre les yields : sans ceci, le
-  // tableau des lignes (~3M chaînes sur 58 Mo) resterait en mémoire pendant
-  // tout le parsing — pic mémoire garanti. Les couples suffisent ensuite.
-  lines.length = 0;
+
+  get eof(): boolean { return this._cur === null; }
+  get code(): number { return this._cur ? this._cur.code : -1; }
+  get value(): string { return this._cur ? this._cur.value : ''; }
+  get nextPair(): ParsedPair | null { return this._next; }
+  get progress(): number { return this.len > 0 ? Math.min(1, this.pos / this.len) : 1; }
+
+  advance(): void {
+    this._cur = this._next;
+    this._next = this.readRawPair();
+  }
+
+  private nextLine(): string | null {
+    if (this.pos >= this.len) return null;
+    const s = this.text;
+    let end = this.pos;
+    while (end < this.len) {
+      const ch = s.charCodeAt(end);
+      if (ch === 10 || ch === 13) break;
+      end++;
+    }
+    const line = s.slice(this.pos, end);
+    if (end < this.len && s.charCodeAt(end) === 13 && end + 1 < this.len && s.charCodeAt(end + 1) === 10) {
+      this.pos = end + 2;
+    } else {
+      this.pos = end < this.len ? end + 1 : end;
+    }
+    return line;
+  }
+
+  private readRawPair(): ParsedPair | null {
+    while (this.pos < this.len) {
+      const codeLine = this.nextLine();
+      if (codeLine === null) return null;
+      const valLine = this.nextLine();
+      if (valLine === null) return null;
+      const code = parseInt(codeLine.trim(), 10);
+      if (!Number.isNaN(code)) {
+        return { code, value: valLine.trim() };
+      }
+    }
+    return null;
+  }
+}
+
+function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> {
+  const cur = new DxfPairCursor(content);
   let detectedUnits: DrawingUnits = 'Unitless';
   let insunitsFound = false;
-  const layers = new Map<string, { name: string; aci: number; flags: number; count: number; closedCount: number; lineWeight: number }>();
+  const layers = new Map<string, RawLayerInfo>();
   const entities: RawDxfEntity[] = [];
   const blockDefs = new Map<string, BlockDef>();
 
   let section = '';
   let currentHeaderVar = '';
-  let i = 0;
 
   const num = (v: string) => parseFloat(v) || 0;
 
-  // Lit une entité DXF à partir du code 0 courant (pairs[i].code === 0) et
-  // avance `i` au code 0 suivant. Cas composés gérés : POLYLINE/VERTEX et
-  // frontières HATCH (boucles polyline + arêtes ligne/arc/polyline).
+  // Lit une entité DXF à partir du code 0 courant et avance au code 0 suivant.
   const readEntity = (): RawDxfEntity | null => {
-    if (i >= pairs.length || pairs[i].code !== 0) return null;
-    const type = pairs[i].value.toUpperCase();
-    let handle = `DXF_${i}`;
+    if (cur.eof || cur.code !== 0) return null;
+    const type = cur.value.toUpperCase();
+    let handle = `DXF_${Math.round(cur.progress * 1_000_000)}_${entities.length}`;
     let layer = '0';
     let aci = 256;
     let lineWeight = -1;
@@ -218,83 +280,77 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
     const hatchPaths: HatchPath[] = [];
     let hatchPattern = '';
 
-    i++;
+    cur.advance();
     if (type === 'HATCH') {
-      // Parser dédié : les frontières précèdent la définition du motif.
       const pushPt = (pts: CadVertex[], pt: CadVertex) => {
         const last = pts[pts.length - 1];
         if (last && Math.abs(last.x - pt.x) < 1e-9 && Math.abs(last.y - pt.y) < 1e-9) return;
         pts.push(pt);
       };
       const skipEdgeBody = () => {
-        // Arête non gérée (ellipse/spline) : consommer jusqu'à la prochaine
-        // arête (72 suivi d'un 10/11) sans avaler ce 72.
-        while (i < pairs.length && pairs[i].code !== 0) {
-          if (pairs[i].code === 92) break;
-          if (pairs[i].code === 72 && (pairs[i + 1]?.code === 10 || pairs[i + 1]?.code === 11)) break;
-          i++;
+        while (!cur.eof && cur.code !== 0) {
+          if (cur.code === 92) break;
+          const np = cur.nextPair;
+          if (cur.code === 72 && (np?.code === 10 || np?.code === 11)) break;
+          cur.advance();
         }
       };
-      // Frontières terminées au code 0, au prochain 92 (boucle suivante)
-      // ou au 2 du motif (section motif, après toutes les frontières).
-      const atPathBoundary = () => i >= pairs.length || pairs[i].code === 0 || pairs[i].code === 92 || pairs[i].code === 2;
-      while (i < pairs.length && pairs[i].code !== 0) {
-        const c = pairs[i].code;
-        const v = pairs[i].value;
-        if (c === 5) { handle = v; i++; }
-        else if (c === 8) { layer = v; i++; }
-        else if (c === 62) { aci = parseInt(v, 10) || 256; i++; }
-        else if (c === 370) { lineWeight = parseInt(v, 10); i++; }
-        else if (c === 67) { paperSpace = parseInt(v, 10) === 1; i++; }
+      const atPathBoundary = () => cur.eof || cur.code === 0 || cur.code === 92 || cur.code === 2;
+      while (!cur.eof && cur.code !== 0) {
+        const c = cur.code;
+        const v = cur.value;
+        if (c === 5) { handle = v; cur.advance(); }
+        else if (c === 8) { layer = v; cur.advance(); }
+        else if (c === 62) { aci = parseInt(v, 10) || 256; cur.advance(); }
+        else if (c === 370) { lineWeight = parseInt(v, 10); cur.advance(); }
+        else if (c === 67) { paperSpace = parseInt(v, 10) === 1; cur.advance(); }
         else if (c === 92) {
           const pathType = parseInt(v, 10) || 0;
-          i++;
+          cur.advance();
           if ((pathType & 1) === 1) {
-            // Frontière polyline : 72 fermé, 93 nb sommets, 10/20/42…
             let closed = false;
             const pts: CadVertex[] = [];
             while (!atPathBoundary()) {
-              const cc = pairs[i].code;
-              if (cc === 72) closed = parseInt(pairs[i].value, 10) === 1;
-              else if (cc === 10) pts.push({ x: num(pairs[i].value), y: 0, bulge: 0 });
-              else if (cc === 20 && pts.length) pts[pts.length - 1].y = num(pairs[i].value);
-              else if (cc === 42 && pts.length) pts[pts.length - 1].bulge = num(pairs[i].value);
-              i++;
+              const cc = cur.code;
+              if (cc === 72) closed = parseInt(cur.value, 10) === 1;
+              else if (cc === 10) pts.push({ x: num(cur.value), y: 0, bulge: 0 });
+              else if (cc === 20 && pts.length) pts[pts.length - 1].y = num(cur.value);
+              else if (cc === 42 && pts.length) pts[pts.length - 1].bulge = num(cur.value);
+              cur.advance();
             }
             if (pts.length >= 2) hatchPaths.push({ points: pts, closed });
           } else {
-            // Frontière par arêtes : 93 nb d'arêtes, puis 72 type + paramètres.
             let edgeCountSeen = false;
             const pts: CadVertex[] = [];
             while (!atPathBoundary()) {
-              const cc = pairs[i].code;
-              if (cc === 93 && !edgeCountSeen) { edgeCountSeen = true; i++; continue; }
-              if (cc !== 72) { i++; continue; }
-              const edgeType = parseInt(pairs[i].value, 10) || 0;
-              i++;
+              const cc = cur.code;
+              if (cc === 93 && !edgeCountSeen) { edgeCountSeen = true; cur.advance(); continue; }
+              if (cc !== 72) { cur.advance(); continue; }
+              const edgeType = parseInt(cur.value, 10) || 0;
+              cur.advance();
               if (edgeType === 1) {
                 let sx = 0, sy = 0, ex = 0, ey = 0;
-                while (!atPathBoundary() && pairs[i].code !== 72) {
-                  const ec = pairs[i].code;
-                  if (ec === 10) sx = num(pairs[i].value);
-                  else if (ec === 20) sy = num(pairs[i].value);
-                  else if (ec === 11) ex = num(pairs[i].value);
-                  else if (ec === 21) ey = num(pairs[i].value);
-                  i++;
+                while (!atPathBoundary() && cur.code !== 72) {
+                  const ec = cur.code;
+                  if (ec === 10) sx = num(cur.value);
+                  else if (ec === 20) sy = num(cur.value);
+                  else if (ec === 11) ex = num(cur.value);
+                  else if (ec === 21) ey = num(cur.value);
+                  cur.advance();
                 }
                 pushPt(pts, { x: sx, y: sy, bulge: 0 });
                 pushPt(pts, { x: ex, y: ey, bulge: 0 });
               } else if (edgeType === 2) {
                 let cx = 0, cy = 0, r = 0, a0 = 0, a1 = 0, ccw = true;
-                while (!atPathBoundary() && pairs[i].code !== 72) {
-                  const ec = pairs[i].code;
-                  if (ec === 10) cx = num(pairs[i].value);
-                  else if (ec === 20) cy = num(pairs[i].value);
-                  else if (ec === 40) r = num(pairs[i].value);
-                  else if (ec === 50) a0 = num(pairs[i].value);
-                  else if (ec === 51) a1 = num(pairs[i].value);
-                  else if (ec === 70) ccw = parseInt(pairs[i].value, 10) === 1;
-                  i++;
+                while (!atPathBoundary() && cur.code !== 72) {
+                  const ec = cur.code;
+                  if (ec === 10) cx = num(cur.value);
+                  else if (ec === 20) cy = num(cur.value);
+                  else if (ec === 40) r = num(cur.value);
+                  else if (ec === 50) a0 = num(cur.value);
+                  else if (ec === 51) a1 = num(cur.value);
+                  else if (ec === 70) ccw = parseInt(cur.value, 10) === 1;
+                  cur.advance();
                 }
                 let rs = (a0 * Math.PI) / 180;
                 let re = (a1 * Math.PI) / 180;
@@ -306,13 +362,12 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
                   pushPt(pts, { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a), bulge: 0 });
                 }
               } else if (edgeType === 5) {
-                // Arête polyline : 93 nb sommets, 10/20/42…
-                while (!atPathBoundary() && pairs[i].code !== 72) {
-                  const ec = pairs[i].code;
-                  if (ec === 10) pts.push({ x: num(pairs[i].value), y: 0, bulge: 0 });
-                  else if (ec === 20 && pts.length) pts[pts.length - 1].y = num(pairs[i].value);
-                  else if (ec === 42 && pts.length) pts[pts.length - 1].bulge = num(pairs[i].value);
-                  i++;
+                while (!atPathBoundary() && cur.code !== 72) {
+                  const ec = cur.code;
+                  if (ec === 10) pts.push({ x: num(cur.value), y: 0, bulge: 0 });
+                  else if (ec === 20 && pts.length) pts[pts.length - 1].y = num(cur.value);
+                  else if (ec === 42 && pts.length) pts[pts.length - 1].bulge = num(cur.value);
+                  cur.advance();
                 }
               } else {
                 skipEdgeBody();
@@ -321,81 +376,81 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
             if (pts.length >= 2) hatchPaths.push({ points: pts, closed: true });
           }
         }
-        else if (c === 2 && !hatchPattern) { hatchPattern = v; i++; }
-        else i++;
+        else if (c === 2 && !hatchPattern) { hatchPattern = v; cur.advance(); }
+        else cur.advance();
       }
     } else {
-      while (i < pairs.length && pairs[i].code !== 0) {
-        const q = pairs[i];
-        switch (q.code) {
-          case 5: handle = q.value; break;
-          case 8: layer = q.value; break;
-          case 62: aci = parseInt(q.value, 10) || 256; break;
-          case 370: lineWeight = parseInt(q.value, 10); break;
-          case 67: paperSpace = parseInt(q.value, 10) === 1; break;
-          case 70: closedFlag = parseInt(q.value, 10) || 0; break;
-          case 38: elevation = parseFloat(q.value) || 0; break;
-          case 2: blockName = q.value; break;
+      while (!cur.eof && cur.code !== 0) {
+        const c = cur.code;
+        const v = cur.value;
+        switch (c) {
+          case 5: handle = v; break;
+          case 8: layer = v; break;
+          case 62: aci = parseInt(v, 10) || 256; break;
+          case 370: lineWeight = parseInt(v, 10); break;
+          case 67: paperSpace = parseInt(v, 10) === 1; break;
+          case 70: closedFlag = parseInt(v, 10) || 0; break;
+          case 38: elevation = parseFloat(v) || 0; break;
+          case 2: blockName = v; break;
           case 10: {
-            const v = parseFloat(q.value) || 0;
+            const nv = parseFloat(v) || 0;
             if (type === 'LWPOLYLINE') {
               if (curV) vertices.push(curV);
-              curV = { x: v, y: 0, bulge: 0 };
-            } else x1 = v;
+              curV = { x: nv, y: 0, bulge: 0 };
+            } else x1 = nv;
             break;
           }
           case 20: {
-            const v = parseFloat(q.value) || 0;
-            if (type === 'LWPOLYLINE' && curV) curV.y = v;
-            else y1 = v;
+            const nv = parseFloat(v) || 0;
+            if (type === 'LWPOLYLINE' && curV) curV.y = nv;
+            else y1 = nv;
             break;
           }
           case 41:
-            if (type === 'INSERT') scaleX = parseFloat(q.value) || 1;
+            if (type === 'INSERT') scaleX = parseFloat(v) || 1;
             break;
           case 42: {
-            const b = parseFloat(q.value) || 0;
+            const b = parseFloat(v) || 0;
             if (type === 'LWPOLYLINE' && curV) curV.bulge = b;
             else if (type === 'INSERT') scaleY = b || 1;
             break;
           }
           case 43:
-            if (type === 'INSERT') scaleZ = parseFloat(q.value) || 1;
+            if (type === 'INSERT') scaleZ = parseFloat(v) || 1;
             break;
-          case 11: x2 = parseFloat(q.value) || 0; break;
-          case 21: y2 = parseFloat(q.value) || 0; break;
+          case 11: x2 = parseFloat(v) || 0; break;
+          case 21: y2 = parseFloat(v) || 0; break;
           case 40:
-            if (type === 'ELLIPSE') ratio = parseFloat(q.value) || 1;
-            else radius = parseFloat(q.value) || 0;
+            if (type === 'ELLIPSE') ratio = parseFloat(v) || 1;
+            else radius = parseFloat(v) || 0;
             break;
           case 50:
-            if (type === 'INSERT') rotationDeg = parseFloat(q.value) || 0;
-            else startAngle = parseFloat(q.value) || 0;
+            if (type === 'INSERT') rotationDeg = parseFloat(v) || 0;
+            else startAngle = parseFloat(v) || 0;
             break;
-          case 51: endAngle = parseFloat(q.value) || 0; break;
+          case 51: endAngle = parseFloat(v) || 0; break;
           case 1:
-          case 3: text += q.value; break;
+          case 3: text += v; break;
         }
-        i++;
+        cur.advance();
       }
       if (curV) vertices.push(curV);
 
-      // Handle classic POLYLINE ... VERTEX ... SEQEND
       if (type === 'POLYLINE') {
-        while (i < pairs.length) {
-          if (pairs[i].code === 0 && pairs[i].value.toUpperCase() === 'VERTEX') {
-            i++;
+        while (!cur.eof) {
+          if (cur.code === 0 && cur.value.toUpperCase() === 'VERTEX') {
+            cur.advance();
             let vx = 0, vy = 0, vb = 0;
-            while (i < pairs.length && pairs[i].code !== 0) {
-              if (pairs[i].code === 10) vx = parseFloat(pairs[i].value) || 0;
-              if (pairs[i].code === 20) vy = parseFloat(pairs[i].value) || 0;
-              if (pairs[i].code === 42) vb = parseFloat(pairs[i].value) || 0;
-              i++;
+            while (!cur.eof && cur.code !== 0) {
+              if (cur.code === 10) vx = parseFloat(cur.value) || 0;
+              if (cur.code === 20) vy = parseFloat(cur.value) || 0;
+              if (cur.code === 42) vb = parseFloat(cur.value) || 0;
+              cur.advance();
             }
             vertices.push({ x: vx, y: vy, bulge: vb });
-          } else if (pairs[i].code === 0 && pairs[i].value.toUpperCase() === 'SEQEND') {
-            i++;
-            while (i < pairs.length && pairs[i].code !== 0) i++;
+          } else if (cur.code === 0 && cur.value.toUpperCase() === 'SEQEND') {
+            cur.advance();
+            while (!cur.eof && cur.code !== 0) cur.advance();
             break;
           } else {
             break;
@@ -417,76 +472,77 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
     };
   };
 
-  let lastProgressI = 0;
-  while (i < pairs.length) {
-    if (i - lastProgressI > 30_000) {
-      // Libère les couples déjà consommés (le curseur n'avance jamais en
-      // arrière) pour contenir le pic mémoire des très gros DXF.
-      for (let pi = lastProgressI; pi < i; pi++) (pairs as unknown as Array<ParsedPair | null>)[pi] = null;
-      lastProgressI = i;
-      yield i / pairs.length;
+  let lastYieldMs = nowMs();
+  const maybeYield = () => {
+    const t = nowMs();
+    if (t - lastYieldMs >= FRAME_BUDGET_MS) {
+      lastYieldMs = t;
+      return true;
     }
-    const p = pairs[i];
-    if (p.code === 0 && p.value === 'SECTION') {
-      section = pairs[i + 1]?.code === 2 ? pairs[i + 1].value.toUpperCase() : '';
-      i += 2;
+    return false;
+  };
+
+  while (!cur.eof) {
+    if (maybeYield()) yield cur.progress;
+    if (cur.code === 0 && cur.value === 'SECTION') {
+      section = cur.nextPair?.code === 2 ? cur.nextPair.value.toUpperCase() : '';
+      cur.advance();
+      cur.advance();
       continue;
     }
-    if (p.code === 0 && p.value === 'ENDSEC') {
+    if (cur.code === 0 && cur.value === 'ENDSEC') {
       section = '';
-      i++;
+      cur.advance();
       continue;
     }
 
     if (section === 'HEADER') {
-      if (p.code === 9) currentHeaderVar = p.value;
-      else if (currentHeaderVar === '$INSUNITS' && p.code === 70) {
+      if (cur.code === 9) currentHeaderVar = cur.value;
+      else if (currentHeaderVar === '$INSUNITS' && cur.code === 70) {
         insunitsFound = true;
-        detectedUnits = INSUNITS_MAP[parseInt(p.value, 10)] ?? 'Unitless';
+        detectedUnits = INSUNITS_MAP[parseInt(cur.value, 10)] ?? 'Unitless';
       }
-      i++;
+      cur.advance();
       continue;
     }
 
-    if (section === 'TABLES' && p.code === 0 && p.value === 'LAYER') {
+    if (section === 'TABLES' && cur.code === 0 && cur.value === 'LAYER') {
       let name = '0', aci = 7, flags = 0, lw = 25;
-      i++;
-      while (i < pairs.length && pairs[i].code !== 0) {
-        if (pairs[i].code === 2) name = pairs[i].value;
-        if (pairs[i].code === 62) aci = parseInt(pairs[i].value, 10) || 7;
-        if (pairs[i].code === 70) flags = parseInt(pairs[i].value, 10) || 0;
-        if (pairs[i].code === 370) { const parsedLw = parseInt(pairs[i].value, 10); if (Number.isFinite(parsedLw)) lw = parsedLw; }
-        i++;
+      cur.advance();
+      while (!cur.eof && cur.code !== 0) {
+        if (cur.code === 2) name = cur.value;
+        if (cur.code === 62) aci = parseInt(cur.value, 10) || 7;
+        if (cur.code === 70) flags = parseInt(cur.value, 10) || 0;
+        if (cur.code === 370) { const parsedLw = parseInt(cur.value, 10); if (Number.isFinite(parsedLw)) lw = parsedLw; }
+        cur.advance();
       }
       layers.set(name, { name, aci, flags, count: 0, closedCount: 0, lineWeight: lw });
       continue;
     }
 
-    if (section === 'BLOCKS' && p.code === 0 && p.value === 'BLOCK') {
+    if (section === 'BLOCKS' && cur.code === 0 && cur.value === 'BLOCK') {
       let bname = '';
       let bx = 0, by = 0;
-      i++;
-      while (i < pairs.length && pairs[i].code !== 0) {
-        if (pairs[i].code === 2) bname = pairs[i].value;
-        else if (pairs[i].code === 10) bx = num(pairs[i].value);
-        else if (pairs[i].code === 20) by = num(pairs[i].value);
-        i++;
+      cur.advance();
+      while (!cur.eof && cur.code !== 0) {
+        if (cur.code === 2) bname = cur.value;
+        else if (cur.code === 10) bx = num(cur.value);
+        else if (cur.code === 20) by = num(cur.value);
+        cur.advance();
       }
       const defEnts: RawDxfEntity[] = [];
-      let defReadCount = 0;
-      while (i < pairs.length && pairs[i].code === 0 && pairs[i].value.toUpperCase() !== 'ENDBLK') {
+      while (!cur.eof && cur.code === 0 && cur.value.toUpperCase() !== 'ENDBLK') {
         const ent = readEntity();
-        defReadCount++;
-        if (defReadCount % 1_000 === 0) yield i / pairs.length;
+        if (maybeYield()) yield cur.progress;
         if (ent && ent.type !== 'SEQEND') defEnts.push(ent);
       }
-      if (i < pairs.length && pairs[i].code === 0) i++; // ENDBLK
-      while (i < pairs.length && pairs[i].code !== 0) i++;
+      if (!cur.eof && cur.code === 0) cur.advance(); // ENDBLK
+      while (!cur.eof && cur.code !== 0) cur.advance();
       if (bname) blockDefs.set(bname, { baseX: bx, baseY: by, entities: defEnts });
       continue;
     }
 
-    if (section === 'ENTITIES' && p.code === 0) {
+    if (section === 'ENTITIES' && cur.code === 0) {
       const ent = readEntity();
       if (ent && !ent.paperSpace) {
         if (!layers.has(ent.layer)) layers.set(ent.layer, { name: ent.layer, aci: 7, flags: 0, count: 0, closedCount: 0, lineWeight: 25 });
@@ -498,7 +554,7 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
       continue;
     }
 
-    i++;
+    cur.advance();
   }
 
   return { detectedUnits, insunitsFound, layers, entities, blockDefs };
@@ -511,13 +567,16 @@ function parseDxfRaw(content: string): RawDxfParseResult {
   return step.value;
 }
 
-async function parseDxfRawAsync(
+export async function parseDxfRawAsync(
   content: string,
   onProgress?: (p: number) => void,
+  signal?: AbortSignal,
 ): Promise<RawDxfParseResult> {
+  if (signal?.aborted) throw new Error('Analyse DXF annulée.');
   const gen = parseDxfRawGen(content);
   let step = gen.next();
   while (!step.done) {
+    if (signal?.aborted) throw new Error('Analyse DXF annulée.');
     onProgress?.(step.value);
     await tick();
     step = gen.next();
@@ -577,7 +636,9 @@ export interface BlockExpansionStats {
 function* expandBlockEntitiesGen(
   entities: RawDxfEntity[],
   blockDefs: Map<string, BlockDef>,
-): Generator<number, { entities: RawDxfEntity[]; stats: BlockExpansionStats }> {
+  excludedLower: ReadonlySet<string>,
+  maxChildren: number,
+): Generator<{ progress: number; done: number; total: number }, { entities: RawDxfEntity[]; stats: BlockExpansionStats }> {
   const out: RawDxfEntity[] = [];
   const stats: BlockExpansionStats = { expandedCount: 0, cappedInsertCount: 0, oversizedInsertCount: 0 };
   const budget = { emitted: 0 };
@@ -589,7 +650,7 @@ function* expandBlockEntitiesGen(
     counter: { n: number },
     layerContext: string,
   ): void => {
-    if (budget.emitted >= MAX_EXPANDED_CHILDREN || counter.n >= MAX_CHILDREN_PER_INSERT) return;
+    if (budget.emitted >= maxChildren || counter.n >= MAX_CHILDREN_PER_INSERT) return;
     budget.emitted++;
     // Calque « 0 » d'une définition = calque de l'INSERT (règle AutoCAD).
     const layer = src.layer === '0' ? layerContext : src.layer;
@@ -659,7 +720,7 @@ function* expandBlockEntitiesGen(
     layerContext: string,
     depth: number,
   ): void => {
-    if (depth > MAX_BLOCK_DEPTH || budget.emitted >= MAX_EXPANDED_CHILDREN) return;
+    if (depth > MAX_BLOCK_DEPTH || budget.emitted >= maxChildren) return;
     for (const child of def.entities) {
       if (child.type === 'INSERT') {
         const nested = blockDefs.get(child.blockName);
@@ -673,12 +734,15 @@ function* expandBlockEntitiesGen(
     }
   };
 
-  let insertScanCount = 0;
-  for (const e of entities) {
-    if (e.type === 'INSERT') {
-      insertScanCount++;
-      if (insertScanCount % 1_000 === 0) yield insertScanCount / Math.max(1, entities.length);
+  let lastYieldMs = nowMs();
+  const total = entities.length;
+  for (let ei = 0; ei < total; ei++) {
+    if (nowMs() - lastYieldMs >= FRAME_BUDGET_MS) {
+      lastYieldMs = nowMs();
+      yield { progress: total > 0 ? ei / total : 1, done: ei, total };
     }
+    const e = entities[ei];
+    if (excludedLower.has(e.layer.toLowerCase())) continue;
     out.push(e);
     if (e.type !== 'INSERT') continue;
     const def = blockDefs.get(e.blockName);
@@ -694,7 +758,7 @@ function* expandBlockEntitiesGen(
     stats.expandedCount += emittedHere;
     if (
       def.entities.length > 0 &&
-      (counter.n >= MAX_CHILDREN_PER_INSERT || budget.emitted >= MAX_EXPANDED_CHILDREN)
+      (counter.n >= MAX_CHILDREN_PER_INSERT || budget.emitted >= maxChildren)
     ) {
       stats.cappedInsertCount++;
     }
@@ -768,6 +832,11 @@ function summarizeInspection(raw: RawDxfParseResult, fileName: string): DxfInspe
   };
 }
 
+/** Résume un DXF déjà parsé (évite un double parsing complet). */
+export function summarizeDxfInspection(raw: RawDxfParseResult, fileName: string): DxfInspectionSummary {
+  return summarizeInspection(raw, fileName);
+}
+
 export function inspectDxfFile(content: string, fileName: string): DxfInspectionSummary {
   return summarizeInspection(parseDxfRaw(content), fileName);
 }
@@ -777,8 +846,9 @@ export async function inspectDxfFileAsync(
   content: string,
   fileName: string,
   onProgress?: (p: number) => void,
+  signal?: AbortSignal,
 ): Promise<DxfInspectionSummary> {
-  const raw = await parseDxfRawAsync(content, onProgress);
+  const raw = await parseDxfRawAsync(content, onProgress, signal);
   return summarizeInspection(raw, fileName);
 }
 
@@ -789,12 +859,14 @@ function* buildImportResultGen(
   contentHead: string,
   options: DxfImportOptions,
   existingLevels?: Level[],
-): Generator<number, DxfImportResult> {
+): Generator<DxfImportStageInfo, DxfImportResult> {
   const { detectedUnits, insunitsFound, layers, entities, blockDefs } = raw;
   const units = options.overrideUnits ?? (detectedUnits === 'Unitless' ? 'Meters' : detectedUnits);
   const factor = UNIT_TO_METERS[units] * (options.scaleMultiplier ?? 1);
   const offset = options.originOffset ?? { x: 0, y: 0 };
   const excluded = new Set((options.excludedLayers ?? []).map((s) => s.toLowerCase()));
+  const shouldExpandBlocks = options.expandBlocks !== false;
+  const maxExpanded = Math.max(0, options.maxExpandedChildren ?? MAX_EXPANDED_CHILDREN);
   const drawingId = `dwg-dxf-${hashString(fileName + ':' + contentHead).slice(0, 10)}`;
   const warnings: string[] = [];
 
@@ -804,10 +876,13 @@ function* buildImportResultGen(
 
   const outLayers: Layer[] = [];
   const layerIdByName = new Map<string, string>();
+  const layerColorById = new Map<string, string>();
   for (const info of layers.values()) {
     if (excluded.has(info.name.toLowerCase())) continue;
     const layerId = `lyr-${drawingId}-${hashString(info.name).slice(0, 6)}`;
+    const colorHex = aciToHex(Math.abs(info.aci));
     layerIdByName.set(info.name, layerId);
+    layerColorById.set(layerId, colorHex);
     const assignedLevel =
       options.mode === 'SPLIT_BY_LAYER_MAP'
         ? options.layerToLevelMap?.[info.name] ?? options.targetLevelId
@@ -818,7 +893,7 @@ function* buildImportResultGen(
       levelId: assignedLevel,
       name: info.name,
       category: info.name.startsWith('DASH_') ? info.name.slice(5) : 'DXF Layer',
-      colorHex: aciToHex(Math.abs(info.aci)),
+      colorHex,
       aciColor: Math.abs(info.aci),
       visible: info.aci >= 0,
       locked: (info.flags & 4) !== 0,
@@ -836,31 +911,50 @@ function* buildImportResultGen(
   const tx = (x: number) => x * factor + offset.x;
   const ty = (y: number) => y * factor + offset.y;
 
-  // Blocs instanciés : les définitions sont développées en entités réelles
-  // (les marqueurs INSERT d'origine restent pour la détection d'ouvertures).
-  // Dépliage par morceaux : sur ~9 000 INSERT, cette étape peut prendre
-  // plusieurs secondes — jamais de bloc synchrone silencieux ici.
-  const egen = expandBlockEntitiesGen(entities, blockDefs);
-  let estep = egen.next();
-  while (!estep.done) {
-    yield estep.value * 0.3;
-    estep = egen.next();
-  }
-  const { entities: expandedEntities, stats: expansionStats } = estep.value;
-  if (expansionStats.cappedInsertCount > 0) {
-    warnings.push(`Dépliage des blocs plafonné (budget de ${MAX_EXPANDED_CHILDREN.toLocaleString('fr-FR')} entités générées atteint) : ${expansionStats.cappedInsertCount} INSERT tronqué(s) ou resté(s) en repère. Importez moins de calques pour en déplier davantage.`);
-  }
-  if (expansionStats.oversizedInsertCount > 0) {
-    warnings.push(`${expansionStats.oversizedInsertCount} INSERT rattaché(s) à un bloc trop volumineux (plus de ${MAX_BLOCK_DEF_ENTITIES} entités) : non déplié(s), repère BlockReference conservé.`);
+  // Pré-filtrage des calques exclus AVANT le dépliage des blocs :
+  // décocher un calque lourd évite réellement tout coût CPU/mémoire.
+  let expandedEntities: RawDxfEntity[];
+  if (shouldExpandBlocks && maxExpanded > 0) {
+    const expGen = expandBlockEntitiesGen(entities, blockDefs, excluded, maxExpanded);
+    let expStep = expGen.next();
+    while (!expStep.done) {
+      yield {
+        stage: 'expand',
+        progress: expStep.value.progress * 0.25,
+        done: expStep.value.done,
+        total: expStep.value.total,
+      };
+      expStep = expGen.next();
+    }
+    expandedEntities = expStep.value.entities;
+    const expansionStats = expStep.value.stats;
+    if (expansionStats.cappedInsertCount > 0) {
+      warnings.push(`Dépliage des blocs plafonné (budget de ${maxExpanded.toLocaleString('fr-FR')} entités générées atteint) : ${expansionStats.cappedInsertCount} INSERT tronqué(s) ou resté(s) en repère. Importez moins de calques pour en déplier davantage.`);
+    }
+    if (expansionStats.oversizedInsertCount > 0) {
+      warnings.push(`${expansionStats.oversizedInsertCount} INSERT rattaché(s) à un bloc trop volumineux (plus de ${MAX_BLOCK_DEF_ENTITIES} entités) : non déplié(s), repère BlockReference conservé.`);
+    }
+  } else {
+    expandedEntities = entities.filter((e) => !excluded.has(e.layer.toLowerCase()));
+    const insertCount = expandedEntities.filter((e) => e.type === 'INSERT').length;
+    if (insertCount > 0) {
+      warnings.push(`${insertCount} blocs INSERT importés en mode rapide (repères BlockReference conservés pour la détection des ouvertures, sans dépliage de la géométrie interne).`);
+    }
   }
 
-  const layerColorById = new Map(outLayers.map((l) => [l.id, l.colorHex]));
-  const expandedSlots = expandedEntities as Array<RawDxfEntity | null>;
-  for (let ei = 0; ei < expandedSlots.length; ei++) {
-    if (ei > 0 && ei % 8_000 === 0) yield 0.3 + 0.7 * (ei / expandedSlots.length);
-    const e = expandedSlots[ei];
-    expandedSlots[ei] = null; // libère l'entité brute (et ses sommets) dès conversion
-    if (!e) continue;
+  let lastYieldMs = nowMs();
+  const totalEntities = expandedEntities.length;
+  for (let ei = 0; ei < totalEntities; ei++) {
+    if (nowMs() - lastYieldMs >= FRAME_BUDGET_MS) {
+      lastYieldMs = nowMs();
+      yield {
+        stage: 'convert',
+        progress: 0.25 + (totalEntities > 0 ? (ei / totalEntities) * 0.72 : 0.72),
+        done: ei,
+        total: totalEntities,
+      };
+    }
+    const e = expandedEntities[ei];
     if (excluded.has(e.layer.toLowerCase())) continue;
     const layerId = layerIdByName.get(e.layer) ?? `lyr-${drawingId}-0`;
     const levelId =
@@ -1097,9 +1191,40 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
 }
 
 /**
+ * Conversion asynchrone par paliers d'un DXF déjà parsé (évite le double
+ * parsing entre l'étape d'inspection et l'import effectif).
+ */
+export async function importFromParsedDxfAsync(
+  raw: RawDxfParseResult,
+  fileName: string,
+  contentHead: string,
+  options: DxfImportOptions,
+  existingLevels?: Level[],
+  callbacks?: {
+    onProgress?: (p: number) => void;
+    onStage?: (info: DxfImportStageInfo) => void;
+    signal?: AbortSignal;
+  },
+): Promise<DxfImportResult> {
+  if (callbacks?.signal?.aborted) throw new Error('Import DXF interrompu.');
+  const gen = buildImportResultGen(raw, fileName, contentHead, options, existingLevels);
+  let step = gen.next();
+  while (!step.done) {
+    if (callbacks?.signal?.aborted) throw new Error('Import DXF interrompu.');
+    callbacks?.onProgress?.(step.value.progress);
+    callbacks?.onStage?.(step.value);
+    await tick();
+    step = gen.next();
+  }
+  callbacks?.onProgress?.(1);
+  callbacks?.onStage?.({ stage: 'finalize', progress: 1 });
+  return step.value;
+}
+
+/**
  * Import asynchrone par morceaux pour les gros DXF : le parsing puis la
- * conversion rendent la main au navigateur entre chaque morceau, avec une
- * progression 0→1 (0–50 % parsing, 50–65 % dépliage des blocs, 65–100 % conversion) pour l'assistant.
+ * conversion rendent la main au navigateur entre chaque tranche de ~16 ms,
+ * avec une progression 0→1 (0–50 % parsing, 50–100 % dépliage/conversion).
  */
 export async function importDxfFileAsync(
   content: string,
@@ -1107,16 +1232,24 @@ export async function importDxfFileAsync(
   options: DxfImportOptions,
   existingLevels?: Level[],
   onProgress?: (p: number) => void,
+  callbacks?: {
+    onStage?: (info: DxfImportStageInfo) => void;
+    signal?: AbortSignal;
+  },
 ): Promise<DxfImportResult> {
   onProgress?.(0);
-  const raw = await parseDxfRawAsync(content, (p) => onProgress?.(p * 0.5));
-  const gen = buildImportResultGen(raw, fileName, content.slice(0, 512), options, existingLevels);
-  let step = gen.next();
-  while (!step.done) {
-    onProgress?.(0.5 + step.value * 0.5);
-    await tick();
-    step = gen.next();
-  }
-  onProgress?.(1);
-  return step.value;
+  callbacks?.onStage?.({ stage: 'parse', progress: 0 });
+  const raw = await parseDxfRawAsync(
+    content,
+    (p) => {
+      onProgress?.(p * 0.5);
+      callbacks?.onStage?.({ stage: 'parse', progress: p * 0.5 });
+    },
+    callbacks?.signal,
+  );
+  return importFromParsedDxfAsync(raw, fileName, content.slice(0, 512), options, existingLevels, {
+    onProgress: (p) => onProgress?.(0.5 + p * 0.5),
+    onStage: (info) => callbacks?.onStage?.({ ...info, progress: 0.5 + info.progress * 0.5 }),
+    signal: callbacks?.signal,
+  });
 }

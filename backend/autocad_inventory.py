@@ -37,9 +37,9 @@ except ImportError:  # pragma: no cover - plateformes non Windows
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CSPROJ_PATH = REPO_ROOT / "autocad-bridge" / "KJLAutomationStudioBridge" / "KJLAutomationStudioBridge.csproj"
-DEFAULT_BUNDLE_NAME = "KJLAutomationStudioBridge"
-DEFAULT_PRODUCT_CODE = "{0BA4B1BA-2CCD-44DE-80E8-77161DAF637E}"
-DEFAULT_UPGRADE_CODE = "{EDA3241E-EF22-4A2B-996F-1B42084C0171}"
+DEFAULT_BUNDLE_NAME = "KjlAirportTerminalIntelBridge"
+DEFAULT_PRODUCT_CODE = "{712C113C-E7C5-43FA-BE6C-32366DAE0E1F}"
+DEFAULT_UPGRADE_CODE = "{0C3EE577-8718-4E0E-9E7A-160CC15F9648}"
 DEFAULT_COMMANDS = (
     "KJLASTUDIO_START",
     "KJLASTUDIO_STOP",

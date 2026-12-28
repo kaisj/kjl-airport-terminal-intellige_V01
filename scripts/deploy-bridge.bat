@@ -4,8 +4,8 @@ chcp 65001 >nul
 echo ====================================================================
 echo  KJL AutoCAD Automation Studio - Build, Verify ^& Deploy Bridge
 echo  Cibles : AutoCAD 2015 (.NET 4.5) a AutoCAD 2027 (.NET 10.0)
-echo  Plugin dedie : KJLAutomationStudioBridge (id: kjl-automation-studio-bridge, port 5280)
-echo  Destination  : %APPDATA%\Autodesk\ApplicationPlugins\KJLAutomationStudioBridge.bundle
+echo  Plugin dedie : KjlAirportTerminalIntelBridge (id: kjl-airport-terminal-intel-bridge, port 5280)
+echo  Destination  : %APPDATA%\Autodesk\ApplicationPlugins\KjlAirportTerminalIntelBridge.bundle
 echo ====================================================================
 echo.
 node "%~dp0deploy-plugin.mjs" %*

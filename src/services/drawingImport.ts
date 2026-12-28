@@ -39,6 +39,8 @@ export interface ExportedDxfLayerInfo {
   name: string;
   entities: number;
   approxBytes: number;
+  compactBytes?: number;
+  heavyEntities?: number;
 }
 
 export interface ExportedDxfContent {
@@ -55,6 +57,7 @@ export interface ExportedDxfContent {
   /** Calques disponibles pour un filtrage (présent si tooLarge). */
   layers?: ExportedDxfLayerInfo[];
   totalEntities?: number;
+  totalHeavyEntities?: number;
 }
 
 /**
@@ -71,6 +74,8 @@ export const DWG_UPLOAD_TIMEOUT_MS = 600000;
  * (miroir de DIRECT_DXF_READ_LIMIT_BYTES côté server.ts).
  */
 export const DXF_DIRECT_READ_LIMIT_BYTES = 40 * 1024 * 1024;
+/** Plafond du DXF filtré renvoyé au navigateur (miroir de FILTERED_DXF_LIMIT_BYTES côté server.ts). */
+export const DXF_FILTERED_LIMIT_BYTES = 120 * 1024 * 1024;
 export const DWG_OPEN_TIMEOUT_MS = 300000;
 export const DWG_EXPORT_TIMEOUT_MS = 900000;
 export const DXF_READ_TIMEOUT_MS = 180000;
@@ -83,6 +88,10 @@ export interface ImportDrawingViaBridgeOptions {
   dwgPath: string;
   /** Port loopback de la session Bridge active (défaut : session active côté serveur). */
   port?: number;
+  /** Export DXF compact (6 décimales au lieu de 16 — fortement recommandé sur grands projets). */
+  compact?: boolean;
+  /** Annulation explicite côté navigateur. */
+  signal?: AbortSignal;
   callBridge?: BridgeCallFn;
   fetchExportedDxf?: FetchExportedDxfFn;
   onProgress?: (steps: DrawingImportStep[]) => void;
@@ -194,16 +203,31 @@ function bridgeErrorMessage(result: BridgeProxyResult, fallback: string): string
  * chemins enregistrés lors d'un export-dxf réussi (registre à TTL), jamais
  * un chemin arbitraire du navigateur.
  */
+function combineAbortSignal(timeoutMs: number, external?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!external) return timeout;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([timeout, external]);
+  }
+  const ctrl = new AbortController();
+  const abort = (reason?: unknown) => ctrl.abort(reason);
+  if (external.aborted) abort(external.reason);
+  else external.addEventListener('abort', () => abort(external.reason), { once: true });
+  timeout.addEventListener('abort', () => abort(timeout.reason), { once: true });
+  return ctrl.signal;
+}
+
 export async function fetchExportedDxfContent(
   dxfPath: string,
   timeoutMs: number = DXF_READ_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<ExportedDxfContent> {
   try {
     const res = await fetch('/api/bridge/drawing-content', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: dxfPath }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: combineAbortSignal(timeoutMs, signal),
     });
     let data: unknown = null;
     try {
@@ -223,6 +247,7 @@ export async function fetchExportedDxfContent(
         fileName: typeof rec.fileName === 'string' ? rec.fileName : drawingBaseName(dxfPath),
         layers: Array.isArray(rec.layers) ? (rec.layers as ExportedDxfLayerInfo[]) : [],
         totalEntities: typeof rec.totalEntities === 'number' ? (rec.totalEntities as number) : undefined,
+        totalHeavyEntities: typeof rec.totalHeavyEntities === 'number' ? (rec.totalHeavyEntities as number) : undefined,
       };
     }
     if (!res.ok || rec?.ok !== true || typeof rec?.content !== 'string') {
@@ -241,7 +266,7 @@ export async function fetchExportedDxfContent(
       ok: false,
       timeout: timedOut,
       error: timedOut
-        ? 'Lecture du DXF exporté trop longue (délai dépassé). Le DXF est sans doute très volumineux : réessayez — le serveur proposera alors un filtrage par calques.'
+        ? 'Lecture du DXF exporté trop longue (délai dépassé ou annulé). Le DXF est sans doute très volumineux : réessayez — le serveur proposera alors un filtrage par calques.'
         : `Lecture du DXF exporté impossible (${(err as Error).message}).`,
     };
   }
@@ -255,13 +280,16 @@ export async function fetchExportedDxfContent(
 export async function fetchFilteredExportedDxfContent(
   dxfPath: string,
   layers: string[],
+  options?: { stripHeavyEntities?: boolean; signal?: AbortSignal },
 ): Promise<ExportedDxfContent> {
   try {
+    const payload: Record<string, unknown> = { path: dxfPath, layers };
+    if (options?.stripHeavyEntities) payload.stripHeavyEntities = true;
     const res = await fetch('/api/bridge/drawing-content/filtered', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: dxfPath, layers }),
-      signal: AbortSignal.timeout(DXF_FILTERED_READ_TIMEOUT_MS),
+      body: JSON.stringify(payload),
+      signal: combineAbortSignal(DXF_FILTERED_READ_TIMEOUT_MS, options?.signal),
     });
     let data: unknown = null;
     try {
@@ -287,7 +315,7 @@ export async function fetchFilteredExportedDxfContent(
       ok: false,
       timeout: timedOut,
       error: timedOut
-        ? 'Filtrage du DXF trop long (délai dépassé). Réduisez la sélection de calques ou réessayez.'
+        ? 'Filtrage du DXF interrompu ou délai dépassé. Réduisez la sélection de calques ou activez l’allègement.'
         : `Lecture du DXF filtré impossible (${(err as Error).message}).`,
     };
   }
@@ -326,13 +354,17 @@ export type UploadDwgFileFn = (file: File) => Promise<DwgUploadResult>;
  * Le navigateur ne révèle jamais de chemin : aucun chemin n'est donc à
  * saisir par l'utilisateur pour ce flux.
  */
-async function uploadDrawingFileToHost(file: File, timeoutMs: number = DWG_UPLOAD_TIMEOUT_MS): Promise<DwgUploadResult> {
+async function uploadDrawingFileToHost(
+  file: File,
+  timeoutMs: number = DWG_UPLOAD_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<DwgUploadResult> {
   try {
     const res = await fetch(`/api/bridge/drawing-upload?filename=${encodeURIComponent(file.name)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: file,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: combineAbortSignal(timeoutMs, signal),
     });
     let data: unknown = null;
     try {
@@ -357,25 +389,27 @@ async function uploadDrawingFileToHost(file: File, timeoutMs: number = DWG_UPLOA
       ok: false,
       timeout: timedOut,
       error: timedOut
-        ? 'Envoi du DWG trop long (délai dépassé). Réessayez, ou utilisez le chemin hôte si le fichier est déjà sur la machine AutoCAD.'
+        ? 'Envoi du DWG trop long (délai dépassé ou annulé). Réessayez, ou utilisez le chemin hôte si le fichier est déjà sur la machine AutoCAD.'
         : `Envoi du DWG impossible (${(err as Error).message}).`,
     };
   }
 }
 
-export function uploadDwgFile(file: File, timeoutMs?: number): Promise<DwgUploadResult> {
-  return uploadDrawingFileToHost(file, timeoutMs);
+export function uploadDwgFile(file: File, timeoutMs?: number, signal?: AbortSignal): Promise<DwgUploadResult> {
+  return uploadDrawingFileToHost(file, timeoutMs, signal);
 }
 
 /** Même dépôt local que le DWG, pour les DXF directs trop volumineux à parser côté navigateur. */
-export function uploadDxfFile(file: File, timeoutMs?: number): Promise<DwgUploadResult> {
-  return uploadDrawingFileToHost(file, timeoutMs);
+export function uploadDxfFile(file: File, timeoutMs?: number, signal?: AbortSignal): Promise<DwgUploadResult> {
+  return uploadDrawingFileToHost(file, timeoutMs, signal);
 }
 
 export interface ImportDwgFileViaBridgeOptions {
   /** Fichier DWG choisi dans le sélecteur (octets lus par le navigateur). */
   file: File;
   port?: number;
+  compact?: boolean;
+  signal?: AbortSignal;
   callBridge?: BridgeCallFn;
   fetchExportedDxf?: FetchExportedDxfFn;
   uploadFile?: UploadDwgFileFn;
@@ -391,7 +425,7 @@ export interface ImportDwgFileViaBridgeOptions {
 export async function importDwgFileViaBridge(
   options: ImportDwgFileViaBridgeOptions,
 ): Promise<ImportDrawingViaBridgeResult> {
-  const uploadFn = options.uploadFile ?? uploadDwgFile;
+  const uploadFn = options.uploadFile ?? ((f) => uploadDwgFile(f, undefined, options.signal));
   const uploadStep: DrawingImportStep = { id: 'upload', status: 'running' };
   const emitUpload = () => options.onProgress?.([{ ...uploadStep }]);
   emitUpload();
@@ -415,6 +449,8 @@ export async function importDwgFileViaBridge(
   const result = await importDrawingViaBridge({
     dwgPath: uploaded.dwgPath,
     port: options.port,
+    compact: options.compact,
+    signal: options.signal,
     callBridge: options.callBridge,
     fetchExportedDxf: options.fetchExportedDxf,
     onProgress: (inner) => options.onProgress?.([{ ...uploadStep }, ...inner]),
@@ -429,7 +465,7 @@ export async function importDwgFileViaBridge(
 export async function importDrawingViaBridge(options: ImportDrawingViaBridgeOptions): Promise<ImportDrawingViaBridgeResult> {
   const dwgPath = (options.dwgPath ?? '').trim();
   const callBridge = options.callBridge ?? callBridgeProxy;
-  const fetchContent = options.fetchExportedDxf ?? fetchExportedDxfContent;
+  const fetchContent = options.fetchExportedDxf ?? ((p) => fetchExportedDxfContent(p, undefined, options.signal));
   const steps = initialSteps();
   const emit = () => options.onProgress?.(steps.map((s) => ({ ...s })));
   const setStep = (id: DrawingImportStepId, status: DrawingImportStepStatus, detail?: string) => {
@@ -490,10 +526,12 @@ export async function importDrawingViaBridge(options: ImportDrawingViaBridgeOpti
 
   // 2) document/export-dxf — Database.DxfOut côté plugin C#.
   setStep('export-dxf', 'running');
+  const exportPayload: Record<string, unknown> = { outputPath: dxfPath, simulation: false };
+  if (options.compact) exportPayload.compact = true;
   const exportRes = await callBridge(
     'POST',
     '/api/v1/document/export-dxf',
-    { outputPath: dxfPath, simulation: false },
+    exportPayload,
     options.port,
     DWG_EXPORT_TIMEOUT_MS,
   );
@@ -562,6 +600,7 @@ export async function importDrawingViaBridge(options: ImportDrawingViaBridgeOpti
 
 export interface ImportLargeDxfViaServerOptions {
   file: File;
+  signal?: AbortSignal;
   uploadFile?: UploadDwgFileFn;
   fetchContent?: FetchExportedDxfFn;
   onProgress?: (steps: DrawingImportStep[]) => void;
@@ -578,8 +617,8 @@ export interface ImportLargeDxfViaServerOptions {
 export async function importLargeDxfViaServer(
   options: ImportLargeDxfViaServerOptions,
 ): Promise<ImportDrawingViaBridgeResult> {
-  const uploadFn = options.uploadFile ?? uploadDxfFile;
-  const fetchContent = options.fetchContent ?? fetchExportedDxfContent;
+  const uploadFn = options.uploadFile ?? ((f) => uploadDxfFile(f, undefined, options.signal));
+  const fetchContent = options.fetchContent ?? ((p) => fetchExportedDxfContent(p, undefined, options.signal));
   const steps: DrawingImportStep[] = [
     { id: 'upload', status: 'running' },
     { id: 'read-dxf', status: 'pending' },

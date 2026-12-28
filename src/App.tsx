@@ -1084,11 +1084,15 @@ export default function App() {
         result.geometries, result.layers, validIds, levelsMerged[0]?.id ?? importedLevelId,
       );
       const existingGeomIds = new Set(prev.geometries.map((g) => g.id));
+      const existingLayerIds = new Set(prev.layers.map((l) => l.id));
+      const existingDrawingIds = new Set(prev.drawings.map((d) => d.id));
       const allGeoms = [...prev.geometries, ...importedGeometries];
-      const allLayers = [...prev.layers, ...importedLayers];
+      const allLayers = [...prev.layers, ...importedLayers.filter((l) => !existingLayerIds.has(l.id))];
+      const allDrawings = existingDrawingIds.has(result.drawing.id) ? prev.drawings : [...prev.drawings, result.drawing];
+      const candidateSet = new Set(result.candidateZoneGeomIds);
       const newZones = autoDetectZones
         ? convertGeometriesToZones(
-            importedGeometries.filter((g) => result.candidateZoneGeomIds.includes(g.id)),
+            importedGeometries.filter((g) => candidateSet.has(g.id)),
             allLayers, result.texts, prev.classificationRules, prev.categories, existingGeomIds
           )
         : [];
@@ -1098,7 +1102,7 @@ export default function App() {
       return {
         ...prev,
         isDemoData: false,
-        drawings: [...prev.drawings, result.drawing],
+        drawings: allDrawings,
         levels: levelsMerged,
         layers: allLayers,
         geometries: allGeoms,

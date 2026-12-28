@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   importDxfFile,
   importDxfFileAsync,
+  importFromParsedDxfAsync,
   inspectDxfFile,
   inspectDxfFileAsync,
   MAX_EXPANDED_CHILDREN,
+  parseDxfRawAsync,
+  type DxfImportStageInfo,
 } from '../src/engines/dxfParser';
 
 /**
@@ -78,4 +81,50 @@ describe('dxfParser gros fichiers (async + plafonds de dépliage)', () => {
     expect(res.geometries.length).toBe(insertCount + MAX_EXPANDED_CHILDREN);
     expect(res.warnings.some((w) => w.includes('plafonné'))).toBe(true);
   }, 60_000);
+
+  it('supports expandBlocks: false (fast mode) and custom maxExpandedChildren cap', () => {
+    const dxf = dxfWithBlocks(5, 4);
+    const fast = importDxfFile(dxf, 'fast.dxf', { ...OPTS, expandBlocks: false });
+    expect(fast.geometries).toHaveLength(5);
+    expect(fast.geometries.every((g) => g.entityType === 'BlockReference')).toBe(true);
+    expect(fast.warnings.some((w) => w.includes('mode rapide'))).toBe(true);
+
+    const capped = importDxfFile(dxf, 'capped.dxf', { ...OPTS, maxExpandedChildren: 6 });
+    const children = capped.geometries.filter((g) => g.dwgHandle.includes('#'));
+    expect(children).toHaveLength(6);
+    expect(capped.warnings.some((w) => w.includes('plafonné'))).toBe(true);
+  });
+
+  it('skips excluded layers before expanding blocks and reuses parsed raw DXF across stages', async () => {
+    const dxf = dxfWithBlocks(4, 3);
+    const raw = await parseDxfRawAsync(dxf);
+    const stages: DxfImportStageInfo[] = [];
+
+    const stageExcluded = await importFromParsedDxfAsync(
+      raw,
+      'staged.dxf',
+      dxf.slice(0, 512),
+      { ...OPTS, excludedLayers: ['L0'] },
+      undefined,
+      { onStage: (s) => stages.push(s) },
+    );
+    expect(stageExcluded.geometries).toHaveLength(0);
+    expect(stageExcluded.warnings.some((w) => w.includes('plafonné'))).toBe(false);
+    expect(stages.some((s) => s.stage === 'finalize')).toBe(true);
+
+    const stageIncluded = await importFromParsedDxfAsync(raw, 'staged.dxf', dxf.slice(0, 512), OPTS);
+    const sync = importDxfFile(dxf, 'staged.dxf', OPTS);
+    expect(stageIncluded.geometries).toHaveLength(sync.geometries.length);
+  });
+
+  it('aborts cleanly when AbortSignal is already triggered', async () => {
+    const dxf = dxfWithBlocks(2, 2);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(parseDxfRawAsync(dxf, undefined, controller.signal)).rejects.toThrow(/annulée/i);
+    const raw = await parseDxfRawAsync(dxf);
+    await expect(
+      importFromParsedDxfAsync(raw, 'aborted.dxf', dxf.slice(0, 512), OPTS, undefined, { signal: controller.signal }),
+    ).rejects.toThrow(/interrompu/i);
+  });
 });

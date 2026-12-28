@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   collectFilteredDxf,
+  HEAVY_NON_ZONE_ENTITY_TYPES,
   inspectDxfStream,
 } from '../src/engines/dxfStreamFilter';
 import { importDxfFile } from '../src/engines/dxfParser';
@@ -100,5 +101,34 @@ describe('filterDxfStream / collectFilteredDxf', () => {
     expect(res.geometries.some((g) => g.entityType === 'BlockReference' && g.blockName === BHY_DOOR)).toBe(true);
     expect(res.candidateZoneGeomIds.length).toBeGreaterThanOrEqual(1);
     expect(res.drawing.units).toBe('Meters');
+  });
+
+  it('strips heavy non-zone entities when excludeEntityTypes is provided and reports compactBytes', async () => {
+    const withHeavy = pairs(
+      [0, 'SECTION'], [2, 'HEADER'], [9, '$INSUNITS'], [70, '6'], [0, 'ENDSEC'],
+      [0, 'SECTION'], [2, 'TABLES'], [0, 'LAYER'], [2, 'A-PLAN'], [0, 'ENDSEC'],
+      [0, 'SECTION'], [2, 'ENTITIES'],
+      [0, 'LWPOLYLINE'], [8, 'A-PLAN'], [70, '1'], [10, '0'], [20, '0'], [10, '10'], [20, '0'], [10, '10'], [20, '10'],
+      [0, 'HATCH'], [8, 'A-PLAN'], [2, 'SOLID'], [10, '0'], [20, '0'],
+      [0, 'DIMENSION'], [8, 'A-PLAN'], [10, '0'], [20, '0'],
+      [0, 'WIPEOUT'], [8, 'A-PLAN'], [10, '0'], [20, '0'],
+      [0, 'ENDSEC'],
+      [0, 'EOF'],
+    );
+    const inspection = await inspectDxfStream(toLines(withHeavy));
+    const stat = inspection.layers.find((l) => l.name === 'A-PLAN');
+    expect(stat?.heavyEntities).toBe(3);
+    expect(inspection.totalHeavyEntities).toBe(3);
+    expect((stat?.compactBytes ?? 0)).toBeLessThan(stat?.approxBytes ?? 0);
+
+    const stripped = await collectFilteredDxf(
+      toLines(withHeavy),
+      new Set(['A-PLAN']),
+      { excludeEntityTypes: HEAVY_NON_ZONE_ENTITY_TYPES },
+    );
+    expect(stripped).toContain('LWPOLYLINE');
+    expect(stripped).not.toContain('HATCH');
+    expect(stripped).not.toContain('DIMENSION');
+    expect(stripped).not.toContain('WIPEOUT');
   });
 });

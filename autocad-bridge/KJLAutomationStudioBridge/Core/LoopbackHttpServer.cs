@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -444,11 +444,11 @@ namespace KJL.AutomationStudio.Bridge.Core
             if (m == "POST" && path == "/api/v1/document/switch")
                 return await _dispatcher.InvokeAsync(() => _cad.SwitchDocument(req), timeout).ConfigureAwait(false);
             if (m == "POST" && path == "/api/v1/document/open")
-                return await _dispatcher.InvokeAsync(() => _cad.OpenDocument(req), timeout).ConfigureAwait(false);
+                return await _dispatcher.InvokeAsync(() => _cad.OpenDocument(req), Math.Max(timeout, 300000)).ConfigureAwait(false);
             if (m == "POST" && path == "/api/v1/document/export-pdf")
                 return await _dispatcher.InvokeAsync(() => _cad.ExportPdf(req), Math.Max(timeout, 30000)).ConfigureAwait(false);
             if (m == "POST" && path == "/api/v1/document/export-dxf")
-                return await _dispatcher.InvokeAsync(() => _cad.ExportDxf(req), Math.Max(timeout, 30000)).ConfigureAwait(false);
+                return await _dispatcher.InvokeAsync(() => _cad.ExportDxf(req), Math.Max(timeout, 900000)).ConfigureAwait(false);
             if (m == "GET" && path == "/api/v1/layers")
                 return await _dispatcher.InvokeAsync(() => _cad.GetLayers(), timeout).ConfigureAwait(false);
             if (m == "POST" && path == "/api/v1/layers")

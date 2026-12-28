@@ -524,7 +524,7 @@ export function findPolylineInteriorHit(points: Point2D[], rings: TopoRing[]): P
       if (t1 - t0 <= PARAM_TOL) continue;
       const tm = (t0 + t1) / 2;
       const mid = { x: p1.x + (p2.x - p1.x) * tm, y: p1.y + (p2.y - p1.y) * tm };
-      if (pointOnPolygonBoundary(mid, rings.flatMap((r) => r.points))) continue;
+      if (rings.some((r) => pointOnPolygonBoundary(mid, r.points))) continue;
       if (pointInsideRings(mid, rings)) return mid;
     }
   }

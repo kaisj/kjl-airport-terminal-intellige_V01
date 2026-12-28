@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Verification REELLE (zero mock) du plugin KJLAutomationStudioBridge (id: kjl-automation-studio-bridge) :
+  Verification REELLE (zero mock) du plugin KjlAirportTerminalIntelBridge (id: kjl-airport-terminal-intel-bridge) :
    1. Tests d'integration C# TCP/HTTP (KJLAutomationStudioBridge.Tests via dotnet run)
    2. Sondes HTTP/1.1 reelles contre http://127.0.0.1:<Port> (anti-confusion appId/service, nonce, PID, simulated=false, selftest, pipeline, 400/401/404)
    3. Verification optionnelle accoreconsole.exe (NETLOAD + KJLASTUDIO_SELFTEST) sur une vraie DLL compilee.
@@ -9,8 +9,8 @@
 [CmdletBinding()]
 param(
   [int]$Port = 5280,
-  [string]$ExpectedAppId = 'kjl-automation-studio-bridge',
-  [string]$ExpectedService = 'KJLAutomationStudioBridge',
+  [string]$ExpectedAppId = 'kjl-airport-terminal-intel-bridge',
+  [string]$ExpectedService = 'KjlAirportTerminalIntelBridge',
   [string]$AuthHeader = 'X-KJL-Studio-Token',
   [string]$AuthToken = '',
   [switch]$RequireToken,

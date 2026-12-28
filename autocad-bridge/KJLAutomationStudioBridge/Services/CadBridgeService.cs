@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -3641,9 +3641,19 @@ namespace KJL.AutomationStudio.Bridge.Services
             catch { return false; }
         }
 
+        private static bool SyncIsPrevRestorable(Dictionary<string, object> prev)
+        {
+            if (prev == null) return false;
+            if (prev.ContainsKey("geometryRestorable") && !GetBool(prev, "geometryRestorable", false))
+                return false;
+            object rawPts;
+            List<Point2d> pts = SyncParsePoints(prev.TryGetValue("points", out rawPts) ? rawPts : null);
+            return pts.Count >= 2;
+        }
+
         private static Polyline SyncRecreateFromPrev(Transaction tr, Database db, BlockTableRecord ms, Dictionary<string, object> prev, string uuid)
         {
-            if (prev == null) return null;
+            if (!SyncIsPrevRestorable(prev)) return null;
             object rawPts;
             List<Point2d> pts = SyncParsePoints(prev.TryGetValue("points", out rawPts) ? rawPts : null);
             if (pts.Count < 2) return null;
@@ -3676,6 +3686,8 @@ namespace KJL.AutomationStudio.Bridge.Services
 
             Document doc = RequireDocument();
             var entities = new List<object>();
+            int scanned = 0;
+            bool truncated = false;
             using (doc.LockDocument())
             using (Transaction tr = doc.Database.TransactionManager.StartTransaction())
             {
@@ -3683,6 +3695,13 @@ namespace KJL.AutomationStudio.Bridge.Services
                 var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
                 foreach (ObjectId id in ms)
                 {
+                    if (scanned >= MaxQueryScanEntities)
+                    {
+                        truncated = true;
+                        break;
+                    }
+                    scanned++;
+                    if ((scanned % BatchYieldEveryEntities) == 0) EnsureOperationActive();
                     var ent = tr.GetObject(id, OpenMode.ForRead) as Entity;
                     if (ent == null || ent.IsErased) continue;
                     var x = SyncReadXData(ent);
@@ -3701,13 +3720,14 @@ namespace KJL.AutomationStudio.Bridge.Services
                         { "colorIndex", ent.ColorIndex }
                     });
                 }
-                tr.Commit();
+                SafeCommit(tr);
             }
 
             return new Dictionary<string, object>
             {
                 { "ok", true }, { "simulated", false }, { "simulation", false },
-                { "entities", entities }, { "count", entities.Count }
+                { "entities", entities }, { "count", entities.Count },
+                { "scanned", scanned }, { "truncated", truncated }
             };
         }
 
@@ -3781,7 +3801,15 @@ namespace KJL.AutomationStudio.Bridge.Services
                         SyncEnsureLayer(tr, doc.Database, layer, op);
                         var pl = SyncMakePolyline(pts, GetBool(op, "closed", true));
                         pl.Layer = string.IsNullOrEmpty(layer) ? prevLayer : layer;
-                        pl.ColorIndex = HasNumber(op, "colorIndex") ? (int)GetDouble(op, "colorIndex", prevColor) : prevColor;
+                        if (HasNumber(op, "colorIndex"))
+                        {
+                            int ci = (int)GetDouble(op, "colorIndex", prevColor);
+                            pl.ColorIndex = (ci >= 0 && ci <= 256) ? ci : prevColor;
+                        }
+                        else
+                        {
+                            pl.ColorIndex = prevColor;
+                        }
                         ms.AppendEntity(pl);
                         tr.AddNewlyCreatedDBObject(pl, true);
                         SyncSetXData(pl, uuid, code, hash);
@@ -3812,7 +3840,7 @@ namespace KJL.AutomationStudio.Bridge.Services
                         throw new ArgumentException("SyncOps : action inconnue '" + action + "' pour " + code);
                     }
                 }
-                tr.Commit();
+                SafeCommit(tr);
             }
 
             return new Dictionary<string, object>
@@ -3863,11 +3891,19 @@ namespace KJL.AutomationStudio.Bridge.Services
                         }
                         else if (action == "update")
                         {
-                            bool erasedNew = SyncEraseByHandle(tr, doc.Database, GetString(entry, "newHandle", ""));
-                            var recreated = SyncRecreateFromPrev(tr, doc.Database, ms, prev, uuid);
-                            ok = recreated != null;
-                            if (!erasedNew) note = "nouvelle entite introuvable pour suppression";
-                            if (recreated == null) note = (note ?? "") + " geometrie precedente non restaurable (trop de sommets ou absente)";
+                            if (!SyncIsPrevRestorable(prev))
+                            {
+                                ok = false;
+                                note = "rollback refuse : geometrie precedente non restaurable (trop de sommets ou absente), nouvelle entite conservee";
+                            }
+                            else
+                            {
+                                bool erasedNew = SyncEraseByHandle(tr, doc.Database, GetString(entry, "newHandle", ""));
+                                var recreated = SyncRecreateFromPrev(tr, doc.Database, ms, prev, uuid);
+                                ok = recreated != null;
+                                if (!erasedNew) note = "nouvelle entite introuvable pour suppression";
+                                if (recreated == null) note = (note ?? "") + " echec de recreation de l'entite precedente";
+                            }
                         }
                         else if (action == "retire")
                         {
@@ -3891,7 +3927,7 @@ namespace KJL.AutomationStudio.Bridge.Services
                     if (!string.IsNullOrEmpty(note)) result["note"] = note;
                     results.Add(result);
                 }
-                tr.Commit();
+                SafeCommit(tr);
             }
 
             return new Dictionary<string, object>
@@ -3927,11 +3963,19 @@ namespace KJL.AutomationStudio.Bridge.Services
                 };
             }
 
+            bool compact = GetBool(req, "compact", false);
+            int precision = compact ? 6 : 16;
+            if (HasNumber(req, "precision"))
+            {
+                int reqPrec = (int)GetDouble(req, "precision", precision);
+                if (reqPrec >= 0 && reqPrec <= 16) precision = reqPrec;
+            }
+
             var stopwatch = Stopwatch.StartNew();
             using (doc.LockDocument())
             {
                 EnsureOperationActive();
-                doc.Database.DxfOut(outPath, 16, DwgVersion.Current);
+                doc.Database.DxfOut(outPath, precision, DwgVersion.Current);
             }
             stopwatch.Stop();
 
@@ -3943,7 +3987,7 @@ namespace KJL.AutomationStudio.Bridge.Services
             return new Dictionary<string, object>
             {
                 { "ok", true }, { "simulated", false }, { "simulation", false },
-                { "exported", true }, { "path", outPath },
+                { "exported", true }, { "path", outPath }, { "precision", precision },
                 { "sizeBytes", sizeBytes }, { "elapsedMs", stopwatch.ElapsedMilliseconds }
             };
         }

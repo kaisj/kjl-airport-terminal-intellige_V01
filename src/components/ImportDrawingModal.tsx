@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, FileUp, Loader2, PlugZap, X } from 'lucide-react';
+import { AlertTriangle, Check, FileUp, Loader2, PlugZap, Search, X } from 'lucide-react';
 import {
   drawingBaseName,
   drawingExtension,
+  DXF_DIRECT_READ_LIMIT_BYTES,
+  DXF_FILTERED_LIMIT_BYTES,
   fetchFilteredExportedDxfContent,
   formatMegabytes,
-  DXF_DIRECT_READ_LIMIT_BYTES,
   importDrawingViaBridge,
   importDwgFileViaBridge,
   importLargeDxfViaServer,
@@ -39,6 +40,14 @@ interface LayerFilterState {
   selected: Set<string>;
 }
 
+const NOISE_LAYER_RE = /(?:^|[\s_\-.])(hatch|hach|cot|dim|anno|text|txt|label|grid|axe|xref|img|image|photo|wipe|3d|solid|mesh|mob|furn|tree|veg|defpoints|view|viewport|title|cartouche|legend)(?:$|[\s_\-.])/i;
+
+function suggestEssentialLayers(layers: ExportedDxfLayerInfo[]): Set<string> {
+  const nonEmpty = layers.filter((l) => l.entities > 0);
+  const essential = nonEmpty.filter((l) => !NOISE_LAYER_RE.test(l.name));
+  return new Set((essential.length > 0 ? essential : nonEmpty).map((l) => l.name));
+}
+
 /**
  * Point d'entrée unique « Import Drawing (DWG & DXF) » du gestionnaire de plans.
  * - .dxf : lecture locale immédiate vers l'assistant d'import existant.
@@ -69,13 +78,23 @@ export function ImportDrawingModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [layerFilter, setLayerFilter] = useState<LayerFilterState | null>(null);
+  const [compactExport, setCompactExport] = useState(true);
+  const [stripHeavyEntities, setStripHeavyEntities] = useState(true);
+  const [layerSearch, setLayerSearch] = useState('');
   const pathInputRef = useRef<HTMLInputElement | null>(null);
   /** Séquence de tâche : abandonner l’attente invalide les résultats tardifs. */
   const jobRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      return;
+    }
     jobRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
     setPickedFileName(null);
     setPickedKind(null);
     setPickedFileSize(null);
@@ -89,6 +108,9 @@ export function ImportDrawingModal({
     setErrorMsg(null);
     setInfoMsg(null);
     setLayerFilter(null);
+    setCompactExport(true);
+    setStripHeavyEntities(true);
+    setLayerSearch('');
   }, [open]);
 
   // En mode chemin hôte (avancé), placer le curseur dans le champ du chemin.
@@ -141,11 +163,19 @@ export function ImportDrawingModal({
         );
         return;
       }
-      const content = await file.text();
-      setPickedFileName(file.name);
-      setPickedKind('dxf');
-      setPickedFileSize(file.size);
-      onReady({ fileName: file.name, content });
+      try {
+        const content = await file.text();
+        setPickedFileName(file.name);
+        setPickedKind('dxf');
+        setPickedFileSize(file.size);
+        onReady({ fileName: file.name, content });
+      } catch (err) {
+        setErrorMsg(
+          fr
+            ? `Lecture locale du DXF impossible (${(err as Error).message}).`
+            : `Local DXF read failed (${(err as Error).message}).`,
+        );
+      }
       return;
     }
     if (ext === '.dwg') {
@@ -185,29 +215,45 @@ export function ImportDrawingModal({
       }
     }
     const myJob = ++jobRef.current;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setBusy(true);
     try {
       const onProgress = (s: DrawingImportStep[]) => {
         if (jobRef.current === myJob) setSteps(s);
       };
       const result = sendingFile
-        ? await importDwgFileViaBridge({ file: pickedDwgFile as File, port: bridgePort, onProgress })
-        : await importDrawingViaBridge({ dwgPath, port: bridgePort, onProgress });
+        ? await importDwgFileViaBridge({
+            file: pickedDwgFile as File,
+            port: bridgePort,
+            compact: compactExport,
+            signal: ctrl.signal,
+            onProgress,
+          })
+        : await importDrawingViaBridge({
+            dwgPath,
+            port: bridgePort,
+            compact: compactExport,
+            signal: ctrl.signal,
+            onProgress,
+          });
       if (jobRef.current !== myJob) return; // attente abandonnée entre-temps
       setSteps(result.steps);
       if (result.code === 'NEEDS_LAYER_FILTER' && result.dxfPath && result.layers) {
         // DXF exporté trop volumineux : le serveur a inspecté les calques en
-        // streaming ; l'utilisateur choisit ceux à importer réellement.
+        // streaming ; pré-sélection des calques essentiels.
+        setLayerSearch('');
         setLayerFilter({
           dxfPath: result.dxfPath,
           sizeBytes: result.sizeBytes ?? 0,
           layers: result.layers,
-          selected: new Set(result.layers.filter((l) => l.entities > 0).map((l) => l.name)),
+          selected: suggestEssentialLayers(result.layers),
         });
         setInfoMsg(
           fr
-            ? 'Conversion terminée. Le DXF exporté est trop volumineux pour être lu en entier par le navigateur : choisissez les calques à importer ci-dessous.'
-            : 'Conversion finished. The exported DXF is too large to be read whole by the browser: pick the layers to import below.'
+            ? 'Conversion terminée. Le DXF exporté est trop volumineux pour être lu en entier par le navigateur : seuls les calques essentiels sont pré-cochés ci-dessous.'
+            : 'Conversion finished. The exported DXF is too large to be read whole by the browser: only essential layers are pre-checked below.'
         );
         return;
       }
@@ -219,7 +265,10 @@ export function ImportDrawingModal({
     } catch (err) {
       if (jobRef.current === myJob) setErrorMsg((err as Error).message);
     } finally {
-      if (jobRef.current === myJob) setBusy(false);
+      if (jobRef.current === myJob) {
+        abortRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
@@ -233,15 +282,40 @@ export function ImportDrawingModal({
     });
   };
 
+  const selectAllVisibleLayers = () => {
+    setLayerFilter((prev) => {
+      if (!prev) return prev;
+      const selected = new Set(prev.selected);
+      const q = layerSearch.trim().toLowerCase();
+      for (const l of prev.layers) {
+        if (l.entities <= 0) continue;
+        if (!q || l.name.toLowerCase().includes(q)) selected.add(l.name);
+      }
+      return { ...prev, selected };
+    });
+  };
+
+  const clearAllLayers = () => {
+    setLayerFilter((prev) => (prev ? { ...prev, selected: new Set() } : prev));
+  };
+
+  const selectEssentialLayers = () => {
+    setLayerFilter((prev) => (prev ? { ...prev, selected: suggestEssentialLayers(prev.layers) } : prev));
+  };
+
   const handleLargeDxfImport = async () => {
     if (!pickedLargeDxfFile) return;
     setErrorMsg(null);
     setLayerFilter(null);
     const myJob = ++jobRef.current;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setBusy(true);
     try {
       const result = await importLargeDxfViaServer({
         file: pickedLargeDxfFile,
+        signal: ctrl.signal,
         onProgress: (s) => {
           if (jobRef.current === myJob) setSteps(s);
         },
@@ -249,16 +323,17 @@ export function ImportDrawingModal({
       if (jobRef.current !== myJob) return;
       setSteps(result.steps);
       if (result.code === 'NEEDS_LAYER_FILTER' && result.dxfPath && result.layers) {
+        setLayerSearch('');
         setLayerFilter({
           dxfPath: result.dxfPath,
           sizeBytes: result.sizeBytes ?? 0,
           layers: result.layers,
-          selected: new Set(result.layers.filter((l) => l.entities > 0).map((l) => l.name)),
+          selected: suggestEssentialLayers(result.layers),
         });
         setInfoMsg(
           fr
-            ? 'DXF inspecté côté serveur. Choisissez les calques à importer ci-dessous — seuls ceux-là seront lus par l’assistant.'
-            : 'DXF inspected on the server. Pick the layers to import below — only those will be read by the wizard.'
+            ? 'DXF inspecté côté serveur. Seuls les calques essentiels sont pré-cochés — ajustez si besoin puis importez.'
+            : 'DXF inspected on the server. Only essential layers are pre-checked — adjust if needed then import.'
         );
         return;
       }
@@ -270,7 +345,10 @@ export function ImportDrawingModal({
     } catch (err) {
       if (jobRef.current === myJob) setErrorMsg((err as Error).message);
     } finally {
-      if (jobRef.current === myJob) setBusy(false);
+      if (jobRef.current === myJob) {
+        abortRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
@@ -278,11 +356,15 @@ export function ImportDrawingModal({
     if (!layerFilter || layerFilter.selected.size === 0) return;
     setErrorMsg(null);
     const myJob = ++jobRef.current;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setBusy(true);
     try {
       const filtered = await fetchFilteredExportedDxfContent(
         layerFilter.dxfPath,
         [...layerFilter.selected],
+        { stripHeavyEntities, signal: ctrl.signal },
       );
       if (jobRef.current !== myJob) return;
       if (!filtered.ok || !filtered.content) {
@@ -293,21 +375,29 @@ export function ImportDrawingModal({
     } catch (err) {
       if (jobRef.current === myJob) setErrorMsg((err as Error).message);
     } finally {
-      if (jobRef.current === myJob) setBusy(false);
+      if (jobRef.current === myJob) {
+        abortRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
-  /** Arrête d’attendre (AutoCAD peut finir l’export en arrière-plan) sans bloquer l’UI. */
+  /** Arrête d’attendre et annule le transfert réseau en cours. */
   const handleAbandonWait = () => {
     jobRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
     setBusy(false);
     setSteps([]);
     setInfoMsg(
       fr
-        ? 'Attente abandonnée côté navigateur. AutoCAD peut terminer l’ouverture/export en arrière-plan — relancez simplement « Importer via le Bridge » quand AutoCAD est prêt (le DXF temporaire sera réexporté).'
-        : 'Waiting abandoned on the browser side. AutoCAD may finish opening/exporting in the background — just click "Import via Bridge" again when AutoCAD is ready (the temporary DXF will be re-exported).'
+        ? 'Transfert annulé côté navigateur. AutoCAD peut terminer l’ouverture/export en arrière-plan — relancez « Importer via le Bridge » quand AutoCAD est prêt.'
+        : 'Transfer cancelled on the browser side. AutoCAD may finish opening/exporting in the background — just click "Import via Bridge" again when AutoCAD is ready.'
     );
   };
+
+  const layerWeight = (l: ExportedDxfLayerInfo) =>
+    stripHeavyEntities && typeof l.compactBytes === 'number' ? l.compactBytes : l.approxBytes;
 
   const pathValid = !validateWindowsDrawingPath(dwgPath, '.dwg');
   const livePathError = dwgPath.trim() ? validateWindowsDrawingPath(dwgPath, '.dwg') : null;
@@ -315,18 +405,17 @@ export function ImportDrawingModal({
   const nameMismatch = Boolean(
     pickedFileName && typedBase && typedBase.toLowerCase() !== pickedFileName.toLowerCase(),
   );
+  const queryNorm = layerSearch.trim().toLowerCase();
   const sortedLayers = layerFilter
-    ? [...layerFilter.layers].sort((a, b) => b.approxBytes - a.approxBytes)
+    ? [...layerFilter.layers]
+        .filter((l) => !queryNorm || l.name.toLowerCase().includes(queryNorm))
+        .sort((a, b) => layerWeight(b) - layerWeight(a))
     : [];
   const selectedBytes = layerFilter
-    ? layerFilter.layers.reduce((sum, l) => (layerFilter.selected.has(l.name) ? sum + l.approxBytes : sum), 0)
+    ? layerFilter.layers.reduce((sum, l) => (layerFilter.selected.has(l.name) ? sum + layerWeight(l) : sum), 0)
     : 0;
-  // Les DWG réels traînent des dizaines de calques vides (0 entité) : on ne
-  // montre que ceux qui comptent, et on bloque les sélections que le
-  // navigateur ne peut pas traiter sans planter (parse + mémoire).
-  const nonEmptyLayers = sortedLayers.filter((l) => l.entities > 0);
-  const emptyLayerCount = sortedLayers.length - nonEmptyLayers.length;
-  const filteredTooLarge = selectedBytes > 40 * 1024 * 1024;
+  const budgetPct = Math.min(100, Math.round((selectedBytes / DXF_FILTERED_LIMIT_BYTES) * 100));
+  const overBudget = selectedBytes > DXF_FILTERED_LIMIT_BYTES;
 
   const stepLabel = (id: DrawingImportStep['id']): string => {
     if (id === 'upload') return fr ? 'Envoi du DWG à l’hôte AutoCAD (copie temporaire)' : 'Sending the DWG to the AutoCAD host (temporary copy)';
@@ -352,7 +441,7 @@ export function ImportDrawingModal({
               </p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-500/10 studio-ink-muted cursor-pointer" aria-label={fr ? 'Fermer' : 'Close'}>
+          <button type="button" onClick={onClose} disabled={busy} className="p-1.5 rounded-lg hover:bg-slate-500/10 studio-ink-muted cursor-pointer disabled:opacity-40" aria-label={fr ? 'Fermer' : 'Close'}>
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -424,6 +513,21 @@ export function ImportDrawingModal({
                   </span>
                 </li>
               </ol>
+
+              <label className="flex items-center gap-2 text-[11px] studio-ink-2 cursor-pointer px-2.5 py-1.5 rounded-lg border studio-border studio-surface-alt">
+                <input
+                  type="checkbox"
+                  checked={compactExport}
+                  onChange={(e) => setCompactExport(e.target.checked)}
+                  disabled={busy}
+                  className="accent-sky-600"
+                />
+                <span>
+                  {fr
+                    ? 'Export DXF compact (6 décimales au lieu de 16 — allège fortement les grands plans)'
+                    : 'Compact DXF export (6 decimals instead of 16 — shrinks large drawings)'}
+                </span>
+              </label>
 
               {!useHostPath && (
                 <div className="space-y-1.5">
@@ -577,22 +681,56 @@ export function ImportDrawingModal({
           )}
 
               {layerFilter && (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2.5">
                   <p className="text-xs font-semibold text-amber-700 dark:text-amber-300 flex items-start gap-1.5">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
                     <span>
                       {fr
-                        ? `DXF exporté trop volumineux pour le navigateur (${formatMegabytes(layerFilter.sizeBytes)}) : choisissez les calques à importer.`
-                        : `Exported DXF too large for the browser (${formatMegabytes(layerFilter.sizeBytes)}): pick the layers to import.`}
+                        ? `DXF volumineux (${formatMegabytes(layerFilter.sizeBytes)}) : choisissez les calques à importer.`
+                        : `Large DXF (${formatMegabytes(layerFilter.sizeBytes)}): pick the layers to import.`}
                     </span>
                   </p>
-                  <p className="text-[10px] studio-ink-muted">
-                    {fr
-                      ? 'Le serveur ne renverra que les entités de ces calques (en-têtes et table des calques inclus ; les blocs porte/INSERT de ces calques sont conservés comme repères). Les autres calques seront ignorés à l’import — purgez le DWG dans AutoCAD (PURGE/AUDIT) pour alléger les exports futurs.'
-                      : 'The server will only return entities from these layers (headers and layer table included; door/INSERT blocks on these layers are kept as markers). Other layers are skipped at import — purge the DWG in AutoCAD (PURGE/AUDIT) to lighten future exports.'}
-                  </p>
-                  <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
-                    {nonEmptyLayers.map((l) => (
+
+                  <label className="flex items-center gap-2 text-[11px] studio-ink cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={stripHeavyEntities}
+                      onChange={(e) => setStripHeavyEntities(e.target.checked)}
+                      disabled={busy}
+                      className="accent-amber-600"
+                    />
+                    <span>
+                      {fr
+                        ? 'Alléger automatiquement (exclure hachures, cotations, 3D, images, wipeouts)'
+                        : 'Auto-lighten (strip hatches, dimensions, 3D solids, images, wipeouts)'}
+                    </span>
+                  </label>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="relative flex-1 min-w-[160px]">
+                      <Search className="w-3.5 h-3.5 studio-ink-muted absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={layerSearch}
+                        onChange={(e) => setLayerSearch(e.target.value)}
+                        placeholder={fr ? 'Filtrer les calques…' : 'Filter layers…'}
+                        className="studio-input w-full pl-7 pr-2 py-1 text-[11px]"
+                        disabled={busy}
+                      />
+                    </div>
+                    <button type="button" onClick={selectEssentialLayers} disabled={busy} className="px-2 py-1 rounded border studio-border studio-surface text-[10.5px] font-medium studio-ink hover:border-amber-500/60 cursor-pointer disabled:opacity-40">
+                      {fr ? 'Essentiels' : 'Essential'}
+                    </button>
+                    <button type="button" onClick={selectAllVisibleLayers} disabled={busy} className="px-2 py-1 rounded border studio-border studio-surface text-[10.5px] font-medium studio-ink hover:border-amber-500/60 cursor-pointer disabled:opacity-40">
+                      {fr ? 'Tout cocher' : 'Select all'}
+                    </button>
+                    <button type="button" onClick={clearAllLayers} disabled={busy} className="px-2 py-1 rounded border studio-border studio-surface text-[10.5px] font-medium studio-ink hover:border-amber-500/60 cursor-pointer disabled:opacity-40">
+                      {fr ? 'Tout décocher' : 'Clear'}
+                    </button>
+                  </div>
+
+                  <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
+                    {sortedLayers.map((l) => (
                       <label key={l.name} className="flex items-center gap-2 text-[11px] studio-ink-2 cursor-pointer hover:bg-slate-500/5 rounded px-1 py-0.5">
                         <input
                           type="checkbox"
@@ -602,35 +740,38 @@ export function ImportDrawingModal({
                           className="accent-sky-600"
                         />
                         <span className="font-mono flex-1 truncate">{l.name}</span>
-                        <span className="studio-ink-muted shrink-0">
-                          {formatMegabytes(l.approxBytes)} · {l.entities.toLocaleString(fr ? 'fr-FR' : 'en-US')} {fr ? 'entités' : 'entities'}
+                        <span className="studio-ink-muted shrink-0 font-mono text-[10px]">
+                          {formatMegabytes(layerWeight(l))} · {l.entities.toLocaleString(fr ? 'fr-FR' : 'en-US')}
                         </span>
                       </label>
                     ))}
                   </div>
-                  {emptyLayerCount > 0 && (
-                    <p className="text-[10px] studio-ink-muted">
-                      {fr ? `+ ${emptyLayerCount} calque(s) sans entité masqué(s)` : `+ ${emptyLayerCount} empty layer(s) hidden`}
-                    </p>
-                  )}
-                  {filteredTooLarge && (
-                    <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
-                      {fr ? 'Sélection trop volumineuse pour le navigateur : décochez des calques (le rendu canvas protège l’affichage, pas l’analyse).' : 'Selection too large for the browser: uncheck some layers.'}
-                    </p>
-                  )}
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="text-[11px] studio-ink-muted">
-                      {fr ? 'DXF filtré estimé' : 'Estimated filtered DXF'} : <span className="font-semibold studio-ink-2">{formatMegabytes(selectedBytes)}</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleFilteredImport}
-                      disabled={busy || layerFilter.selected.size === 0 || filteredTooLarge}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-40 cursor-pointer"
-                    >
-                      {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PlugZap className="w-3.5 h-3.5" />}
-                      {fr ? 'Importer ces calques' : 'Import these layers'}
-                    </button>
+
+                  <div className="space-y-1 pt-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="studio-ink-muted">
+                        {layerFilter.selected.size}/{layerFilter.layers.length} {fr ? 'calques' : 'layers'} ·{' '}
+                        <span className={`font-semibold ${overBudget ? 'text-red-600 dark:text-red-400' : 'studio-ink'}`}>
+                          {formatMegabytes(selectedBytes)}
+                        </span>{' '}
+                        / {formatMegabytes(DXF_FILTERED_LIMIT_BYTES)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleFilteredImport}
+                        disabled={busy || layerFilter.selected.size === 0}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-40 cursor-pointer shrink-0"
+                      >
+                        {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PlugZap className="w-3.5 h-3.5" />}
+                        {fr ? 'Importer ces calques' : 'Import these layers'}
+                      </button>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-500/20 overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${overBudget ? 'bg-red-500' : budgetPct > 75 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                        style={{ width: `${budgetPct}%` }}
+                      />
+                    </div>
                   </div>
                 </div>
               )}

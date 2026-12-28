@@ -46,8 +46,8 @@ GUID_RE = re.compile(r"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-
 HEX_HANDLE_RE = re.compile(r"^[0-9A-Fa-f]+$")
 TFM_RE = re.compile(rb"\.NET(?:Framework|CoreApp),Version=v\d+\.\d+(?:\.\d+)?")
 
-DEFAULT_APP_ID = "kjl-automation-studio-bridge"
-DEFAULT_SERVICE_NAME = "KJLAutomationStudioBridge"
+DEFAULT_APP_ID = "kjl-airport-terminal-intel-bridge"
+DEFAULT_SERVICE_NAME = "KjlAirportTerminalIntelBridge"
 DEFAULT_AUTH_HEADER = "X-KJL-Studio-Token"
 DEFAULT_PORT = 5280
 

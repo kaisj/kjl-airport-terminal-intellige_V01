@@ -21,12 +21,22 @@ export interface DxfLayerStat {
   entities: number;
   /** Poids approximatif des entités du calque, en octets (lignes DXF). */
   approxBytes: number;
+  /** Poids approximatif hors entités lourdes non géométriques (hachures, 3D, images, cotations). */
+  compactBytes?: number;
+  /** Nombre d'entités lourdes présentes sur ce calque. */
+  heavyEntities?: number;
 }
 
 export interface DxfStreamInspection {
   /** Tous les calques vus (TABLES LAYER + ENTITIES), triés par nom. */
   layers: DxfLayerStat[];
   totalEntities: number;
+  totalHeavyEntities?: number;
+}
+
+export interface DxfFilterOptions {
+  /** Types d'entités DXF (code 0, majuscules) à exclure même sur les calques conservés. */
+  excludeEntityTypes?: ReadonlySet<string>;
 }
 
 interface DxfPair {
@@ -35,6 +45,30 @@ interface DxfPair {
 }
 
 const KEPT_SECTIONS = new Set(['HEADER', 'TABLES', 'ENTITIES']);
+
+/**
+ * Entités DXF volumineuses non nécessaires à la détection des zones/contours/portes
+ * dans les grands plans aéroportuaires (souvent 60 % à 90 % du poids ASCII).
+ */
+export const HEAVY_NON_ZONE_ENTITY_TYPES: ReadonlySet<string> = new Set([
+  'HATCH',
+  'SOLID',
+  '3DSOLID',
+  'BODY',
+  'REGION',
+  'SURFACE',
+  'MESH',
+  'WIPEOUT',
+  'IMAGE',
+  'OLE2FRAME',
+  'DIMENSION',
+  'LEADER',
+  'MULTILEADER',
+  'RAY',
+  'XLINE',
+  'VIEWPORT',
+  'ATTDEF',
+]);
 
 /**
  * Transforme un flux de lignes DXF en flux de paires (code, valeur).
@@ -73,7 +107,7 @@ export async function inspectDxfStream(lines: AsyncIterable<string>): Promise<Dx
   const ensure = (name: string): DxfLayerStat => {
     let stat = layers.get(name);
     if (!stat) {
-      stat = { name, entities: 0, approxBytes: 0 };
+      stat = { name, entities: 0, approxBytes: 0, compactBytes: 0, heavyEntities: 0 };
       layers.set(name, stat);
     }
     return stat;
@@ -82,14 +116,21 @@ export async function inspectDxfStream(lines: AsyncIterable<string>): Promise<Dx
   let section = '';
   let expectingSectionName = false;
   let inTablesLayer = false;
-  let current: { layer: string; bytes: number } | null = null;
+  let current: { layer: string; type: string; bytes: number } | null = null;
   let totalEntities = 0;
+  let totalHeavyEntities = 0;
 
   const flushCurrent = () => {
     if (!current) return;
     const stat = ensure(current.layer);
     stat.entities += 1;
     stat.approxBytes += current.bytes;
+    if (HEAVY_NON_ZONE_ENTITY_TYPES.has(current.type)) {
+      stat.heavyEntities = (stat.heavyEntities ?? 0) + 1;
+      totalHeavyEntities += 1;
+    } else {
+      stat.compactBytes = (stat.compactBytes ?? 0) + current.bytes;
+    }
     totalEntities += 1;
     current = null;
   };
@@ -113,8 +154,8 @@ export async function inspectDxfStream(lines: AsyncIterable<string>): Promise<Dx
       continue;
     }
 
-    if (section === 'TABLES' && pair.code === 0 && value === 'LAYER') {
-      inTablesLayer = true;
+    if (section === 'TABLES' && pair.code === 0) {
+      inTablesLayer = value === 'LAYER';
       continue;
     }
     if (section === 'TABLES' && inTablesLayer && pair.code === 2) {
@@ -133,7 +174,7 @@ export async function inspectDxfStream(lines: AsyncIterable<string>): Promise<Dx
         continue;
       }
       flushCurrent();
-      current = { layer: '0', bytes: pairBytes(pair) };
+      current = { layer: '0', type: value.toUpperCase(), bytes: pairBytes(pair) };
       continue;
     }
     if (!current) continue;
@@ -145,6 +186,7 @@ export async function inspectDxfStream(lines: AsyncIterable<string>): Promise<Dx
   return {
     layers: [...layers.values()].sort((a, b) => a.name.localeCompare(b.name)),
     totalEntities,
+    totalHeavyEntities,
   };
 }
 
@@ -161,19 +203,27 @@ function pairLines(pair: DxfPair): string {
 export async function* filterDxfStream(
   lines: AsyncIterable<string>,
   keepLayers: ReadonlySet<string>,
+  options?: DxfFilterOptions,
 ): AsyncGenerator<string> {
+  const excludedTypes = options?.excludeEntityTypes;
   let section = '';
   let expectingSectionName = false;
   let pendingSectionPair: DxfPair | null = null;
   let entityBuffer: DxfPair[] | null = null;
   let entityLayer = '0';
+  let entityType = '';
 
   const flushEntity = function* (): Generator<string> {
-    if (entityBuffer && keepLayers.has(entityLayer)) {
+    if (
+      entityBuffer &&
+      keepLayers.has(entityLayer) &&
+      !(excludedTypes && excludedTypes.has(entityType))
+    ) {
       for (const pair of entityBuffer) yield pairLines(pair);
     }
     entityBuffer = null;
     entityLayer = '0';
+    entityType = '';
   };
 
   for await (const pair of pairStream(lines)) {
@@ -219,6 +269,7 @@ export async function* filterDxfStream(
         yield* flushEntity();
         entityBuffer = [pair];
         entityLayer = '0';
+        entityType = value.toUpperCase();
         continue;
       }
       if (entityBuffer) {
@@ -240,9 +291,10 @@ export async function* filterDxfStream(
 export async function collectFilteredDxf(
   lines: AsyncIterable<string>,
   keepLayers: ReadonlySet<string>,
+  options?: DxfFilterOptions,
 ): Promise<string> {
   const chunks: string[] = [];
-  for await (const chunk of filterDxfStream(lines, keepLayers)) {
+  for await (const chunk of filterDxfStream(lines, keepLayers, options)) {
     chunks.push(chunk);
   }
   return chunks.join('');
