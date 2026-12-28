@@ -95,6 +95,7 @@ géométrie, et sa **largeur reste inconnue tant qu’elle n’est pas déclaré
 | Nœud **DOOR** sur la frontière | 0,80 | `DOOR` |
 | **Segment** de circulation franchissant la frontière | 0,70 | `PASSAGE` (ou `VEHICLE_GATE` si modes véhicule) |
 | **Flux tracé** franchissant la frontière | 0,60 | `PASSAGE` (`BAGGAGE_PASS` si flux GOODS) |
+| **Bloc CAD porte** (`INSERT` nommé Door/Porte…) accroché à la frontière (tol. 2 m) | 0,70–0,92 | `DOOR` / `AIRLOCK_SAS` / `VEHICLE_GATE` selon le nom |
 
 Règles de fusion :
 - deux preuves à **moins de 1 m** sur la même paire de zones = **une seule**
@@ -102,7 +103,44 @@ Règles de fusion :
 - si une preuve checkpoint fusionne avec un franchissement, le résultat est
   promu **`SECURITY_CHECKPOINT` contrôlé** (confiance ≥ 0,88) ;
 - la largeur déclarée du segment (si renseignée) est reprise ; sinon la
-  largeur reste **non renseignée**.
+  largeur reste **non renseignée** ;
+- une ouverture **manuelle** ou **CAD** déjà enregistrée « couvre » toute
+  candidate détectée à moins de 1 m sur la même paire (aucun doublon).
+
+### 4.1 bis Blocs CAD « porte » détectés à l’import (gagnez du temps)
+
+À l’import DXF (ou DWG via le Bridge), les blocs **INSERT** sont conservés
+comme repères `BlockReference` nommés (point d’insertion, échelle, rotation,
+calque). Si le nom du bloc évoque une porte, TopoTwin en fait automatiquement
+une ouverture candidate dès que le bloc est à moins de **2 m** d’une frontière
+partagée :
+
+- **Mots-clés reconnus** (FR/EN, camelCase inclus) : `door`, `doors`, `porte`,
+  `portes`, `PorteCoupeFeu`, `DoorDoubleFlushPanel`… ; un bloc `sas`/`airlock`
+  est aussi une ouverture ; `vehicle`/`shutter`/`garage` → portail véhicule.
+  Les fenêtres et le mobilier ne sont **jamais** classés portes.
+- **Dimensions lues dans le nom** : `2400x2400` (mm), `90x210` (cm),
+  `36x80` (pouces)… — l’unité est déduite automatiquement (plage plausible
+  d’une porte). Exemple réel :
+  `BHY-Door-Double Flush Panel - …_2400x2400_…` → porte double, **2,40 m**.
+- **Repli géométrie** : sans dimensions dans le nom, la largeur peut venir de
+  l’emprise du bloc (plage plausibilité 0,40–6 m), marquée « estimée ».
+- La largeur reste une **estimation étiquetée** (source du bloc), révisable
+  dans l’inspecteur ; elle n’est jamais présentée comme mesurée.
+- Ces candidates se fusionnent avec les autres preuves (< 1 m, même paire) et
+  s’enregistrent via le même bouton **Rapports** — ou sont **dédupliquées**
+  si vous les avez déjà posées à la main.
+
+### 4.1 ter Création manuelle au clic
+
+Bouton **« Ouverture »** (barre d’outils du plan, icône porte) : l’outil
+s’active et force la symbologie **Couverture TopoTwin**. Cliquez ensuite
+**directement sur une frontière partagée** (trait turquoise) : une ouverture
+`OP-NN` est créée **exactement à l’endroit cliqué** (accrochée au segment),
+sélectionnée dans l’inspecteur pour renseigner sa largeur libre. Cliquez
+d’autres frontières pour continuer ; **Sélection** pour arrêter. Si une
+ouverture existe déjà à moins de 1 m, elle est simplement sélectionnée
+(aucun doublon). Largeur initiale : **non renseignée** (pas d’invention).
 
 ### 4.2 Workflow complet (détecter → enregistrer → éditer)
 
@@ -256,7 +294,7 @@ voyagent dans l’export JSON v2 et l’autosauvegarde navigateur.
 | Fichier | Rôle |
 |---|---|
 | `src/engines/topoTwinEngine.ts` | Géométrie exacte : intersections, frontières, distances, traversées, rapport de couverture |
-| `src/engines/openingEngine.ts` | Détection des ouvertures, enregistrement, contrôle de placement |
+| `src/engines/openingEngine (détection CAD blocs porte + création manuelle).ts` | Détection des ouvertures, enregistrement, contrôle de placement |
 | `src/engines/validationEngine.ts` | Alertes `OVERLAPPING_ZONES` + 4 alertes Opening |
 | `src/engines/circulationEngine.ts` | Traversées interdites exactes (sous-segments) |
 | `src/engines/zoneIntelligenceEngine.ts` | Adjacence des zones sur contours réels |

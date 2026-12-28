@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   deriveDxfExportPath,
   drawingExtension,
+  DWG_EXPORT_TIMEOUT_MS,
+  DWG_OPEN_TIMEOUT_MS,
+  fetchFilteredExportedDxfContent,
+  formatMegabytes,
   importDrawingViaBridge,
   isSimulatedBridgeData,
   validateWindowsDrawingPath,
@@ -19,12 +23,13 @@ interface RecordedCall {
   path: string;
   body: unknown;
   port?: number;
+  timeoutMs?: number;
 }
 
 function fakeBridge(handler: (path: string) => BridgeProxyResult) {
   const calls: RecordedCall[] = [];
-  const callBridge: BridgeCallFn = async (method, path, body, port) => {
-    calls.push({ method, path, body, port });
+  const callBridge: BridgeCallFn = async (method, path, body, port, timeoutMs) => {
+    calls.push({ method, path, body, port, timeoutMs });
     return handler(path);
   };
   return { calls, callBridge };
@@ -166,5 +171,106 @@ describe('importDrawingViaBridge (document/open + export-dxf/DxfOut)', () => {
     expect(result.ok).toBe(false);
     expect(result.code).toBe('INVALID_PATH');
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('drawingImport — gros DWG (DXF volumineux)', () => {
+  it('passes minute-scale timeouts to document/open (5 min) and export-dxf (15 min)', async () => {
+    const { calls, callBridge } = fakeBridge((path) => {
+      if (path.includes('document/open')) return proxyResult({ ok: true });
+      if (path.includes('export-dxf')) {
+        return proxyResult({ ok: true, exported: true, path: DXF_OUT, sizeBytes: 287 * 1024 * 1024 });
+      }
+      return proxyResult({ ok: true });
+    });
+    const result = await importDrawingViaBridge({
+      dwgPath: DWG,
+      callBridge,
+      fetchExportedDxf: async () => ({ ok: true, fileName: 'Terminal_T1.kjl-import.dxf', content: '0\nEOF\n' }),
+    });
+    expect(result.ok).toBe(true);
+    const openCall = calls.find((c) => c.path.includes('document/open'));
+    const exportCall = calls.find((c) => c.path.includes('export-dxf'));
+    expect(openCall?.timeoutMs).toBe(DWG_OPEN_TIMEOUT_MS);
+    expect(DWG_OPEN_TIMEOUT_MS).toBe(300000);
+    expect(exportCall?.timeoutMs).toBe(DWG_EXPORT_TIMEOUT_MS);
+    expect(DWG_EXPORT_TIMEOUT_MS).toBe(900000);
+    // La taille du DXF exporté (plusieurs centaines de Mo) est annoncée dans l'étape.
+    const exportStep = result.steps.find((s) => s.id === 'export-dxf');
+    expect(exportStep?.detail).toContain('287 Mo');
+  });
+
+  it('maps an honest proxy timeout to code TIMEOUT instead of a misleading offline error', async () => {
+    const { callBridge } = fakeBridge((path) => {
+      if (path.includes('document/open')) {
+        return proxyResult(
+          { ok: false, timeout: true, error: 'Le Bridge n\u2019a pas répondu dans les délais côté serveur (300 s)' },
+          false,
+        );
+      }
+      return proxyResult({ ok: true });
+    });
+    const result = await importDrawingViaBridge({ dwgPath: DWG, callBridge });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('TIMEOUT');
+    expect(result.error).toContain('délais');
+  });
+
+  it('returns NEEDS_LAYER_FILTER with server-inspected layers when the exported DXF is huge', async () => {
+    const { callBridge } = fakeBridge((path) => {
+      if (path.includes('export-dxf')) return proxyResult({ ok: true, exported: true, path: DXF_OUT, sizeBytes: 300 * 1024 * 1024 });
+      return proxyResult({ ok: true });
+    });
+    const result = await importDrawingViaBridge({
+      dwgPath: DWG,
+      callBridge,
+      fetchExportedDxf: async () => ({
+        ok: true,
+        tooLarge: true,
+        sizeBytes: 300 * 1024 * 1024,
+        layers: [
+          { name: 'A-PLAN', entities: 120000, approxBytes: 200 * 1024 * 1024 },
+          { name: '0', entities: 5, approxBytes: 1000 },
+        ],
+      }),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('NEEDS_LAYER_FILTER');
+    expect(result.dxfPath).toBe(DXF_OUT);
+    expect(result.layers?.map((l) => l.name)).toEqual(['A-PLAN', '0']);
+    const readStep = result.steps.find((s) => s.id === 'read-dxf');
+    expect(readStep?.status).toBe('done');
+    expect(readStep?.detail).toContain('300 Mo');
+  });
+
+  it('formats megabyte sizes readably', () => {
+    expect(formatMegabytes(300 * 1024 * 1024)).toBe('300 Mo');
+    expect(formatMegabytes(Math.round(3.5 * 1024 * 1024))).toBe('3,5 Mo');
+    expect(formatMegabytes(512 * 1024)).toBe('0,5 Mo');
+    expect(formatMegabytes(Number.NaN)).toBe('');
+  });
+
+  it('fetchFilteredExportedDxfContent posts the chosen layers to the filtered endpoint', async () => {
+    const originalFetch = globalThis.fetch;
+    let capturedUrl = '';
+    let capturedBody: unknown = null;
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      capturedUrl = String(url);
+      capturedBody = JSON.parse(String(init?.body ?? '{}'));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, fileName: 'x.kjl-import.dxf', sizeBytes: 42, content: '0\nEOF\n' }),
+      };
+    }) as typeof fetch;
+    try {
+      const res = await fetchFilteredExportedDxfContent('C:\\x.kjl-import.dxf', ['A-PLAN']);
+      expect(res.ok).toBe(true);
+      expect(res.content).toContain('EOF');
+      expect(capturedUrl).toContain('/api/bridge/drawing-content/filtered');
+      expect(capturedBody).toEqual({ path: 'C:\\x.kjl-import.dxf', layers: ['A-PLAN'] });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

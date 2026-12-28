@@ -301,6 +301,7 @@ export type OpeningSource =
   | 'CIRCULATION_CROSSING'
   | 'CHECKPOINT_NODE'
   | 'FLOW_LINE_CROSSING'
+  | 'CAD_BLOCK'
   | 'SHARED_BOUNDARY'
   | 'MANUAL';
 

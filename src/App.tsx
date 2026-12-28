@@ -65,7 +65,7 @@ import {
   logicalSplitZone,
   suggestCategoryId,
 } from './engines/zoneIntelligenceEngine';
-import { detectOpenings, registerDetectedOpenings } from './engines/openingEngine';
+import { createManualOpening, detectOpenings, findStoredOpeningNear, registerDetectedOpenings, type ManualOpeningInput } from './engines/openingEngine';
 import type { Opening } from './schema/types';
 import { DxfImportWizardModal } from './components/DxfImportWizardModal';
 import { ImportDrawingModal, type PrefilledDrawingFile } from './components/ImportDrawingModal';
@@ -594,6 +594,32 @@ export default function App() {
           ];
       return { ...prev, progressRecords };
     });
+  };
+
+  /** TopoTwin : création manuelle d'une ouverture au clic sur une frontière partagée. */
+  const handleCreateOpening = (input: ManualOpeningInput) => {
+    const existing = findStoredOpeningNear(project, input, 1.0);
+    if (existing) {
+      setSelectedTargets([{ kind: 'OPENING', id: existing.id }]);
+      setUi((u) => ({ ...u, rightDrawerOpen: true }));
+      showToast(
+        ui.language === 'fr'
+          ? `Une ouverture existe déjà à cet endroit (${existing.code}) — sélectionnée dans l'inspecteur.`
+          : `An opening already exists here (${existing.code}) — selected in the inspector.`,
+        'info'
+      );
+      return;
+    }
+    const opening = createManualOpening(project, input);
+    commitProject((prev) => ({ ...prev, openings: [...(prev.openings ?? []), opening] }));
+    setSelectedTargets([{ kind: 'OPENING', id: opening.id }]);
+    setUi((u) => ({ ...u, rightDrawerOpen: true }));
+    showToast(
+      ui.language === 'fr'
+        ? `${opening.code} créée sur la frontière — renseignez sa largeur libre dans l'inspecteur. Cliquez une autre frontière pour continuer, ou l'outil Sélection pour arrêter.`
+        : `${opening.code} created on the boundary — set its clear width in the inspector. Click another boundary to continue, or the Select tool to stop.`,
+      'success'
+    );
   };
 
   const handleUpdateOpening = (id: string, patch: Partial<Opening>) => {
@@ -1505,6 +1531,7 @@ export default function App() {
               onSelect={handleSelectTarget}
               onSelectMany={handleSelectManyTargets}
               mouseMoveEnabled={ui.mouseMoveEnabled}
+              onCreateOpening={handleCreateOpening}
               snapSettings={ui.snap}
               onChangeSnapSettings={(next) => setUi((u) => ({ ...u, snap: next }))}
               onJumpToLevel={setActiveLevelId}

@@ -3474,16 +3474,24 @@ namespace KJL.AutomationStudio.Bridge.Services
                 };
             }
 
+            var stopwatch = Stopwatch.StartNew();
             using (doc.LockDocument())
             {
                 EnsureOperationActive();
                 doc.Database.DxfOut(outPath, 16, DwgVersion.Current);
             }
+            stopwatch.Stop();
+
+            // sizeBytes/elapsedMs : le DXF d'un gros DWG peut faire plusieurs
+            // centaines de Mo — l'UI l'annonce clairement avant la lecture.
+            long sizeBytes = 0;
+            try { sizeBytes = new FileInfo(outPath).Length; } catch { sizeBytes = 0; }
 
             return new Dictionary<string, object>
             {
                 { "ok", true }, { "simulated", false }, { "simulation", false },
-                { "exported", true }, { "path", outPath }
+                { "exported", true }, { "path", outPath },
+                { "sizeBytes", sizeBytes }, { "elapsedMs", stopwatch.ElapsedMilliseconds }
             };
         }
 
