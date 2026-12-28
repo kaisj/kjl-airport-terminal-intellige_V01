@@ -333,4 +333,68 @@ describe('dxfParser gros fichiers (async + plafonds de dépliage)', () => {
     expect(hSpline.bbox.maxY).toBeCloseTo(110, 6);
     expect(hSpline.areaMeters2).toBeCloseTo(100, 6);
   });
+
+  it('reads standard-polyline HATCH boundaries closed by code 72 only (writer variants)', () => {
+    // Frontière standard (92 bit 2) sans code 73 : fermeture portée par 72
+    // seul (writers non conformes) → la boucle reste fermée, zone créée.
+    // Quand 73 est présent, il fait foi (72 = « has bulges » en standard).
+    const dxf = [
+      '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '6', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      '0', 'HATCH', '5', 'H72', '8', 'A-ZONING',
+      '91', '1', '92', '34', '72', '1', '93', '4',
+      '10', '0', '20', '0',
+      '10', '20', '20', '0',
+      '10', '20', '20', '10',
+      '10', '0', '20', '10',
+      '2', 'SOLID',
+      '0', 'ENDSEC', '0', 'EOF',
+    ].join('\n');
+    const res = importDxfFile(dxf, 'hatch72.dxf', OPTS);
+    expect(res.candidateZoneGeomIds).toHaveLength(1);
+    expect(res.geometries.find((g) => g.dwgHandle === 'H72-h0')?.isClosed).toBe(true);
+  });
+
+  it('deduplicates inset HATCH loops against same-room contours but keeps nested distinct rooms', () => {
+    const hatchRect = (handle: string, layer: string, x0: number, y0: number, w: number, h: number) => [
+      '0', 'HATCH', '5', handle, '8', layer,
+      '91', '1', '92', '33', '72', '1', '93', '4',
+      '10', String(x0), '20', String(y0),
+      '10', String(x0 + w), '20', String(y0),
+      '10', String(x0 + w), '20', String(y0 + h),
+      '10', String(x0), '20', String(y0 + h),
+      '2', 'SOLID',
+    ];
+    const polyRect = (handle: string, layer: string, x0: number, y0: number, w: number, h: number) => [
+      '0', 'LWPOLYLINE', '5', handle, '8', layer, '70', '1',
+      '10', String(x0), '20', String(y0),
+      '10', String(x0 + w), '20', String(y0),
+      '10', String(x0 + w), '20', String(y0 + h),
+      '10', String(x0), '20', String(y0 + h),
+    ];
+
+    const dxf = [
+      '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '6', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      // Même pièce : contour 20x10 + hachure inset (19,2x9,2 centrée) → 1 zone.
+      ...polyRect('P_ROOM', 'A-WALL', 0, 0, 20, 10),
+      ...hatchRect('H_INSET', 'A-HATCHL', 0.4, 0.4, 19.2, 9.2),
+      // Pièce distincte imbriquée : grand hall contouré + petite hachure → 2 zones.
+      ...polyRect('P_HALL', 'A-WALL', 100, 0, 60, 40),
+      ...hatchRect('H_SMALL', 'A-HATCHL', 120, 10, 8, 8),
+      '0', 'ENDSEC', '0', 'EOF',
+    ].join('\n');
+
+    const res = importDxfFile(dxf, 'inset-zones.dxf', OPTS);
+    const byId = new Map(res.geometries.map((g) => [g.id, g]));
+    const keptHandles = res.candidateZoneGeomIds
+      .map((id) => byId.get(id)?.dwgHandle)
+      .filter((h): h is string => Boolean(h));
+
+    expect(keptHandles).toHaveLength(3);
+    expect(keptHandles).toContain('P_ROOM');
+    expect(keptHandles).not.toContain('H_INSET-h0');
+    expect(keptHandles).toContain('P_HALL');
+    expect(keptHandles).toContain('H_SMALL-h0');
+  });
 });
