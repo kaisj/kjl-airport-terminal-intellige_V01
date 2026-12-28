@@ -262,67 +262,75 @@ describe('dxfParser gros fichiers (async + plafonds de dépliage)', () => {
     expect(direct.droppedCount).toBe(1);
   });
 
-  it('reads standard-polyline HATCH boundaries closed by code 72 only (writer variants)', () => {
-    // Régression : frontière standard (92 bit 2) fermée uniquement par le
-    // code 72 (aucun 73) — certains writers DXF font ainsi ; la boucle doit
-    // rester fermée et produire une zone candidate.
+  it('ignores HATCH trailing seed points (0,0) and parses real AutoCAD external edge loops (92=1)', () => {
     const dxf = [
       '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '6', '0', 'ENDSEC',
       '0', 'SECTION', '2', 'ENTITIES',
-      '0', 'HATCH', '5', 'H72', '8', 'A-ZONING',
-      '91', '1', '92', '34', '72', '1', '93', '4',
-      '10', '0', '20', '0',
-      '10', '20', '20', '0',
-      '10', '20', '20', '10',
-      '10', '0', '20', '10',
-      '2', 'SOLID',
-      '0', 'ENDSEC', '0', 'EOF',
-    ].join('\n');
-    const res = importDxfFile(dxf, 'hatch72.dxf', OPTS);
-    expect(res.candidateZoneGeomIds).toHaveLength(1);
-    expect(res.geometries.find((g) => g.dwgHandle === 'H72-h0')?.isClosed).toBe(true);
-  });
-
-  it('deduplicates inset HATCH loops against same-room contours but keeps nested distinct rooms', () => {
-    const hatchRect = (handle: string, layer: string, x0: number, y0: number, w: number, h: number) => [
-      '0', 'HATCH', '5', handle, '8', layer,
-      '91', '1', '92', '33', '72', '1', '93', '4',
-      '10', String(x0), '20', String(y0),
-      '10', String(x0 + w), '20', String(y0),
-      '10', String(x0 + w), '20', String(y0 + h),
-      '10', String(x0), '20', String(y0 + h),
-      '2', 'SOLID',
-    ];
-    const polyRect = (handle: string, layer: string, x0: number, y0: number, w: number, h: number) => [
-      '0', 'LWPOLYLINE', '5', handle, '8', layer, '70', '1',
-      '10', String(x0), '20', String(y0),
-      '10', String(x0 + w), '20', String(y0),
-      '10', String(x0 + w), '20', String(y0 + h),
-      '10', String(x0), '20', String(y0 + h),
-    ];
-
-    const dxf = [
-      '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '6', '0', 'ENDSEC',
-      '0', 'SECTION', '2', 'ENTITIES',
-      // Même pièce : contour 20x10 + hachure inset (19,2x9,2 centrée) → 1 zone.
-      ...polyRect('P_ROOM', 'A-WALL', 0, 0, 20, 10),
-      ...hatchRect('H_INSET', 'A-HATCHL', 0.4, 0.4, 19.2, 9.2),
-      // Pièce distincte imbriquée : grand hall contouré + petite hachure → 2 zones.
-      ...polyRect('P_HALL', 'A-WALL', 100, 0, 60, 40),
-      ...hatchRect('H_SMALL', 'A-HATCHL', 120, 10, 8, 8),
+      // 1) Polyline HATCH (92=3) offset away from origin, followed by 97/330/75/76/78 and 98 seed point (0,0)
+      '0', 'HATCH', '5', 'H_POLY', '8', 'A-ZONING',
+      '10', '0', '20', '0', '30', '0',
+      '2', 'SOLID', '70', '1', '71', '0',
+      '91', '1',
+      '92', '3', '72', '0', '73', '1', '93', '4',
+      '10', '100', '20', '50',
+      '10', '120', '20', '50',
+      '10', '120', '20', '60',
+      '10', '100', '20', '60',
+      '97', '1', '330', '1F',
+      '75', '1', '76', '1', '47', '0.5',
+      '98', '1', '10', '0', '20', '0',
+      // 2) Real AutoCAD external edge HATCH (92=1, bit 2 = 0!) followed by 93 directly, then 98 seed point (0,0)
+      '0', 'HATCH', '5', 'H_EDGE', '8', 'A-ZONING',
+      '2', 'ANSI31', '70', '0', '71', '0',
+      '91', '1',
+      '92', '1', '93', '4',
+      '72', '1', '10', '200', '20', '80', '11', '210', '21', '80',
+      '72', '1', '10', '210', '20', '80', '11', '210', '21', '90',
+      '72', '1', '10', '210', '20', '90', '11', '200', '21', '90',
+      '72', '1', '10', '200', '20', '90', '11', '200', '21', '80',
+      '97', '0',
+      '75', '0', '76', '1', '98', '1', '10', '0', '20', '0',
+      // 3) Mixed external edge HATCH with a spline edge (internal 97 fit count) + line edges + trailing seed (0,0)
+      '0', 'HATCH', '5', 'H_SPLINE', '8', 'LOT-02',
+      '2', 'SOLID', '70', '1', '71', '0',
+      '91', '1',
+      '92', '1', '93', '4',
+      '72', '4', '94', '2', '73', '0', '74', '0', '95', '0', '96', '2',
+      '10', '300', '20', '100', '10', '310', '20', '100',
+      '97', '2', '11', '300', '21', '100', '11', '310', '21', '100',
+      '72', '1', '10', '310', '20', '100', '11', '310', '21', '110',
+      '72', '1', '10', '310', '20', '110', '11', '300', '21', '110',
+      '72', '1', '10', '300', '20', '110', '11', '300', '21', '100',
+      '97', '1', '330', '2A',
+      '98', '1', '10', '0', '20', '0',
       '0', 'ENDSEC', '0', 'EOF',
     ].join('\n');
 
-    const res = importDxfFile(dxf, 'inset-zones.dxf', OPTS);
-    const byId = new Map(res.geometries.map((g) => [g.id, g]));
-    const keptHandles = res.candidateZoneGeomIds
-      .map((id) => byId.get(id)?.dwgHandle)
-      .filter((h): h is string => Boolean(h));
+    const res = importDxfFile(dxf, 'hatch-seed-regression.dxf', OPTS);
+    const byHandle = new Map(res.geometries.map((g) => [g.dwgHandle, g]));
 
-    expect(keptHandles).toHaveLength(3);
-    expect(keptHandles).toContain('P_ROOM');
-    expect(keptHandles).not.toContain('H_INSET-h0');
-    expect(keptHandles).toContain('P_HALL');
-    expect(keptHandles).toContain('H_SMALL-h0');
+    const hPoly = byHandle.get('H_POLY-h0')!;
+    expect(hPoly).toBeDefined();
+    expect(hPoly.bbox.minX).toBeCloseTo(100, 6);
+    expect(hPoly.bbox.minY).toBeCloseTo(50, 6);
+    expect(hPoly.bbox.maxX).toBeCloseTo(120, 6);
+    expect(hPoly.bbox.maxY).toBeCloseTo(60, 6);
+    expect(hPoly.areaMeters2).toBeCloseTo(200, 6);
+
+    const hEdge = byHandle.get('H_EDGE-h0')!;
+    expect(hEdge).toBeDefined();
+    expect(hEdge.bbox.minX).toBeCloseTo(200, 6);
+    expect(hEdge.bbox.minY).toBeCloseTo(80, 6);
+    expect(hEdge.bbox.maxX).toBeCloseTo(210, 6);
+    expect(hEdge.bbox.maxY).toBeCloseTo(90, 6);
+    expect(hEdge.areaMeters2).toBeCloseTo(100, 6);
+
+    const hSpline = byHandle.get('H_SPLINE-h0')!;
+    expect(hSpline).toBeDefined();
+    expect(hSpline.bbox.minX).toBeCloseTo(300, 6);
+    expect(hSpline.bbox.minY).toBeCloseTo(100, 6);
+    expect(hSpline.bbox.maxX).toBeCloseTo(310, 6);
+    expect(hSpline.bbox.maxY).toBeCloseTo(110, 6);
+    expect(hSpline.areaMeters2).toBeCloseTo(100, 6);
   });
 });

@@ -290,15 +290,19 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
         if (last && Math.abs(last.x - pt.x) < 1e-9 && Math.abs(last.y - pt.y) < 1e-9) return;
         pts.push(pt);
       };
+      const isTrailingHatchCode = (code: number) =>
+        code === 0 || code === 2 || code === 47 || code === 75 || code === 76 || code === 78 || code === 92 || code === 98 || code === 450;
+      const atPathBoundary = () =>
+        cur.eof || isTrailingHatchCode(cur.code) || cur.code === 97;
       const skipEdgeBody = () => {
-        while (!cur.eof && cur.code !== 0) {
-          if (cur.code === 92) break;
+        while (!cur.eof && !atPathBoundary()) {
           const np = cur.nextPair;
-          if (cur.code === 72 && (np?.code === 10 || np?.code === 11)) break;
+          if (cur.code === 72 && (np?.code === 10 || np?.code === 11 || np?.code === 94)) break;
           cur.advance();
         }
       };
-      const atPathBoundary = () => cur.eof || cur.code === 0 || cur.code === 92 || cur.code === 2;
+      let expectedPaths = 0;
+      let pathsRead = 0;
       while (!cur.eof && cur.code !== 0) {
         const c = cur.code;
         const v = cur.value;
@@ -310,75 +314,198 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
         else if (c === 210) { extX = num(v); cur.advance(); }
         else if (c === 220) { extY = num(v); cur.advance(); }
         else if (c === 230) { extZ = num(v); cur.advance(); }
-        else if (c === 92) {
+        else if (c === 91) { expectedPaths = parseInt(v, 10) || 0; cur.advance(); }
+        else if (c === 92 && (expectedPaths === 0 || pathsRead < expectedPaths)) {
+          pathsRead += 1;
           const pathType = parseInt(v, 10) || 0;
           cur.advance();
-          if ((pathType & 2) === 2 || (pathType & 1) === 1) {
+          const isStandardPolyline = (pathType & 2) === 2;
+          // Legacy synthetic DXF files sometimes emit 92=1 followed immediately by 72/73 before 93
+          // for a polyline loop; real AutoCAD external edge loops emit 92=1 followed directly by 93.
+          const isLegacyPolyline =
+            !isStandardPolyline &&
+            (pathType & 1) === 1 &&
+            (cur.code === 72 || cur.code === 73);
+          if (isStandardPolyline || isLegacyPolyline) {
             let closed = false;
+            let vertexCount = 0;
+            let hasBulge = true;
             const pts: CadVertex[] = [];
             while (!atPathBoundary()) {
               const cc = cur.code;
-              // Fermeture : 72 (frontière polyline) ou 73 (standard polyline).
-              // Les writers DXF varient — certains n'écrivent que 72 même en
-              // frontière standard : accepter l'un OU l'autre (régression
-              // introduite en durcissant ce contrôle : frontières lues
-              // ouvertes → aucune zone candidate).
-              if ((cc === 72 || cc === 73) && parseInt(cur.value, 10) === 1) closed = true;
-              else if (cc === 10) pts.push({ x: num(cur.value), y: 0, bulge: 0 });
-              else if (cc === 20 && pts.length) pts[pts.length - 1].y = num(cur.value);
-              else if (cc === 42 && pts.length) pts[pts.length - 1].bulge = num(cur.value);
+              if (cc === 93 && vertexCount === 0) {
+                vertexCount = parseInt(cur.value, 10) || 0;
+                cur.advance();
+                continue;
+              }
+              if (isStandardPolyline && cc === 72) {
+                hasBulge = parseInt(cur.value, 10) === 1;
+                cur.advance();
+                continue;
+              }
+              if (isStandardPolyline && cc === 73) {
+                closed = parseInt(cur.value, 10) === 1;
+                cur.advance();
+                continue;
+              }
+              if (isLegacyPolyline && cc === 72) {
+                closed = parseInt(cur.value, 10) === 1;
+                cur.advance();
+                continue;
+              }
+              if (cc === 10) {
+                if (vertexCount > 0 && pts.length >= vertexCount) break;
+                pts.push({ x: num(cur.value), y: 0, bulge: 0 });
+                cur.advance();
+                continue;
+              }
+              if (cc === 20 && pts.length) {
+                pts[pts.length - 1].y = num(cur.value);
+                cur.advance();
+                continue;
+              }
+              if (cc === 42 && pts.length && hasBulge) {
+                pts[pts.length - 1].bulge = num(cur.value);
+                cur.advance();
+                continue;
+              }
+              if (vertexCount > 0 && pts.length >= vertexCount) break;
               cur.advance();
             }
             if (pts.length >= 2) hatchPaths.push({ points: pts, closed });
           } else {
             let edgeCountSeen = false;
+            let edgeCount = 0;
+            let edgesRead = 0;
             const pts: CadVertex[] = [];
-            while (!atPathBoundary()) {
+            while (!atPathBoundary() && (!edgeCountSeen || edgeCount === 0 || edgesRead < edgeCount)) {
               const cc = cur.code;
-              if (cc === 93 && !edgeCountSeen) { edgeCountSeen = true; cur.advance(); continue; }
+              if (cc === 93 && !edgeCountSeen) {
+                edgeCountSeen = true;
+                edgeCount = parseInt(cur.value, 10) || 0;
+                cur.advance();
+                if (edgeCount === 0) break;
+                continue;
+              }
               if (cc !== 72) { cur.advance(); continue; }
               const edgeType = parseInt(cur.value, 10) || 0;
+              edgesRead += 1;
               cur.advance();
               if (edgeType === 1) {
                 let sx = 0, sy = 0, ex = 0, ey = 0;
+                let hasStart = false, hasEnd = false;
                 while (!atPathBoundary() && cur.code !== 72) {
                   const ec = cur.code;
-                  if (ec === 10) sx = num(cur.value);
+                  if (ec === 10) { sx = num(cur.value); hasStart = true; }
                   else if (ec === 20) sy = num(cur.value);
-                  else if (ec === 11) ex = num(cur.value);
+                  else if (ec === 11) { ex = num(cur.value); hasEnd = true; }
                   else if (ec === 21) ey = num(cur.value);
                   cur.advance();
                 }
-                pushPt(pts, { x: sx, y: sy, bulge: 0 });
-                pushPt(pts, { x: ex, y: ey, bulge: 0 });
+                if (hasStart && hasEnd) {
+                  const last = pts[pts.length - 1];
+                  if (last && Math.hypot(last.x - ex, last.y - ey) + 1e-4 < Math.hypot(last.x - sx, last.y - sy)) {
+                    pushPt(pts, { x: ex, y: ey, bulge: 0 });
+                    pushPt(pts, { x: sx, y: sy, bulge: 0 });
+                  } else {
+                    pushPt(pts, { x: sx, y: sy, bulge: 0 });
+                    pushPt(pts, { x: ex, y: ey, bulge: 0 });
+                  }
+                }
               } else if (edgeType === 2) {
                 let cx = 0, cy = 0, r = 0, a0 = 0, a1 = 0, ccw = true;
+                let hasCenter = false, hasCcw73 = false;
                 while (!atPathBoundary() && cur.code !== 72) {
                   const ec = cur.code;
-                  if (ec === 10) cx = num(cur.value);
+                  if (ec === 10) { cx = num(cur.value); hasCenter = true; }
                   else if (ec === 20) cy = num(cur.value);
                   else if (ec === 40) r = num(cur.value);
                   else if (ec === 50) a0 = num(cur.value);
                   else if (ec === 51) a1 = num(cur.value);
-                  else if (ec === 70) ccw = parseInt(cur.value, 10) === 1;
+                  else if (ec === 73) { ccw = parseInt(cur.value, 10) === 1; hasCcw73 = true; }
+                  else if (ec === 70 && !hasCcw73) ccw = parseInt(cur.value, 10) === 1;
                   cur.advance();
                 }
-                let rs = (a0 * Math.PI) / 180;
-                let re = (a1 * Math.PI) / 180;
-                if (ccw) { while (re <= rs) re += Math.PI * 2; }
-                else { while (re >= rs) re -= Math.PI * 2; }
-                const steps = Math.max(2, Math.min(48, Math.ceil(Math.abs(re - rs) / (Math.PI / 12))));
-                for (let k = 0; k <= steps; k++) {
-                  const a = rs + ((re - rs) * k) / steps;
-                  pushPt(pts, { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a), bulge: 0 });
+                if (hasCenter && r > 0 && Number.isFinite(r)) {
+                  let rs = (a0 * Math.PI) / 180;
+                  let re = (a1 * Math.PI) / 180;
+                  const last = pts[pts.length - 1];
+                  if (!ccw && last) {
+                    const dDirect = Math.hypot(last.x - (cx + r * Math.cos(rs)), last.y - (cy + r * Math.sin(rs)));
+                    const dMirror = Math.hypot(last.x - (cx + r * Math.cos(-rs)), last.y - (cy + r * Math.sin(-rs)));
+                    if (dMirror < 1e-2 && dDirect > dMirror * 10) {
+                      rs = -rs;
+                      re = -re;
+                    }
+                  }
+                  if (ccw) { while (re <= rs) re += Math.PI * 2; }
+                  else { while (re >= rs) re -= Math.PI * 2; }
+                  const steps = Math.max(2, Math.min(48, Math.ceil(Math.abs(re - rs) / (Math.PI / 12))));
+                  for (let k = 0; k <= steps; k++) {
+                    const a = rs + ((re - rs) * k) / steps;
+                    pushPt(pts, { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a), bulge: 0 });
+                  }
                 }
-              } else if (edgeType === 5) {
+              } else if (edgeType === 3) {
+                let cx = 0, cy = 0, mx = 0, my = 0, ratio = 1, a0 = 0, a1 = 360, ccw = true;
+                let hasCenter = false;
                 while (!atPathBoundary() && cur.code !== 72) {
                   const ec = cur.code;
-                  if (ec === 10) pts.push({ x: num(cur.value), y: 0, bulge: 0 });
-                  else if (ec === 20 && pts.length) pts[pts.length - 1].y = num(cur.value);
-                  else if (ec === 42 && pts.length) pts[pts.length - 1].bulge = num(cur.value);
+                  if (ec === 10) { cx = num(cur.value); hasCenter = true; }
+                  else if (ec === 20) cy = num(cur.value);
+                  else if (ec === 11) mx = num(cur.value);
+                  else if (ec === 21) my = num(cur.value);
+                  else if (ec === 40) ratio = num(cur.value);
+                  else if (ec === 50) a0 = num(cur.value);
+                  else if (ec === 51) a1 = num(cur.value);
+                  else if (ec === 73) ccw = parseInt(cur.value, 10) === 1;
                   cur.advance();
+                }
+                const rx = Math.hypot(mx, my);
+                if (hasCenter && rx > 0 && ratio > 0) {
+                  const rot = Math.atan2(my, mx);
+                  const cosR = Math.cos(rot), sinR = Math.sin(rot);
+                  let rs = (a0 * Math.PI) / 180;
+                  let re = (a1 * Math.PI) / 180;
+                  if (ccw) { while (re <= rs) re += Math.PI * 2; }
+                  else { while (re >= rs) re -= Math.PI * 2; }
+                  const steps = Math.max(4, Math.min(48, Math.ceil(Math.abs(re - rs) / (Math.PI / 12))));
+                  for (let k = 0; k <= steps; k++) {
+                    const t = rs + ((re - rs) * k) / steps;
+                    const lx = rx * Math.cos(t);
+                    const ly = rx * ratio * Math.sin(t);
+                    pushPt(pts, { x: cx + lx * cosR - ly * sinR, y: cy + lx * sinR + ly * cosR, bulge: 0 });
+                  }
+                }
+              } else if (edgeType === 4) {
+                const ctrlPts: CadVertex[] = [];
+                const fitPts: CadVertex[] = [];
+                let inFit = false;
+                let hasFitX = false;
+                while (!cur.eof && !isTrailingHatchCode(cur.code) && cur.code !== 72) {
+                  const ec = cur.code;
+                  if (ec === 97) {
+                    if (cur.nextPair?.code === 330) break;
+                    inFit = true;
+                    cur.advance();
+                    continue;
+                  }
+                  if (!inFit) {
+                    if (ec === 10) ctrlPts.push({ x: num(cur.value), y: 0, bulge: 0 });
+                    else if (ec === 20 && ctrlPts.length) ctrlPts[ctrlPts.length - 1].y = num(cur.value);
+                  } else {
+                    if (ec === 11) { fitPts.push({ x: num(cur.value), y: 0, bulge: 0 }); hasFitX = true; }
+                    else if (ec === 21 && hasFitX && fitPts.length) { fitPts[fitPts.length - 1].y = num(cur.value); hasFitX = false; }
+                  }
+                  cur.advance();
+                }
+                const splinePts = fitPts.length >= 2 ? fitPts : ctrlPts;
+                if (splinePts.length >= 2) {
+                  const last = pts[pts.length - 1];
+                  const dStart = last ? Math.hypot(last.x - splinePts[0].x, last.y - splinePts[0].y) : 0;
+                  const dEnd = last ? Math.hypot(last.x - splinePts[splinePts.length - 1].x, last.y - splinePts[splinePts.length - 1].y) : Infinity;
+                  const ordered = last && dEnd + 1e-4 < dStart ? [...splinePts].reverse() : splinePts;
+                  for (const sp of ordered) pushPt(pts, sp);
                 }
               } else {
                 skipEdgeBody();
@@ -1341,35 +1468,6 @@ export function isDuplicateZoneGeometry(a: EntityGeometry, b: EntityGeometry): b
 }
 
 /**
- * Vrai si une boucle HATCH et un contour natif décrivent la même pièce :
- * l'un contient l'emprise de l'autre (à tolérance près), centroïdes proches
- * et surfaces comparables (ratio ≥ 0.5). Couvre les hachures « inset »
- * (frontière retirée de l'épaisseur du mur) face à leur contour, dont la
- * surface diffère de plus que la tolérance de isDuplicateZoneGeometry.
- * Le ratio ≥ 0.5 préserve les vraies zones imbriquées (petite pièce
- * hachurée dans un grand hall contouré).
- */
-export function isHatchContourSameRoom(hatch: EntityGeometry, other: EntityGeometry): boolean {
-  if (hatch.levelId !== other.levelId) return false;
-  const hatchArea = hatch.areaMeters2;
-  const otherArea = other.areaMeters2;
-  if (hatchArea < 0.5 || otherArea < 0.5) return false;
-  const minArea = Math.min(hatchArea, otherArea);
-  const maxArea = Math.max(hatchArea, otherArea);
-  if (minArea / maxArea < 0.5) return false;
-  const distTol = Math.max(0.5, 0.08 * Math.sqrt(maxArea));
-  if (Math.hypot(hatch.centroid.x - other.centroid.x, hatch.centroid.y - other.centroid.y) > distTol) return false;
-  const tol = 0.6;
-  const hatchInOther =
-    hatch.bbox.minX >= other.bbox.minX - tol && hatch.bbox.maxX <= other.bbox.maxX + tol &&
-    hatch.bbox.minY >= other.bbox.minY - tol && hatch.bbox.maxY <= other.bbox.maxY + tol;
-  const otherInHatch =
-    other.bbox.minX >= hatch.bbox.minX - tol && other.bbox.maxX <= hatch.bbox.maxX + tol &&
-    other.bbox.minY >= hatch.bbox.minY - tol && other.bbox.maxY <= hatch.bbox.maxY + tol;
-  return hatchInOther || otherInHatch;
-}
-
-/**
  * Élimine les zones candidates en doublon (hachure + contour fermé identique).
  * Priorité : calque de zonage > contour natif (polyligne/cercle) > boucle HATCH.
  */
@@ -1397,8 +1495,6 @@ export function dedupeCandidateZoneGeoms(
   // Regroupement par niveau + tranche de surface logarithmique (évite O(N²)).
   const kept: EntityGeometry[] = [];
   const keptSet = new Set<string>();
-  const keptNative: EntityGeometry[] = [];
-  const keptHatch: EntityGeometry[] = [];
   const buckets = new Map<string, EntityGeometry[]>();
   let droppedCount = 0;
 
@@ -1423,18 +1519,6 @@ export function dedupeCandidateZoneGeoms(
       droppedCount++;
       continue;
     }
-    // Même pièce par contenance : hachure inset face à son contour natif
-    // conservé (ou inverse) — surfaces différentes mais même pièce.
-    const entryIsHatch = Boolean(g.attributes?.HATCH_PATTERN);
-    const coveredBySameRoom = entryIsHatch
-      ? keptNative.some((n) => isHatchContourSameRoom(g, n))
-      : keptHatch.some((h) => isHatchContourSameRoom(h, g));
-    if (coveredBySameRoom) {
-      droppedCount++;
-      continue;
-    }
-    if (entryIsHatch) keptHatch.push(g);
-    else keptNative.push(g);
     kept.push(g);
     keptSet.add(entry.id);
     const key = bucketKey(g.levelId, bi);
