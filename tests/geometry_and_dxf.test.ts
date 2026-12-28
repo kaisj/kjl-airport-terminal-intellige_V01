@@ -173,3 +173,103 @@ describe('dxfParser (multi-level)', () => {
     expect(firstImportedLevelId([], [])).toBeNull();
   });
 });
+
+describe('dxfParser — blocks expansion, hatch boundaries, paper space', () => {
+  // Mètres ($INSUNITS=6). Bloc COL : rectangle 2×1 sur le calque « 0 » + diagonale.
+  // INSERT I1 : position (100,50), rotation 90°, échelle uniforme 2.
+  // INSERT I2 : définition absente (GHOST) → marqueur seul.
+  // HATCH H1 : boucle polyline 10×5 (aire 50) + boucle arêtes (triangle, aire 50).
+  // LINE P1 : espace papier (67=1) → doit être exclu.
+  const dxf = [
+    '0', 'SECTION', '2', 'HEADER',
+    '9', '$INSUNITS', '70', '6',
+    '0', 'ENDSEC',
+    '0', 'SECTION', '2', 'TABLES',
+    '0', 'LAYER', '2', 'WALLS', '62', '1', '70', '0', '370', '50',
+    '0', 'LAYER', '2', 'HATCHES', '62', '3', '70', '0', '370', '25',
+    '0', 'ENDSEC',
+    '0', 'SECTION', '2', 'BLOCKS',
+    '0', 'BLOCK', '8', '0', '2', 'COL', '70', '0', '10', '0', '20', '0',
+    '0', 'LWPOLYLINE', '5', 'B1', '8', '0', '70', '1',
+    '10', '0', '20', '0', '10', '2', '20', '0', '10', '2', '20', '1', '10', '0', '20', '1',
+    '0', 'LINE', '5', 'B2', '8', '0', '10', '0', '20', '0', '11', '2', '21', '1',
+    '0', 'ENDBLK', '8', '0',
+    '0', 'ENDSEC',
+    '0', 'SECTION', '2', 'ENTITIES',
+    '0', 'INSERT', '5', 'I1', '8', 'WALLS', '2', 'COL', '41', '2', '42', '2', '43', '1', '50', '90', '10', '100', '20', '50',
+    '0', 'INSERT', '5', 'I2', '8', 'WALLS', '2', 'GHOST', '10', '0', '20', '0',
+    '0', 'HATCH', '5', 'H1', '8', 'HATCHES', '62', '3', '370', '25', '91', '2',
+    // Boucle 1 : polyline fermée 10×5.
+    '92', '1', '72', '1', '73', '0', '93', '4',
+    '10', '0', '20', '0', '10', '10', '20', '0', '10', '10', '20', '5', '10', '0', '20', '5',
+    // Boucle 2 : arêtes ligne → triangle (20,0)(20,5)(0,0).
+    '92', '0', '93', '2',
+    '72', '1', '10', '20', '20', '0', '11', '20', '21', '5',
+    '72', '1', '10', '20', '20', '5', '11', '0', '21', '0',
+    // Définition du motif (ne doit pas casser la lecture).
+    '2', 'ANSI31', '70', '0', '71', '0',
+    // Entité après la hachure : doit être lue normalement.
+    '0', 'LINE', '5', 'L9', '8', 'WALLS', '10', '0', '20', '30', '11', '5', '21', '35',
+    // Espace papier : exclu de l'import (n'existe pas dans le modèle).
+    '0', 'LINE', '5', 'P1', '8', 'WALLS', '67', '1', '10', '500', '20', '500', '11', '510', '21', '510',
+    '0', 'ENDSEC', '0', 'EOF',
+  ].join('\n');
+
+  const importIt = () => importDxfFile(dxf, 'blocks.dxf', {
+    targetLevelId: 'lvl-0',
+    mode: 'SINGLE_LEVEL',
+    excludedLayers: [],
+    originOffset: { x: 0, y: 0 },
+  });
+
+  it('expands INSERT block definitions into transformed real geometries', () => {
+    const res = importIt();
+    const byHandle = new Map(res.geometries.map((g) => [g.dwgHandle, g]));
+
+    // Marqueur d'origine conservé (détection d'ouvertures), enfants préfixés.
+    expect(byHandle.get('I1')?.entityType).toBe('BlockReference');
+    const rect = byHandle.get('I1#0');
+    const diag = byHandle.get('I1#1');
+    expect(rect).toBeDefined();
+    expect(diag).toBeDefined();
+    // Rectangle local 2×1, rot 90° ×2, translaté (100,50) → bbox [98..100]×[50..54].
+    expect(rect!.bbox.minX).toBeCloseTo(98, 6);
+    expect(rect!.bbox.maxX).toBeCloseTo(100, 6);
+    expect(rect!.bbox.minY).toBeCloseTo(50, 6);
+    expect(rect!.bbox.maxY).toBeCloseTo(54, 6);
+    expect(rect!.areaMeters2).toBeCloseTo(8, 6);
+    // Calque « 0 » de la définition → hérite du calque de l'INSERT (WALLS).
+    const walls = res.layers.find((l) => l.name === 'WALLS');
+    expect(walls).toBeDefined();
+    expect(rect!.layerId).toBe(walls!.id);
+    // Les enfants de blocs ne deviennent pas des zones candidates.
+    expect(res.candidateZoneGeomIds).not.toContain(rect!.id);
+  });
+
+  it('keeps a lone marker when the block definition is missing', () => {
+    const res = importIt();
+    const ghost = res.geometries.find((g) => g.dwgHandle === 'I2');
+    expect(ghost?.entityType).toBe('BlockReference');
+    expect(res.geometries.some((g) => g.dwgHandle.startsWith('I2#'))).toBe(false);
+  });
+
+  it('imports hatch boundaries as closed geometries and proposes the largest as a zone candidate', () => {
+    const res = importIt();
+    const byHandle = new Map(res.geometries.map((g) => [g.dwgHandle, g]));
+    const loopA = byHandle.get('H1-h0');
+    const loopB = byHandle.get('H1-h1');
+    expect(loopA).toBeDefined();
+    expect(loopB).toBeDefined();
+    expect(loopA!.areaMeters2).toBeCloseTo(50, 6);
+    expect(loopB!.areaMeters2).toBeCloseTo(50, 6);
+    expect(loopA!.attributes?.HATCH_PATTERN).toBe('ANSI31');
+    expect(res.candidateZoneGeomIds).toContain(loopA!.id);
+    // La lecture continue après la définition du motif de hachure.
+    expect(byHandle.has('L9')).toBe(true);
+  });
+
+  it('excludes paper-space entities (code 67)', () => {
+    const res = importIt();
+    expect(res.geometries.some((g) => g.dwgHandle === 'P1')).toBe(false);
+  });
+});
