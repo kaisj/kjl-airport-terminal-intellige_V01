@@ -127,4 +127,78 @@ describe('dxfParser gros fichiers (async + plafonds de dépliage)', () => {
       importFromParsedDxfAsync(raw, 'aborted.dxf', dxf.slice(0, 512), OPTS, undefined, { signal: controller.signal }),
     ).rejects.toThrow(/interrompu/i);
   });
+
+  it('transforms OCS entities and INSERT blocks with extrusion (0, 0, -1) into WCS', () => {
+    const dxf = [
+      '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '6', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'BLOCKS',
+      '0', 'BLOCK', '2', 'ARM', '10', '0', '20', '0',
+      '0', 'LINE', '5', 'L1', '8', '0', '10', '0', '20', '0', '11', '10', '21', '0',
+      '0', 'ENDBLK', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      // Mirrored INSERT: OCS (-20, 5), rot 30°, normal (0, 0, -1)
+      // => WCS insertion point (+20, 5), tip at (+20 - 10*cos30, 5 + 10*sin30)
+      '0', 'INSERT', '5', 'I_MIR', '8', 'L0', '2', 'ARM',
+      '10', '-20', '20', '5', '50', '30',
+      '210', '0', '220', '0', '230', '-1',
+      // Mirrored LWPOLYLINE with bulge: OCS (-10, 0) -> (-20, 0), normal (0, 0, -1)
+      // => WCS (+10, 0) -> (+20, 0), bulge negated
+      '0', 'LWPOLYLINE', '5', 'P_MIR', '8', 'L0', '70', '0',
+      '10', '-10', '20', '0', '42', '0.5',
+      '10', '-20', '20', '0',
+      '210', '0', '220', '0', '230', '-1',
+      // Mirrored ARC: OCS center (-5, 2), start 0°, end 90°, normal (0, 0, -1)
+      // => WCS center (+5, 2), start 90°, end 180°
+      '0', 'ARC', '5', 'A_MIR', '8', 'L0',
+      '10', '-5', '20', '2', '40', '10', '50', '0', '51', '90',
+      '210', '0', '220', '0', '230', '-1',
+      // Large ARC (>180°): 0° -> 350° splits into 2 half-arcs with bulge <= 1
+      '0', 'ARC', '5', 'A_BIG', '8', 'L0',
+      '10', '0', '20', '0', '40', '10', '50', '0', '51', '350',
+      '0', 'ENDSEC', '0', 'EOF',
+    ].join('\n');
+
+    const res = importDxfFile(dxf, 'ocs-mirror.dxf', OPTS);
+    const byHandle = new Map(res.geometries.map((g) => [g.dwgHandle, g]));
+
+    const marker = byHandle.get('I_MIR')!;
+    expect(marker.centroid.x).toBeCloseTo(20, 6);
+    expect(marker.centroid.y).toBeCloseTo(5, 6);
+    expect(Number(marker.attributes?.BLOCK_ROTATION_DEG)).toBeCloseTo(150, 4);
+
+    const armChild = byHandle.get('I_MIR#0')!;
+    expect(armChild.rawGeometry.kind).toBe('Polyline');
+    if (armChild.rawGeometry.kind === 'Polyline') {
+      const [p0, p1] = armChild.rawGeometry.vertices;
+      expect(p0.x).toBeCloseTo(20, 6);
+      expect(p0.y).toBeCloseTo(5, 6);
+      expect(p1.x).toBeCloseTo(20 - 10 * Math.cos(Math.PI / 6), 5);
+      expect(p1.y).toBeCloseTo(5 + 10 * Math.sin(Math.PI / 6), 5);
+    }
+
+    const poly = byHandle.get('P_MIR')!;
+    expect(poly.rawGeometry.kind).toBe('Polyline');
+    if (poly.rawGeometry.kind === 'Polyline') {
+      expect(poly.rawGeometry.vertices[0].x).toBeCloseTo(10, 6);
+      expect(poly.rawGeometry.vertices[1].x).toBeCloseTo(20, 6);
+      expect(poly.rawGeometry.vertices[0].bulge).toBeCloseTo(-0.5, 6);
+    }
+
+    const arcMir = byHandle.get('A_MIR')!;
+    expect(arcMir.rawGeometry.kind).toBe('Polyline');
+    if (arcMir.rawGeometry.kind === 'Polyline') {
+      // Mirrored arc goes from (5, 12) to (-5, 2)
+      expect(arcMir.rawGeometry.vertices[0].x).toBeCloseTo(5, 5);
+      expect(arcMir.rawGeometry.vertices[0].y).toBeCloseTo(12, 5);
+      expect(arcMir.rawGeometry.vertices[1].x).toBeCloseTo(-5, 5);
+      expect(arcMir.rawGeometry.vertices[1].y).toBeCloseTo(2, 5);
+    }
+
+    const arcBig = byHandle.get('A_BIG')!;
+    expect(arcBig.rawGeometry.kind).toBe('Polyline');
+    if (arcBig.rawGeometry.kind === 'Polyline') {
+      expect(arcBig.rawGeometry.vertices).toHaveLength(3);
+      expect(Math.abs(arcBig.rawGeometry.vertices[0].bulge ?? 0)).toBeLessThan(1);
+    }
+  });
 });

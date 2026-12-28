@@ -32,7 +32,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { BHS_EQUIPMENT_CATALOG } from '../schema/catalogs';
-import { bboxVisibleInView, cadStrokeWidthWorld, readableCadStrokeColor, strokeWorldForPx, visibleRectForViewBox } from '../engines/renderStrokeEngine';
+import { bboxVisibleInView, blockMarkerSizeWorld, cadStrokeWidthWorld, readableCadStrokeColor, strokeWorldForPx, visibleRectForViewBox } from '../engines/renderStrokeEngine';
 import type {
   AccessRestriction,
   AirportProject,
@@ -737,22 +737,23 @@ export function PlanCanvas({
       const isSel = selectedIds.has(`GEOMETRY:${g.id}`);
       const inPick = !!pickStack && pickStack.candidates.some((c) => c.kind === 'GEOMETRY' && c.id === g.id);
       if (isSel || inPick) continue; // passe 2
+      if (!bboxVisibleInView(g.bbox, view)) continue;
       if (g.entityType === 'BlockReference') {
         if (expandedInsertRoots.has(g.dwgHandle)) continue;
+        const sz = blockMarkerSizeWorld(ppm);
+        if (sz * ppm < 1.5) continue;
         const rot = (Number(g.attributes?.BLOCK_ROTATION_DEG ?? 0) * Math.PI) / 180;
-        const sz = strokeWorldForPx(11, ppm);
         ctx.save();
         ctx.translate(g.centroid.x, -g.centroid.y);
         ctx.rotate(-rot);
-        ctx.globalAlpha = bgOpacity * 0.92;
+        ctx.globalAlpha = bgOpacity * 0.55;
         ctx.strokeStyle = strokeColor(g);
-        ctx.lineWidth = cadStrokeWidthWorld(g.lineWeight, ppm, 0.7, 2.2);
+        ctx.lineWidth = cadStrokeWidthWorld(g.lineWeight, ppm, 0.5, 1.4);
         ctx.setLineDash([]);
         ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
         ctx.restore();
         continue;
       }
-      if (!bboxVisibleInView(g.bbox, view)) continue;
       const lwKey = String(g.lineWeight ?? -1);
       let w = widthCache.get(lwKey);
       if (w === undefined) { w = cadStrokeWidthWorld(g.lineWeight, ppm, 0.7, 2.2); widthCache.set(lwKey, w); }
@@ -1663,10 +1664,11 @@ export function PlanCanvas({
               const inPickStack = !!pickStack && pickStack.candidates.some((c) => c.kind === 'GEOMETRY' && c.id === g.id);
               if (g.entityType === 'BlockReference') {
                 if (expandedInsertRoots.has(g.dwgHandle)) return null;
-                // Définition absente (ex. DXF filtré côté serveur sans la
-                // section BLOCKS) : petit carré orienté plutôt qu'un cercle.
+                // Définition absente (mode rapide / plafond / DXF filtré) :
+                // petit repère orienté borné en mètres et en pixels écran.
+                const sz = blockMarkerSizeWorld(pxPerMeter);
+                if (sz * pxPerMeter < 1.5 && !isSelGeom && !inPickStack) return null;
                 const rotDeg = Number(g.attributes?.BLOCK_ROTATION_DEG ?? 0);
-                const sz = strokeWorldForPx(11, pxPerMeter);
                 return (
                   <rect
                     key={g.id}
@@ -1676,9 +1678,9 @@ export function PlanCanvas({
                     height={sz}
                     transform={`translate(${g.centroid.x} ${-g.centroid.y}) rotate(${(-rotDeg).toFixed(1)})`}
                     fill="none"
-                    stroke={isSelGeom ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : readableCadStrokeColor(g.trueColorHex, theme)}
-                    strokeWidth={cadStrokeWidthWorld(g.lineWeight, pxPerMeter, 0.7, 2.2)}
-                    opacity={0.92}
+                    stroke={isSelGeom ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : inPickStack ? '#F59E0B' : readableCadStrokeColor(g.trueColorHex, theme)}
+                    strokeWidth={cadStrokeWidthWorld(g.lineWeight, pxPerMeter, isSelGeom ? 1.4 : 0.5, isSelGeom ? 2.8 : 1.4)}
+                    opacity={isSelGeom || inPickStack ? 1 : 0.55}
                     pointerEvents="none"
                   />
                 );

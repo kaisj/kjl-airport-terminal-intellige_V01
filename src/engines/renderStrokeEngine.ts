@@ -50,6 +50,21 @@ export function cadStrokeWidthWorld(
   return Math.min(Math.max(realM, minM), maxM);
 }
 
+/**
+ * Taille monde (m) d'un repère BlockReference non déplié :
+ * bornée à une petite emprise réelle (maxWorldM) et plafonnée en pixels écran
+ * (maxPx) pour éviter les nuages de grands carrés en vue d'ensemble comme les
+ * rectangles surdimensionnés en zoom rapproché.
+ */
+export function blockMarkerSizeWorld(
+  pxPerMeter: number,
+  maxWorldM = 0.28,
+  maxPx = 5,
+): number {
+  if (!ppmUsable(pxPerMeter)) return maxWorldM;
+  return Math.min(maxWorldM, maxPx / pxPerMeter);
+}
+
 const FALLBACK_DARK = '#93A5BD';
 const FALLBACK_LIGHT = '#5B6B82';
 const NEAR_BLACK_ON_DARK = '#9FB2C8';

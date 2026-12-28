@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   bboxVisibleInView,
+  blockMarkerSizeWorld,
   cadLineWeightMm,
   cadStrokeWidthWorld,
   readableCadStrokeColor,
@@ -119,5 +120,18 @@ describe('renderStrokeEngine — visible rect & canvas culling', () => {
     // Chevauchement partiel en bord de vue → visible.
     expect(bboxVisibleInView({ minX: 95, minY: 70, maxX: 120, maxY: 80 }, view)).toBe(true);
     expect(bboxVisibleInView({ minX: 10, minY: 70, maxX: 20, maxY: 90 }, view)).toBe(true);
+  });
+
+  it('blockMarkerSizeWorld stays bounded in world meters and screen pixels', () => {
+    // Vue d'ensemble (ppm=2) : plafonné à 0,28 m (0,56 px écran → masqué < 1,5 px).
+    expect(blockMarkerSizeWorld(2)).toBeCloseTo(0.28, 9);
+    // Zoom intermédiaire (ppm=15) : 0,28 m = 4,2 px (propre, non envahissant).
+    expect(blockMarkerSizeWorld(15)).toBeCloseTo(0.28, 9);
+    // Zoom rapproché (ppm=50) : plafonné à 5 px (0,10 m).
+    expect(blockMarkerSizeWorld(50)).toBeCloseTo(5 / 50, 9);
+    // Zoom extrême (ppm=200) : reste 5 px (0,025 m), ne grossit jamais.
+    expect(blockMarkerSizeWorld(200)).toBeCloseTo(5 / 200, 9);
+    // Zoom inconnu : repli sûr.
+    expect(blockMarkerSizeWorld(0)).toBeCloseTo(0.28, 9);
   });
 });

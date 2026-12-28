@@ -178,6 +178,7 @@ interface RawDxfEntity {
   paperSpace: boolean;
   hatchPaths: HatchPath[];
   hatchPattern: string;
+  extX: number; extY: number; extZ: number;
 }
 
 interface BlockDef {
@@ -277,6 +278,7 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
     let text = '';
     let blockName = '';
     let scaleX = 1, scaleY = 1, scaleZ = 1, rotationDeg = 0;
+    let extX = 0, extY = 0, extZ = 1;
     const hatchPaths: HatchPath[] = [];
     let hatchPattern = '';
 
@@ -304,6 +306,9 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
         else if (c === 62) { aci = parseInt(v, 10) || 256; cur.advance(); }
         else if (c === 370) { lineWeight = parseInt(v, 10); cur.advance(); }
         else if (c === 67) { paperSpace = parseInt(v, 10) === 1; cur.advance(); }
+        else if (c === 210) { extX = num(v); cur.advance(); }
+        else if (c === 220) { extY = num(v); cur.advance(); }
+        else if (c === 230) { extZ = num(v); cur.advance(); }
         else if (c === 92) {
           const pathType = parseInt(v, 10) || 0;
           cur.advance();
@@ -429,6 +434,9 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
             else startAngle = parseFloat(v) || 0;
             break;
           case 51: endAngle = parseFloat(v) || 0; break;
+          case 210: extX = parseFloat(v) || 0; break;
+          case 220: extY = parseFloat(v) || 0; break;
+          case 230: extZ = parseFloat(v) || 0; break;
           case 1:
           case 3: text += v; break;
         }
@@ -464,11 +472,53 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
       type === 'ELLIPSE' ||
       ((type === 'LWPOLYLINE' || type === 'POLYLINE') && (closedFlag & 1) === 1 && vertices.length >= 3);
 
+    // Convert OCS entities (210/220/230 != 0,0,1) into WCS immediately.
+    // LINE and ELLIPSE are already stored in WCS per DXF spec; INSERT keeps
+    // its extrusion vector so nested/block transforms compose OCS->WCS cleanly.
+    if (!isDefaultNormal(extX, extY, extZ)) {
+      const m = ocsToWcsXform(extX, extY, extZ);
+      const det = m.a * m.d - m.b * m.c;
+      if (type === 'LWPOLYLINE' || type === 'POLYLINE') {
+        for (let vi = 0; vi < vertices.length; vi++) {
+          const [wx, wy] = applyXform(m, vertices[vi].x, vertices[vi].y);
+          vertices[vi] = { x: wx, y: wy, bulge: det < 0 ? -(vertices[vi].bulge ?? 0) : (vertices[vi].bulge ?? 0) };
+        }
+      } else if (type === 'HATCH') {
+        for (const path of hatchPaths) {
+          for (let vi = 0; vi < path.points.length; vi++) {
+            const [wx, wy] = applyXform(m, path.points[vi].x, path.points[vi].y);
+            path.points[vi] = { x: wx, y: wy, bulge: det < 0 ? -(path.points[vi].bulge ?? 0) : (path.points[vi].bulge ?? 0) };
+          }
+        }
+      } else if (type === 'CIRCLE' || type === 'TEXT' || type === 'MTEXT') {
+        [x1, y1] = applyXform(m, x1, y1);
+      } else if (type === 'ARC') {
+        [x1, y1] = applyXform(m, x1, y1);
+        if (Math.abs(extX) < 1e-6 && Math.abs(extY) < 1e-6 && extZ < 0) {
+          const ns = 180 - endAngle;
+          const ne = 180 - startAngle;
+          startAngle = ns;
+          endAngle = ne;
+        } else {
+          const a0 = (startAngle * Math.PI) / 180;
+          const a1 = (endAngle * Math.PI) / 180;
+          const s0x = m.a * Math.cos(a0) + m.c * Math.sin(a0);
+          const s0y = m.b * Math.cos(a0) + m.d * Math.sin(a0);
+          const s1x = m.a * Math.cos(a1) + m.c * Math.sin(a1);
+          const s1y = m.b * Math.cos(a1) + m.d * Math.sin(a1);
+          const wa0 = (Math.atan2(s0y, s0x) * 180) / Math.PI;
+          const wa1 = (Math.atan2(s1y, s1x) * 180) / Math.PI;
+          startAngle = det < 0 ? wa1 : wa0;
+          endAngle = det < 0 ? wa0 : wa1;
+        }
+      }
+    }
+
     return {
       type, handle, layer, aci, lineWeight, closed: isClosed, elevation,
       vertices, x1, y1, x2, y2, radius, startAngle, endAngle, ratio,
       text: cleanMText(text), blockName, scaleX, scaleY, scaleZ, rotationDeg,
-      paperSpace, hatchPaths, hatchPattern,
+      paperSpace, hatchPaths, hatchPattern, extX, extY, extZ,
     };
   };
 
@@ -610,12 +660,52 @@ function applyXform(m: Xform, x: number, y: number): [number, number] {
   return [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
 }
 
+function isDefaultNormal(nx: number, ny: number, nz: number): boolean {
+  return Math.abs(nx) < 1e-6 && Math.abs(ny) < 1e-6 && nz >= 0;
+}
+
+/**
+ * Projection 2D de la transformation OCS -> WCS selon l'Arbitrary Axis Algorithm
+ * d'AutoCAD DXF. Le cas le plus fréquent (blocs/polylignes retournés par miroir
+ * avec 210=0, 220=0, 230=-1) correspond exactement à (x, y) -> (-x, y).
+ */
+function ocsToWcsXform(nx: number, ny: number, nz: number): Xform {
+  const len = Math.hypot(nx, ny, nz);
+  if (!(len > 1e-12)) return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  const x = nx / len, y = ny / len, z = nz / len;
+  if (Math.abs(x) < 1e-6 && Math.abs(y) < 1e-6) {
+    return z < 0
+      ? { a: -1, b: 0, c: 0, d: 1, e: 0, f: 0 }
+      : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  }
+  let axX: number, axY: number, axZ: number;
+  if (Math.abs(x) < 1 / 64 && Math.abs(y) < 1 / 64) {
+    // cross((0, 1, 0), N) = (z, 0, -x)
+    axX = z; axY = 0; axZ = -x;
+  } else {
+    // cross((0, 0, 1), N) = (-y, x, 0)
+    axX = -y; axY = x; axZ = 0;
+  }
+  const axLen = Math.hypot(axX, axY, axZ) || 1;
+  axX /= axLen; axY /= axLen; axZ /= axLen;
+  // Ay = cross(N, Ax)
+  const ayX = y * axZ - z * axY;
+  const ayY = z * axX - x * axZ;
+  return { a: axX, b: axY, c: ayX, d: ayY, e: 0, f: 0 };
+}
+
 function insertXform(ins: RawDxfEntity, baseX: number, baseY: number): Xform {
   const rot = (ins.rotationDeg * Math.PI) / 180;
   const cos = Math.cos(rot), sin = Math.sin(rot);
   const sx = ins.scaleX || 1, sy = ins.scaleY || 1;
   const a = cos * sx, b = sin * sx, c = -sin * sy, d = cos * sy;
-  return { a, b, c, d, e: ins.x1 - (a * baseX + c * baseY), f: ins.y1 - (b * baseX + d * baseY) };
+  const local: Xform = {
+    a, b, c, d,
+    e: ins.x1 - (a * baseX + c * baseY),
+    f: ins.y1 - (b * baseX + d * baseY),
+  };
+  if (isDefaultNormal(ins.extX, ins.extY, ins.extZ)) return local;
+  return composeXform(ocsToWcsXform(ins.extX, ins.extY, ins.extZ), local);
 }
 
 const MAX_BLOCK_DEPTH = 6;
@@ -791,7 +881,12 @@ function summarizeInspection(raw: RawDxfParseResult, fileName: string): DxfInspe
       for (const v of e.vertices) expand(v.x, v.y);
     } else {
       openEntityCount++;
-      expand(e.x1, e.y1);
+      if (e.type === 'INSERT' && !isDefaultNormal(e.extX, e.extY, e.extZ)) {
+        const [wx, wy] = applyXform(ocsToWcsXform(e.extX, e.extY, e.extZ), e.x1, e.y1);
+        expand(wx, wy);
+      } else {
+        expand(e.x1, e.y1);
+      }
       if (e.type === 'LINE') expand(e.x2, e.y2);
       for (const v of e.vertices) expand(v.x, v.y);
     }
@@ -1097,19 +1192,30 @@ function* buildImportResultGen(
       // Block reference: kept as a small marker geometry at the insertion point,
       // carrying the block name + insert transform. Door/porte blocks feed the
       // TopoTwin opening detection (openingEngine); never a zone candidate.
+      let ix = e.x1;
+      let iy = e.y1;
+      let iRotDeg = e.rotationDeg;
+      if (!isDefaultNormal(e.extX, e.extY, e.extZ)) {
+        const m = ocsToWcsXform(e.extX, e.extY, e.extZ);
+        [ix, iy] = applyXform(m, e.x1, e.y1);
+        const rad = (e.rotationDeg * Math.PI) / 180;
+        const vx = m.a * Math.cos(rad) + m.c * Math.sin(rad);
+        const vy = m.b * Math.cos(rad) + m.d * Math.sin(rad);
+        iRotDeg = (Math.atan2(vy, vx) * 180) / Math.PI;
+      }
       const attributes: Record<string, string> = {};
       if (e.blockName) attributes.BLOCK_NAME = e.blockName;
       if (e.scaleX !== 1) attributes.BLOCK_SCALE_X = String(e.scaleX);
       if (e.scaleY !== 1) attributes.BLOCK_SCALE_Y = String(e.scaleY);
       if (e.scaleZ !== 1) attributes.BLOCK_SCALE_Z = String(e.scaleZ);
-      if (e.rotationDeg !== 0) attributes.BLOCK_ROTATION_DEG = String(e.rotationDeg);
+      if (iRotDeg !== 0) attributes.BLOCK_ROTATION_DEG = String(iRotDeg);
       const geom = createEntityGeometry({
         dwgHandle: e.handle,
         drawingId,
         levelId,
         layerId,
         entityType: 'BlockReference',
-        rawGeometry: { kind: 'Circle', center: { x: tx(e.x1), y: ty(e.y1) }, radius: 0.35 },
+        rawGeometry: { kind: 'Circle', center: { x: tx(ix), y: ty(iy) }, radius: 0.35 },
         unitToMeters: 1,
         trueColorHex: color, lineWeight: lineWeightMm,
         textValue: e.blockName || undefined,
@@ -1123,12 +1229,21 @@ function* buildImportResultGen(
     if (e.type === 'ARC' && e.radius > 0) {
       const a1 = (e.startAngle * Math.PI) / 180;
       let a2 = (e.endAngle * Math.PI) / 180;
-      if (a2 <= a1) a2 += Math.PI * 2;
+      while (a2 <= a1) a2 += Math.PI * 2;
       const dTheta = a2 - a1;
       const r = e.radius * factor;
       const cx = tx(e.x1);
       const cy = ty(e.y1);
-      const bulge = Math.tan(dTheta / 4);
+      const vertices: CadVertex[] = dTheta > Math.PI
+        ? [
+            { x: cx + r * Math.cos(a1), y: cy + r * Math.sin(a1), bulge: Math.tan(dTheta / 8) },
+            { x: cx + r * Math.cos(a1 + dTheta / 2), y: cy + r * Math.sin(a1 + dTheta / 2), bulge: Math.tan(dTheta / 8) },
+            { x: cx + r * Math.cos(a2), y: cy + r * Math.sin(a2), bulge: 0 },
+          ]
+        : [
+            { x: cx + r * Math.cos(a1), y: cy + r * Math.sin(a1), bulge: Math.tan(dTheta / 4) },
+            { x: cx + r * Math.cos(a2), y: cy + r * Math.sin(a2), bulge: 0 },
+          ];
       const geom = createEntityGeometry({
         dwgHandle: e.handle,
         drawingId,
@@ -1138,10 +1253,7 @@ function* buildImportResultGen(
         rawGeometry: {
           kind: 'Polyline',
           closed: false,
-          vertices: [
-            { x: cx + r * Math.cos(a1), y: cy + r * Math.sin(a1), bulge },
-            { x: cx + r * Math.cos(a2), y: cy + r * Math.sin(a2), bulge: 0 },
-          ],
+          vertices,
         },
         unitToMeters: 1,
         trueColorHex: color, lineWeight: lineWeightMm,
