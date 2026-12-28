@@ -308,7 +308,6 @@ export function ImportDrawingModal({
       const selected = new Set(prev.selected);
       const q = layerSearch.trim().toLowerCase();
       for (const l of prev.layers) {
-        if (l.entities <= 0) continue;
         if (!q || l.name.toLowerCase().includes(q)) selected.add(l.name);
       }
       return { ...prev, selected };
@@ -811,7 +810,10 @@ export function ImportDrawingModal({
 
                   <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
                     {sortedLayers.map((l) => (
-                      <label key={l.name} className="flex items-center gap-2 text-[11px] studio-ink-2 cursor-pointer hover:bg-slate-500/5 rounded px-1 py-0.5">
+                      <label
+                        key={l.name}
+                        className={`flex items-center gap-2 text-[11px] studio-ink-2 cursor-pointer hover:bg-slate-500/5 rounded px-1 py-0.5 ${l.entities === 0 ? 'opacity-60' : ''}`}
+                      >
                         <input
                           type="checkbox"
                           checked={layerFilter.selected.has(l.name)}
