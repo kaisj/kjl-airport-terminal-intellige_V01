@@ -6,6 +6,7 @@ import {
   fetchFilteredExportedDxfContent,
   formatMegabytes,
   importDrawingViaBridge,
+  importDwgFileViaBridge,
   validateWindowsDrawingPath,
   type DrawingImportStep,
   type ExportedDxfLayerInfo,
@@ -53,6 +54,10 @@ export function ImportDrawingModal({
   const [pickedFileName, setPickedFileName] = useState<string | null>(null);
   const [pickedKind, setPickedKind] = useState<'dxf' | 'dwg' | null>(null);
   const [pickedFileSize, setPickedFileSize] = useState<number | null>(null);
+  /** Octets du DWG choisi (flux par défaut : envoi à l'hôte, comme un DXF). */
+  const [pickedDwgFile, setPickedDwgFile] = useState<File | null>(null);
+  /** Mode avancé : chemin hôte explicite (plans à XREF relatifs, ou fichier déjà sur la machine AutoCAD). */
+  const [useHostPath, setUseHostPath] = useState(false);
   const [dwgPath, setDwgPath] = useState('');
   const [steps, setSteps] = useState<DrawingImportStep[]>([]);
   const [busy, setBusy] = useState(false);
@@ -70,6 +75,8 @@ export function ImportDrawingModal({
     setPickedFileName(null);
     setPickedKind(null);
     setPickedFileSize(null);
+    setPickedDwgFile(null);
+    setUseHostPath(false);
     setDwgPath('');
     setSteps([]);
     setBusy(false);
@@ -79,11 +86,10 @@ export function ImportDrawingModal({
     setLayerFilter(null);
   }, [open]);
 
-  // Le fichier DWG choisi ne donne que son nom : on place le curseur dans le
-  // champ du chemin complet pour que l'utilisateur enchaîne immédiatement.
+  // En mode chemin hôte (avancé), placer le curseur dans le champ du chemin.
   useEffect(() => {
-    if (open && pickedKind === 'dwg') pathInputRef.current?.focus();
-  }, [open, pickedKind]);
+    if (open && pickedKind === 'dwg' && useHostPath) pathInputRef.current?.focus();
+  }, [open, pickedKind, useHostPath]);
 
   // Minuteur visible pendant la conversion : un gros DWG prend des minutes,
   // l'utilisateur doit voir que ça avance (et depuis combien de temps).
@@ -107,6 +113,8 @@ export function ImportDrawingModal({
     setInfoMsg(null);
     setSteps([]);
     setLayerFilter(null);
+    setPickedDwgFile(null);
+    setUseHostPath(false);
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
@@ -120,16 +128,20 @@ export function ImportDrawingModal({
       return;
     }
     if (ext === '.dwg') {
-      // Le contenu binaire du DWG n'est pas lu dans le navigateur : AutoCAD
-      // (via le Bridge) ouvre le fichier sur l'hôte Windows. Le sélecteur ne
-      // révèle pas le chemin absolu : l'utilisateur le saisit (étape 2).
+      // Même geste que pour un DXF : le fichier choisi est envoyé tel quel à
+      // l'hôte AutoCAD (copie temporaire déposée par server.ts), puis ouvert
+      // en lecture seule via le Bridge. Aucun chemin à saisir. Le mode
+      // « chemin hôte » reste disponible pour les plans dont les XREF
+      // relatifs vivent dans le dossier d'origine.
       setPickedFileName(file.name);
       setPickedKind('dwg');
       setPickedFileSize(file.size);
+      setPickedDwgFile(file);
+      setUseHostPath(false);
       setInfoMsg(
         fr
-          ? `Étape 2 sur 2 : saisissez ci-dessous le chemin Windows complet de « ${file.name} » sur l’ordinateur qui exécute AutoCAD, puis cliquez « Importer via le Bridge ». (Le sélecteur de fichier ne communique jamais le chemin complet — c’est une protection du navigateur.)`
-          : `Step 2 of 2: enter the full Windows path of "${file.name}" below, on the computer running AutoCAD, then click "Import via Bridge". (The file picker never reveals the full path — a browser safety feature.)`
+          ? `Étape 2 sur 2 : cliquez « Importer via le Bridge » — « ${file.name} » sera envoyé à l’hôte AutoCAD, ouvert en lecture seule et converti en DXF. Aucun chemin à saisir. (Si ce plan utilise des XREF externes liés à son dossier, basculez sur le mode chemin hôte ci-dessous.)`
+          : `Step 2 of 2: click "Import via Bridge" — "${file.name}" will be sent to the AutoCAD host, opened read-only and converted to DXF. No path to type. (If this drawing uses external references living in its folder, switch to the host-path mode below.)`
       );
       return;
     }
@@ -143,21 +155,23 @@ export function ImportDrawingModal({
   const handleBridgeImport = async () => {
     setErrorMsg(null);
     setLayerFilter(null);
-    const pathErr = validateWindowsDrawingPath(dwgPath, '.dwg');
-    if (pathErr) {
-      setErrorMsg(pathErr);
-      return;
+    const sendingFile = !useHostPath && pickedDwgFile !== null;
+    if (!sendingFile) {
+      const pathErr = validateWindowsDrawingPath(dwgPath, '.dwg');
+      if (pathErr) {
+        setErrorMsg(pathErr);
+        return;
+      }
     }
     const myJob = ++jobRef.current;
     setBusy(true);
     try {
-      const result = await importDrawingViaBridge({
-        dwgPath,
-        port: bridgePort,
-        onProgress: (s) => {
-          if (jobRef.current === myJob) setSteps(s);
-        },
-      });
+      const onProgress = (s: DrawingImportStep[]) => {
+        if (jobRef.current === myJob) setSteps(s);
+      };
+      const result = sendingFile
+        ? await importDwgFileViaBridge({ file: pickedDwgFile as File, port: bridgePort, onProgress })
+        : await importDrawingViaBridge({ dwgPath, port: bridgePort, onProgress });
       if (jobRef.current !== myJob) return; // attente abandonnée entre-temps
       setSteps(result.steps);
       if (result.code === 'NEEDS_LAYER_FILTER' && result.dxfPath && result.layers) {
@@ -247,6 +261,7 @@ export function ImportDrawingModal({
     : 0;
 
   const stepLabel = (id: DrawingImportStep['id']): string => {
+    if (id === 'upload') return fr ? 'Envoi du DWG à l’hôte AutoCAD (copie temporaire)' : 'Sending the DWG to the AutoCAD host (temporary copy)';
     if (id === 'open') return fr ? 'Ouverture DWG (document/open, lecture seule)' : 'Open DWG (document/open, read-only)';
     if (id === 'export-dxf') return fr ? 'Export DXF (export-dxf / DxfOut)' : 'DXF export (export-dxf / DxfOut)';
     return fr ? 'Lecture du DXF exporté' : 'Reading the exported DXF';
@@ -329,17 +344,39 @@ export function ImportDrawingModal({
                   </span>
                 </li>
                 <li className="flex items-center gap-2 studio-ink-2">
-                  {pathValid ? (
+                  {(useHostPath ? pathValid : false) ? (
                     <Check className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
                   ) : (
                     <span className="w-3.5 h-3.5 shrink-0 rounded-full border-2 border-sky-500" />
                   )}
                   <span>
-                    {fr ? 'Étape 2 — chemin Windows complet sur l’hôte AutoCAD ci-dessous' : 'Step 2 — full Windows path on the AutoCAD host below'}
+                    {useHostPath
+                      ? (fr ? 'Étape 2 — chemin Windows complet sur l’hôte AutoCAD ci-dessous' : 'Step 2 — full Windows path on the AutoCAD host below')
+                      : (fr ? 'Étape 2 — cliquez « Importer via le Bridge » (envoi + conversion automatiques)' : 'Step 2 — click "Import via Bridge" (automatic send + conversion)')}
                   </span>
                 </li>
               </ol>
 
+              {!useHostPath && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] studio-ink-2 leading-relaxed">
+                    {fr
+                      ? 'Le fichier choisi est envoyé tel quel à l’hôte AutoCAD (copie temporaire déposée par le serveur, ouverte en lecture seule) — exactement comme pour un .dxf, aucun chemin à saisir. Le DWG d’origine n’est jamais modifié.'
+                      : 'The picked file is sent as-is to the AutoCAD host (temporary copy dropped by the server, opened read-only) — exactly like a .dxf, no path to type. Your original DWG is never modified.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setUseHostPath(true)}
+                    disabled={busy}
+                    className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer disabled:opacity-40"
+                  >
+                    {fr
+                      ? 'Le plan est déjà sur la machine AutoCAD avec des XREF liés ? Utiliser son chemin hôte à la place →'
+                      : 'The drawing already lives on the AutoCAD machine with linked references? Use its host path instead →'}
+                  </button>
+                </div>
+              )}
+              {useHostPath && (
               <div>
                 <label className="text-[10px] font-semibold studio-ink-muted block mb-1" htmlFor="kjl-dwg-path">
                   {fr ? 'Chemin Windows complet du DWG (hôte AutoCAD)' : 'Full Windows DWG path (AutoCAD host)'}
@@ -371,7 +408,16 @@ export function ImportDrawingModal({
                     ? 'Astuce : dans l’Explorateur Windows, clic droit sur le fichier → « Copier le chemin d’accès », collez ici (Ctrl+V) puis retirez les guillemets. Le DXF converti sera écrit à côté du DWG sous le nom « <nom>.kjl-import.dxf », puis lu par l’assistant d’import (unités, calques, niveaux).'
                     : 'Tip: in Windows Explorer, right-click the file → "Copy as path", paste here (Ctrl+V) then remove the quotes. The converted DXF is written next to the DWG as "<name>.kjl-import.dxf", then read by the import wizard (units, layers, levels).'}
                 </p>
+                <button
+                  type="button"
+                  onClick={() => setUseHostPath(false)}
+                  disabled={busy}
+                  className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer disabled:opacity-40 mt-1"
+                >
+                  {fr ? '← Revenir à l’envoi du fichier choisi (aucun chemin à saisir)' : '← Back to sending the picked file (no path to type)'}
+                </button>
               </div>
+              )}
 
               {steps.length > 0 && (
                 <ol className="space-y-1.5">
@@ -458,7 +504,7 @@ export function ImportDrawingModal({
 
         <div className="px-5 py-3.5 border-t studio-border flex items-center justify-between gap-2 studio-surface-alt">
           <div className="text-[10px] studio-ink-muted max-w-[55%]">
-            {pickedKind === 'dwg' && !busy && !layerFilter && !pathValid
+            {pickedKind === 'dwg' && useHostPath && !busy && !layerFilter && !pathValid
               ? dwgPath.trim()
                 ? livePathError
                 : fr
@@ -483,7 +529,7 @@ export function ImportDrawingModal({
               <button
                 type="button"
                 onClick={handleBridgeImport}
-                disabled={busy || !pathValid}
+                disabled={busy || (useHostPath && !pathValid)}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
               >
                 {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PlugZap className="w-3.5 h-3.5" />}

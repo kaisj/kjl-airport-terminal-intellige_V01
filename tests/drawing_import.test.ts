@@ -7,6 +7,8 @@ import {
   fetchFilteredExportedDxfContent,
   formatMegabytes,
   importDrawingViaBridge,
+  importDwgFileViaBridge,
+  uploadDwgFile,
   isSimulatedBridgeData,
   validateWindowsDrawingPath,
   type BridgeCallFn,
@@ -272,5 +274,68 @@ describe('drawingImport — gros DWG (DXF volumineux)', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe('drawingImport — DWG choisi envoyé sans chemin (comme un DXF)', () => {
+  const tmpDwgPath = 'C:\\Users\\Cad\\Documents\\KJLStudio\\imports\\1234-abcd\\CURBSIDE.dwg';
+
+  it('uploadDwgFile posts the picked file bytes to the host upload endpoint', async () => {
+    const originalFetch = globalThis.fetch;
+    let capturedUrl = '';
+    let capturedInit: RequestInit | undefined;
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      capturedUrl = String(url);
+      capturedInit = init;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, dwgPath: tmpDwgPath, fileName: 'CURBSIDE.dwg', sizeBytes: 123 }),
+      };
+    }) as typeof fetch;
+    try {
+      const file = new File(['dwg-bytes'], 'CURBSIDE.dwg', { type: 'application/octet-stream' });
+      const res = await uploadDwgFile(file);
+      expect(res.ok).toBe(true);
+      expect(res.dwgPath).toBe(tmpDwgPath);
+      expect(res.sizeBytes).toBe(123);
+      expect(capturedUrl).toContain('/api/bridge/drawing-upload?filename=CURBSIDE.dwg');
+      expect(capturedInit?.method).toBe('POST');
+      expect(capturedInit?.body).toBe(file);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('importDwgFileViaBridge uploads then delegates with the host temp path (no user-typed path)', async () => {
+    const { calls, callBridge } = fakeBridge((path) => {
+      if (path.includes('export-dxf')) return proxyResult({ ok: true, exported: true, path: DXF_OUT });
+      return proxyResult({ ok: true });
+    });
+    const uploadFile = async () => ({ ok: true, dwgPath: tmpDwgPath, fileName: 'CURBSIDE.dwg', sizeBytes: 4096 });
+    const result = await importDwgFileViaBridge({
+      file: new File(['x'], 'CURBSIDE.dwg'),
+      callBridge,
+      uploadFile,
+      fetchExportedDxf: async () => ({ ok: true, fileName: 'out.dxf', content: '0\nEOF\n' }),
+    });
+    expect(result.ok).toBe(true);
+    expect(result.steps.map((s) => s.id)).toEqual(['upload', 'open', 'export-dxf', 'read-dxf']);
+    const openCall = calls.find((c) => c.path.includes('document/open'));
+    expect((openCall?.body as { path?: string })?.path).toBe(tmpDwgPath);
+  });
+
+  it('stops on upload failure with UPLOAD_FAILED and never calls the Bridge', async () => {
+    const { calls, callBridge } = fakeBridge(() => proxyResult({ ok: true }));
+    const result = await importDwgFileViaBridge({
+      file: new File(['x'], 'CURBSIDE.dwg'),
+      callBridge,
+      uploadFile: async () => ({ ok: false, error: 'Nom de fichier DWG invalide (extension .dwg requise).' }),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('UPLOAD_FAILED');
+    expect(result.steps).toHaveLength(1);
+    expect(result.steps[0].status).toBe('error');
+    expect(calls).toHaveLength(0);
   });
 });
