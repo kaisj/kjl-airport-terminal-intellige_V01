@@ -314,13 +314,16 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
           const pathType = parseInt(v, 10) || 0;
           cur.advance();
           if ((pathType & 2) === 2 || (pathType & 1) === 1) {
-            const isStandardPolyline = (pathType & 2) === 2;
             let closed = false;
             const pts: CadVertex[] = [];
             while (!atPathBoundary()) {
               const cc = cur.code;
-              if (isStandardPolyline && cc === 73) closed = parseInt(cur.value, 10) === 1;
-              else if (!isStandardPolyline && cc === 72) closed = parseInt(cur.value, 10) === 1;
+              // Fermeture : 72 (frontière polyline) ou 73 (standard polyline).
+              // Les writers DXF varient — certains n'écrivent que 72 même en
+              // frontière standard : accepter l'un OU l'autre (régression
+              // introduite en durcissant ce contrôle : frontières lues
+              // ouvertes → aucune zone candidate).
+              if ((cc === 72 || cc === 73) && parseInt(cur.value, 10) === 1) closed = true;
               else if (cc === 10) pts.push({ x: num(cur.value), y: 0, bulge: 0 });
               else if (cc === 20 && pts.length) pts[pts.length - 1].y = num(cur.value);
               else if (cc === 42 && pts.length) pts[pts.length - 1].bulge = num(cur.value);
@@ -1338,6 +1341,35 @@ export function isDuplicateZoneGeometry(a: EntityGeometry, b: EntityGeometry): b
 }
 
 /**
+ * Vrai si une boucle HATCH et un contour natif décrivent la même pièce :
+ * l'un contient l'emprise de l'autre (à tolérance près), centroïdes proches
+ * et surfaces comparables (ratio ≥ 0.5). Couvre les hachures « inset »
+ * (frontière retirée de l'épaisseur du mur) face à leur contour, dont la
+ * surface diffère de plus que la tolérance de isDuplicateZoneGeometry.
+ * Le ratio ≥ 0.5 préserve les vraies zones imbriquées (petite pièce
+ * hachurée dans un grand hall contouré).
+ */
+export function isHatchContourSameRoom(hatch: EntityGeometry, other: EntityGeometry): boolean {
+  if (hatch.levelId !== other.levelId) return false;
+  const hatchArea = hatch.areaMeters2;
+  const otherArea = other.areaMeters2;
+  if (hatchArea < 0.5 || otherArea < 0.5) return false;
+  const minArea = Math.min(hatchArea, otherArea);
+  const maxArea = Math.max(hatchArea, otherArea);
+  if (minArea / maxArea < 0.5) return false;
+  const distTol = Math.max(0.5, 0.08 * Math.sqrt(maxArea));
+  if (Math.hypot(hatch.centroid.x - other.centroid.x, hatch.centroid.y - other.centroid.y) > distTol) return false;
+  const tol = 0.6;
+  const hatchInOther =
+    hatch.bbox.minX >= other.bbox.minX - tol && hatch.bbox.maxX <= other.bbox.maxX + tol &&
+    hatch.bbox.minY >= other.bbox.minY - tol && hatch.bbox.maxY <= other.bbox.maxY + tol;
+  const otherInHatch =
+    other.bbox.minX >= hatch.bbox.minX - tol && other.bbox.maxX <= hatch.bbox.maxX + tol &&
+    other.bbox.minY >= hatch.bbox.minY - tol && other.bbox.maxY <= hatch.bbox.maxY + tol;
+  return hatchInOther || otherInHatch;
+}
+
+/**
  * Élimine les zones candidates en doublon (hachure + contour fermé identique).
  * Priorité : calque de zonage > contour natif (polyligne/cercle) > boucle HATCH.
  */
@@ -1365,6 +1397,8 @@ export function dedupeCandidateZoneGeoms(
   // Regroupement par niveau + tranche de surface logarithmique (évite O(N²)).
   const kept: EntityGeometry[] = [];
   const keptSet = new Set<string>();
+  const keptNative: EntityGeometry[] = [];
+  const keptHatch: EntityGeometry[] = [];
   const buckets = new Map<string, EntityGeometry[]>();
   let droppedCount = 0;
 
@@ -1389,6 +1423,18 @@ export function dedupeCandidateZoneGeoms(
       droppedCount++;
       continue;
     }
+    // Même pièce par contenance : hachure inset face à son contour natif
+    // conservé (ou inverse) — surfaces différentes mais même pièce.
+    const entryIsHatch = Boolean(g.attributes?.HATCH_PATTERN);
+    const coveredBySameRoom = entryIsHatch
+      ? keptNative.some((n) => isHatchContourSameRoom(g, n))
+      : keptHatch.some((h) => isHatchContourSameRoom(h, g));
+    if (coveredBySameRoom) {
+      droppedCount++;
+      continue;
+    }
+    if (entryIsHatch) keptHatch.push(g);
+    else keptNative.push(g);
     kept.push(g);
     keptSet.add(entry.id);
     const key = bucketKey(g.levelId, bi);

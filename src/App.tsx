@@ -45,6 +45,7 @@ import { analyzeRawGeometry, hashString } from './engines/geometryEngine';
 import {
   firstImportedLevelId,
   isDuplicateZoneGeometry,
+  isHatchContourSameRoom,
   sanitizeImportedLevels,
   type DxfImportResult,
 } from './engines/dxfParser';
@@ -1149,7 +1150,7 @@ export default function App() {
       const existingGeomIds = new Set(prev.geometries.map((g) => g.id));
       const existingLayerIds = new Set(prev.layers.map((l) => l.id));
       const existingDrawingIds = new Set(prev.drawings.map((d) => d.id));
-      const allGeoms = [...prev.geometries, ...importedGeometries];
+      const allGeoms = [...prev.geometries, ...importedGeometries.filter((g) => !existingGeomIds.has(g.id))];
       const allLayers = [...prev.layers, ...importedLayers.filter((l) => !existingLayerIds.has(l.id))];
       const allDrawings = existingDrawingIds.has(result.drawing.id) ? prev.drawings : [...prev.drawings, result.drawing];
       const candidateSet = new Set(result.candidateZoneGeomIds);
@@ -1159,11 +1160,13 @@ export default function App() {
       if (autoDetectZones && candidateGeoms.length > 0 && prev.zones.length > 0) {
         const LOG_BUCKET = Math.log(1.05);
         const existingBuckets = new Map<string, EntityGeometry[]>();
+        const existingZoneGeoms: EntityGeometry[] = [];
         const prevGeomById = new Map(prev.geometries.map((g) => [g.id, g]));
         for (const z of prev.zones) {
           const refId = z.geometryRefs[0];
           const g = refId ? prevGeomById.get(refId) : undefined;
           if (!g || g.areaMeters2 < 0.5) continue;
+          existingZoneGeoms.push(g);
           const b = Math.floor(Math.log(g.areaMeters2) / LOG_BUCKET);
           const key = `${g.levelId}:${b}`;
           const list = existingBuckets.get(key);
@@ -1177,7 +1180,15 @@ export default function App() {
             const list = existingBuckets.get(`${g.levelId}:${b + d}`);
             if (list && list.some((ez) => isDuplicateZoneGeometry(ez, g))) return false;
           }
-          return true;
+          // Même pièce par contenance (hachure inset face à une zone déjà
+          // créée depuis son contour, ou inverse) — périmètre complet, pas
+          // seulement les buckets de surface ±5 %.
+          const gIsHatch = Boolean(g.attributes?.HATCH_PATTERN);
+          return !existingZoneGeoms.some((ez) =>
+            gIsHatch
+              ? isHatchContourSameRoom(g, ez)
+              : Boolean(ez.attributes?.HATCH_PATTERN) && isHatchContourSameRoom(ez, g),
+          );
         });
       }
       const newZones = autoDetectZones
