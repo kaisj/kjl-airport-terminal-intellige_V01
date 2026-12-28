@@ -34,7 +34,7 @@ namespace KJL.AutomationStudio.Bridge.Core
         public static string ProductCode = DefaultProductCode;
         public static string CommandPrefix = DefaultCommandPrefix;
         public static string AuthHeader = DefaultAuthHeader;
-        public static string Version = "3.0.0";
+        public static string Version = "3.1.0";
         public static string TargetSeries = "R25.1 (2026 / net8.0-windows)";
         public static DateTime StartedAtUtc = DateTime.UtcNow;
         public static bool IsRealAutoCadHost = false;
