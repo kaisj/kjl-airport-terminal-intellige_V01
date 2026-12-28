@@ -1,4 +1,4 @@
-import { BookOpen, Compass, Keyboard, PlugZap, X } from 'lucide-react';
+import { BookOpen, Compass, DoorOpen, Keyboard, PlugZap, X } from 'lucide-react';
 import type { AppLanguage, ModuleId } from '../schema/types';
 import { modLabel } from '../i18n';
 
@@ -40,11 +40,21 @@ const MODULE_GUIDES: Partial<Record<ModuleId, { fr: string[]; en: string[] }>> =
       'Sélectionnez plusieurs zones (Shift + clic) pour les fusionner logiquement sans modifier la géométrie AutoCAD.',
       'Utilisez la classification automatique pour affecter les catégories aéroportuaires Landside, Airside, Ops et BHS.',
       'Contrôlez les zones non classées ou superposées via le Centre QA dans la barre supérieure.',
+      'TopoTwin — Couverture exacte : dans le panneau de gauche, ouvrez le menu déroulant au-dessus de la liste des zones (ou bouton « Vues » en haut à droite du plan → Symbologie) et choisissez « Couverture TopoTwin (exact) ». Rouge = recouvrement exact en m² (empreinte hachurée), sarcelle = frontière partagée, vert = couverture saine. Le bouton « Vues » n’existe que lorsqu’un plan est affiché.',
+      'Ouvertures détectées (tirets ambre sur le plan) : un segment, un flux tracé ou un nœud CHECKPOINT/GATE/DOOR franchit ou est posé sur une frontière partagée. Un mur commun seul ne crée jamais de porte.',
+      'Enregistrez-les via Rapports → panneau TopoTwin → « Enregistrer les ouvertures détectées » (annulable par Ctrl+Z, sans doublon si vous cliquez deux fois).',
+      'Cliquez une ouverture enregistrée sur le plan (symbologie Couverture) pour l’éditer dans l’inspecteur à droite : type (porte, sas, checkpoint…), largeur libre (vide = non renseignée, jamais inventée), état, direction, badge requis.',
+      'Alertes QA : frontière restreinte/public sans ouverture contrôlée, ouverture à plus de 0,5 m de sa frontière, largeur insuffisante. Guide complet : section TopoTwin ci-dessous et fichier TopoTwin.md du dépôt.',
     ],
     en: [
       'Multi-select zones (Shift + click) to logically merge them without altering AutoCAD geometry.',
       'Use auto-classification to assign Landside, Airside, Ops, and BHS categories.',
       'Review unclassified or overlapping zones via the QA Validation Center in the top bar.',
+      'TopoTwin — Exact Coverage: in the left panel, open the dropdown above the zone list (or the "Views" button at the top-right of the plan → Symbology) and select "TopoTwin Coverage (exact)". Red = exact overlap in m² (hatched footprint), teal = shared boundary, green = clean coverage. The Views button only exists while a plan is displayed.',
+      'Detected openings (amber dashes on the plan): a segment, a drawn flow, or a CHECKPOINT/GATE/DOOR node crosses or sits on a shared boundary. A shared wall alone never creates a door.',
+      'Register them via Reports → TopoTwin panel → "Register detected openings" (undoable with Ctrl+Z, idempotent).',
+      'Click a registered opening on the plan (Coverage symbology) to edit it in the right inspector: type (door, airlock, checkpoint…), clear width (empty = not set, never invented), state, direction, required badge.',
+      'QA alerts: restricted/public boundary without a controlled opening, opening more than 0.5 m off its boundary, insufficient width. Full guide: TopoTwin section below and the TopoTwin.md file in the repository.',
     ],
   },
   bhs: {
@@ -157,6 +167,48 @@ export function HelpCenter({ open, onClose, activeModule, onStartTour, lang }: H
               ))}
             </ol>
           </div>
+
+          {/* TopoTwin & Openings — contextual help (Zoning module only) */}
+          {activeModule === 'zoning' && (
+            <div className="space-y-2">
+              <h3 className="font-semibold studio-ink text-xs flex items-center gap-1.5">
+                <DoorOpen className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                {lang === 'fr' ? 'TopoTwin & Ouvertures (portes / sas)' : 'TopoTwin & Openings (doors / airlocks)'}
+              </h3>
+              <div className="p-3 rounded-lg studio-surface-alt border studio-border space-y-2.5 text-[11px] studio-ink-2 leading-relaxed">
+                <p>
+                  <strong className="studio-ink">{lang === 'fr' ? 'Activer la Couverture TopoTwin :' : 'Enable TopoTwin Coverage:'}</strong>{' '}
+                  {lang === 'fr'
+                    ? 'module Zonage → panneau de gauche, menu déroulant au-dessus des zones → « Couverture TopoTwin (exact) » — ou sur le plan : bouton « Vues » (haut à droite) → Symbologie → même choix. Sans plan affiché (tableau de bord, Rapports…), le bouton « Vues » n’apparaît pas : c’est normal.'
+                    : 'Zoning module → left panel, dropdown above the zone list → "TopoTwin Coverage (exact)" — or on the plan: "Views" button (top right) → Symbology → same choice. With no plan displayed (dashboard, Reports…), the Views button is absent: that is expected.'}
+                </p>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px]">
+                  <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-red-600/70 border border-red-700" />{lang === 'fr' ? 'Recouvrement exact (m²)' : 'Exact overlap (m²)'}</span>
+                  <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-teal-700/70 border border-teal-800" />{lang === 'fr' ? 'Frontière partagée' : 'Shared boundary'}</span>
+                  <span className="inline-flex items-center gap-1"><span className="w-3 border-t-2 border-dashed border-amber-500" />{lang === 'fr' ? 'Ouverture détectée' : 'Detected opening'}</span>
+                  <span className="inline-flex items-center gap-1"><span className="w-3 border-t-[3px] border-teal-600" />{lang === 'fr' ? 'Ouverture enregistrée' : 'Registered opening'}</span>
+                  <span className="inline-flex items-center gap-1"><span className="w-3 border-t-[3px] border-red-600" />{lang === 'fr' ? 'Contrôlée (checkpoint/sas)' : 'Controlled (checkpoint/airlock)'}</span>
+                </div>
+                <p>
+                  <strong className="studio-ink">{lang === 'fr' ? 'Workflow ouvertures :' : 'Openings workflow:'}</strong>{' '}
+                  {lang === 'fr'
+                    ? 'détection → Rapports → panneau TopoTwin → « Enregistrer les ouvertures détectées » → retour au plan (symbologie Couverture) et clic sur le glyphe pour éditer type, largeur libre, état, direction et badge dans l’inspecteur. Une frontière partagée sans franchissement ni nœud de contrôle ne produit aucune porte.'
+                    : 'detection → Reports → TopoTwin panel → "Register detected openings" → back to the plan (Coverage symbology) and click the glyph to edit type, clear width, state, direction and badge in the inspector. A shared boundary with no crossing and no checkpoint node produces no door.'}
+                </p>
+                <p>
+                  <strong className="studio-ink">{lang === 'fr' ? 'Alertes QA :' : 'QA alerts:'}</strong>{' '}
+                  <span className="font-mono text-[10px]">
+                    OVERLAPPING_ZONES · AIRSIDE_BOUNDARY_NO_CONTROLLED_OPENING · OPENING_OFF_BOUNDARY · OPENING_NARROW · OPENING_UNKNOWN_ZONE
+                  </span>
+                </p>
+                <p className="studio-ink-muted">
+                  {lang === 'fr'
+                    ? 'Guide complet (détails, exports CSV, FAQ, limites) : fichier TopoTwin.md à la racine du dépôt.'
+                    : 'Full guide (details, CSV exports, FAQ, limitations): the TopoTwin.md file at the repository root.'}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Bridge Setup Quick Notes */}
           <div className="space-y-2">
