@@ -19,6 +19,10 @@ npm run dev
 
 Le serveur démarre simultanément l’interface web et le hub bridge REST/WebSocket sur `http://127.0.0.1:3000` (ou le port défini par `PORT`).
 
+> **Une seule instance à la fois.** Si le démarrage affiche « Le port 3000 est déjà utilisé » (ou, sur d’anciennes versions, `WebSocket server error: Port 24678 is already in use`), une autre fenêtre `npm run dev` tourne encore — souvent un dossier dupliqué « (1) » laissé ouvert : fermez-la (Ctrl+C), ou tuez le processus en PowerShell :
+> `Get-NetTCPConnection -LocalPort 3000,24678 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force }`
+> puis relancez `npm run dev` dans le dossier canonique du projet. Depuis le correctif HMR, une seconde instance démarre proprement sur le port suivant (3001…) mais peut servir un code périmé — ne laissez pas les deux tourner.
+
 ## Scripts
 
 - `npm run dev` : lance le Studio + Hub Bridge WebSocket sur le port dynamique.

@@ -1854,13 +1854,26 @@ wss.on('connection', (ws) => {
 
 async function start() {
   ACTIVE_PORT = await resolveDynamicPort(REQUESTED_PORT, HOST);
+  if (ACTIVE_PORT !== REQUESTED_PORT) {
+    console.warn(
+      `[KJL Airport] Le port ${REQUESTED_PORT} est déjà utilisé — cette instance écoute sur :${ACTIVE_PORT}. ` +
+      'Un autre serveur tourne probablement déjà (fenêtre « npm run dev » laissée ouverte) : fermez-le pour éviter de servir un code périmé par erreur.',
+    );
+  }
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
+    // Port HMR résolu librement, avec le même décalage que le port HTTP :
+    // sinon une deuxième instance échoue sur le port HMR par défaut de Vite
+    // (24678) avec « WebSocket server error: Port 24678 is already in use ».
+    const hmrEnabled = process.env.DISABLE_HMR !== 'true';
+    const hmrPort = hmrEnabled
+      ? await resolveDynamicPort(24678 + (ACTIVE_PORT - REQUESTED_PORT), HOST)
+      : 0;
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr: hmrEnabled && hmrPort > 0 ? { port: hmrPort } : false,
         watch: process.env.DISABLE_HMR === 'true' ? null : {},
       },
       appType: 'spa',
