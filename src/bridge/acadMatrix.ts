@@ -117,13 +117,13 @@ export const ACAD_RELEASES: AcadRelease[] = [
   },
 ];
 
-export const DEFAULT_APP_ID = 'kjl-automation-studio-bridge';
-export const DEFAULT_BUNDLE_NAME = 'KJLAutomationStudioBridge';
+export const DEFAULT_APP_ID = 'kjl-airport-terminal-intel-bridge';
+export const DEFAULT_BUNDLE_NAME = 'KjlAirportTerminalIntelBridge';
 export const DEFAULT_COMMAND_GROUP = 'KJLAUTOSTUDIO';
 export const DEFAULT_COMMAND_PREFIX = 'KJLASTUDIO_';
 export const DEFAULT_AUTH_HEADER = 'X-KJL-Studio-Token';
-export const DEFAULT_PRODUCT_CODE = '{0BA4B1BA-2CCD-44DE-80E8-77161DAF637E}';
-export const DEFAULT_UPGRADE_CODE = '{EDA3241E-EF22-4A2B-996F-1B42084C0171}';
+export const DEFAULT_PRODUCT_CODE = '{712C113C-E7C5-43FA-BE6C-32366DAE0E1F}';
+export const DEFAULT_UPGRADE_CODE = '{0C3EE577-8718-4E0E-9E7A-160CC15F9648}';
 export const DEFAULT_BRIDGE_PORT = 5280;
 export const BRIDGE_PORT_SPAN = 16;
 export const BRIDGE_PROOF_CONTEXT = 'kjl-bridge-proof-v1';

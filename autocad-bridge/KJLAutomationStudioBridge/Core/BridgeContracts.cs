@@ -15,10 +15,10 @@ namespace KJL.AutomationStudio.Bridge.Core
     public static class BridgeRuntimeInfo
     {
         public const string ContractVersion = "1.3";
-        public const string DefaultAppId = "kjl-automation-studio-bridge";
-        public const string DefaultServiceName = "KJLAutomationStudioBridge";
-        public const string DefaultProductCode = "{0BA4B1BA-2CCD-44DE-80E8-77161DAF637E}";
-        public const string DefaultUpgradeCode = "{EDA3241E-EF22-4A2B-996F-1B42084C0171}";
+        public const string DefaultAppId = "kjl-airport-terminal-intel-bridge";
+        public const string DefaultServiceName = "KjlAirportTerminalIntelBridge";
+        public const string DefaultProductCode = "{712C113C-E7C5-43FA-BE6C-32366DAE0E1F}";
+        public const string DefaultUpgradeCode = "{0C3EE577-8718-4E0E-9E7A-160CC15F9648}";
         public const string DefaultCommandGroup = "KJLAUTOSTUDIO";
         public const string DefaultCommandPrefix = "KJLASTUDIO_";
         public const string DefaultAuthHeader = "X-KJL-Studio-Token";
@@ -34,7 +34,7 @@ namespace KJL.AutomationStudio.Bridge.Core
         public static string ProductCode = DefaultProductCode;
         public static string CommandPrefix = DefaultCommandPrefix;
         public static string AuthHeader = DefaultAuthHeader;
-        public static string Version = "3.0.0";
+        public static string Version = "3.2.0";
         public static string TargetSeries = "R25.1 (2026 / net8.0-windows)";
         public static DateTime StartedAtUtc = DateTime.UtcNow;
         public static bool IsRealAutoCadHost = false;

@@ -28,7 +28,7 @@ Le serveur démarre simultanément l’interface web et le hub bridge REST/WebSo
 - `npm run dev` : lance le Studio + Hub Bridge WebSocket sur le port dynamique.
 - `npm run build` : compile le build de production dans `dist/`.
 - `npm run lint` : vérification TypeScript (`tsc --noEmit`).
-- `npm test` : suite de tests unitaires Vitest (162 tests, dont le flux Import Drawing DWG via Bridge, les scripts/chemins du Bridge et la gestion de projets fichiers).
+- `npm test` : suite de tests unitaires Vitest (175 tests, dont le flux Import Drawing DWG via Bridge, la publication gouvernée SyncOps, les scripts/chemins du Bridge et la gestion de projets fichiers).
 - `npm run zip` : empaquetage archive ZIP.
 - `npm run deploy:plugin` : compile, vérifie (10 gates) et déploie le Bridge AutoCAD (Windows + AutoCAD requis ; options transmises après `--`, ex. `npm run deploy:plugin -- --targets 2026 --verify-only`). Équivalent : `scripts/deploy-bridge.bat`.
 - `npm run deploy:plugin:tests` : tests C# TCP/HTTP du plugin (`dotnet` requis).
@@ -70,7 +70,9 @@ Le moteur `topoTwinEngine` calcule la topologie réelle des zones sur leurs cont
 - 📘 **Guide complet : [`TopoTwin.md`](TopoTwin.md)** — accès pas à pas, lecture de la carte Couverture, workflow des ouvertures (détection → enregistrement → édition), alertes de validation, exports CSV, FAQ et limites connues.
 - **Ouvertures (portes/sas)** : une frontière partagée n’est pas une porte. Les `Opening` sont détectées uniquement sur preuve — segmentation de circulation franchissant la frontière, flux tracé, ou nœud CHECKPOINT/GATE/DOOR posé sur la frontière — puis enregistrées en un clic (module Rapports → TopoTwin → « Enregistrer les ouvertures détectées »). Enregistrées, elles sont cliquables sur le plan (symbologie Couverture) et éditables dans l’inspecteur (type, largeur libre — jamais inventée, état, direction, badge requis). La validation alerte sur les frontières restreinte/public sans ouverture contrôlée, les ouvertures hors frontière (>0,5 m) et les largeurs insuffisantes. Le **graphe PMR/évacuation** (module Rapports) calcule, sur les ouvertures enregistrées, les zones atteignables en accessibilité PMR (≥ 0,90 m, piéton, non fermé, ascenseur/rampe entre niveaux) depuis les entrées publiques et celles disposant d’une issue PMR — alertes `PMR_*` dans la validation.
 
-Hypothèses MVP : anneaux simples non auto-intersectants ; les trous et contours multiples sont gérés par signes (+ extérieur / − trou). Les ouvertures (portes/sas) et la publication vers AutoCAD relèvent des chantiers SyncOps suivants.
+Hypothèses MVP : anneaux simples non auto-intersectants ; les trous et contours multiples sont gérés par signes (+ extérieur / − trou). Les ouvertures (portes/sas) sont traitées par le moteur d’ouvertures ; la publication gouvernée vers AutoCAD relève de SyncOps (voir ci-dessous).
+
+**SyncOps (publication gouvernée MVP).** Depuis l’onglet « SyncOps » du gestionnaire de plans : le Bridge scanne le DWG actif et ne remonte que les entités taguées par XDATA (regapp `KJL_ATI_SYNC` : UUID déterministe de zone, code, hash de contenu) ; l’app calcule un plan relu par l’utilisateur (create/update/retire/skip par zone, anneau extérieur en mètres, calques `KJL_ZONE_<CODE>`) ; la publication s’applique en une seule transaction AutoCAD (tout ou rien) et renvoie un journal permettant un rollback explicite. Aucune écriture sans confirmation ; la DEMO SIMULATION n’écrit jamais dans le DWG. Le bundle déployé s’appelle désormais **`KjlAirportTerminalIntelBridge`** (DLL `KjlAirportTerminalIntelBridge.dll`, appId `kjl-airport-terminal-intel-bridge`, version 3.2.0) : les anciens bundles `KJLAutomationStudioBridge.bundle` présents dans `%AppData%\Autodesk\ApplicationPlugins` doivent être supprimés pour éviter un double chargement.
 
 ## Connexion AutoCAD réelle (Windows)
 

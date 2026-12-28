@@ -2,7 +2,7 @@
  * KJL Airport Terminal & Plan Intelligence — Unified Full-Stack Server & AutoCAD Bridge Hub
  *
  * Implements the exact same AutoCAD Bridge protocol as KJL_CADWORKFOLOW2_-ULTIMATE-2027_V4_GM:
- * - Identity: appId = "kjl-automation-studio-bridge", bundle = "KJLAutomationStudioBridge"
+ * - Identity: appId = "kjl-airport-terminal-intel-bridge", bundle = "KjlAirportTerminalIntelBridge"
  * - Auth header: "X-KJL-Studio-Token" loaded via scripts/local-auth.mjs (adopts deployed bridge.config.json token)
  * - Port range: 127.0.0.1:5280..5295 (BRIDGE_PORT_SPAN = 16) with HMAC-SHA256 /health?nonce= challenge verification
  * - Same-origin loopback proxy: /api/bridge/proxy/* with strict route allowlist and HMAC identity check
@@ -187,6 +187,9 @@ const PROXY_ROUTES: Record<string, ReadonlySet<string>> = {
     '/api/v1/selection/previous',
     '/api/v1/entities/create',
     '/api/v1/entities/modify',
+    '/api/v1/syncops/scan',
+    '/api/v1/syncops/apply',
+    '/api/v1/syncops/rollback',
     '/api/v1/annotations/find-replace',
     '/api/v1/annotations/audit',
     '/api/v1/qa/audit',
@@ -376,7 +379,7 @@ function isAllowedBridgePort(port: number): boolean {
   return port >= BASE_BRIDGE_PORT && port < Math.min(65536, BASE_BRIDGE_PORT + BRIDGE_PORT_SPAN);
 }
 
-/** HMAC-SHA256 proof matching KJLAutomationStudioBridge LoopbackHttpServer.ComputeHealthProof */
+/** HMAC-SHA256 proof matching KjlAirportTerminalIntelBridge LoopbackHttpServer.ComputeHealthProof */
 function computeHealthProof(token: string, nonce: string, appId: string, service: string): string {
   const msg = `${BRIDGE_PROOF_CONTEXT}|${nonce}|${appId || ''}|${service || ''}`;
   return crypto.createHmac('sha256', Buffer.from(token, 'utf8')).update(Buffer.from(msg, 'utf8')).digest('hex');
@@ -613,7 +616,7 @@ function buildSimulatedProxyResponse(subpath: string, method: string, body: unkn
       method,
       path: subpath,
       echo: body ?? {},
-      note: 'Réponse DEMO SIMULATION — connectez AutoCAD Windows + KJLAutomationStudioBridge.bundle pour une exécution native.',
+      note: 'Réponse DEMO SIMULATION — connectez AutoCAD Windows + KjlAirportTerminalIntelBridge.bundle pour une exécution native.',
       timestampUtc: now,
     },
   };

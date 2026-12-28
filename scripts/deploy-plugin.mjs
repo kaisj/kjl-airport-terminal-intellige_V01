@@ -41,7 +41,7 @@ function val(f, d = '') {
 }
 
 const HELP = `
-${bold('KJL AutoCAD Automation Studio — déploiement du plugin (KJLAutomationStudioBridge)')}
+${bold('KJL Airport Terminal Intel — déploiement du plugin (KjlAirportTerminalIntelBridge)')}
 
 ${bold('Usage :')} npm run deploy:plugin -- [options]
 
@@ -53,8 +53,8 @@ ${bold('Options principales')}
   --strategy Family|PerYear (défaut Family = 7 DLL partagées)
   --sdk-mode Hybrid|NuGet|Local
   --configuration Release|Debug
-  --bundle-name <nom>       (défaut KJLAutomationStudioBridge)
-  --app-version <x.y.z>     (défaut 3.0.0)
+  --bundle-name <nom>       (défaut KjlAirportTerminalIntelBridge)
+  --app-version <x.y.z>     (défaut 3.2.0)
   --port <n>                Port HTTP dédié (défaut 5280)
   --auth-token <t>          Jeton bridge (sinon jeton local fort généré et réutilisé)
   --require-token           Conservé pour compatibilité : l'authentification est toujours active
@@ -180,7 +180,7 @@ async function runInventory() {
 async function main() {
   console.log(`${stamp()} ${cyan('┌─────────────────────────────────────────────────────────────┐')}`);
   console.log(`${stamp()} ${cyan('│')} ${bold('KJL Automation Studio — Pipeline Build · Verify · Deploy')}     ${cyan('│')}`);
-  console.log(`${stamp()} ${cyan('│')} ${dim('Plugin dédié : KJLAutomationStudioBridge · port 5280 · v3.0.0')} ${cyan('│')}`);
+  console.log(`${stamp()} ${cyan('│')} ${dim('Plugin dédié : KjlAirportTerminalIntelBridge · port 5280 · v3.2.0')} ${cyan('│')}`);
   console.log(`${stamp()} ${cyan('└─────────────────────────────────────────────────────────────┘')}`);
 
   if (IS_WIN) {
