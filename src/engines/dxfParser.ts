@@ -111,17 +111,20 @@ export function firstImportedLevelId(geometries: EntityGeometry[], layers: Layer
 
 interface ParsedPair { code: number; value: string; }
 
-function parsePairs(content: string): ParsedPair[] {
-  const lines = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
-  const pairs: ParsedPair[] = [];
-  for (let i = 0; i + 1 < lines.length; i += 2) {
-    const code = parseInt(lines[i].trim(), 10);
-    if (!Number.isNaN(code)) {
-      pairs.push({ code, value: lines[i + 1].trim() });
-    }
-  }
-  return pairs;
+interface RawLayerInfo {
+  name: string; aci: number; flags: number; count: number; closedCount: number; lineWeight: number;
 }
+
+interface RawDxfParseResult {
+  detectedUnits: DrawingUnits;
+  insunitsFound: boolean;
+  layers: Map<string, RawLayerInfo>;
+  entities: RawDxfEntity[];
+  blockDefs: Map<string, BlockDef>;
+}
+
+/** Cède le thread principal au navigateur (barre de progression / repaint). */
+const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 function guessLevelHint(layerName: string): string | null {
   const u = layerName.toUpperCase();
@@ -166,8 +169,17 @@ interface BlockDef {
   entities: RawDxfEntity[];
 }
 
-function parseDxfRaw(content: string) {
-  const pairs = parsePairs(content);
+function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> {
+  // Construction des couples code/valeur par morceaux : sur un DXF de
+  // dizaines de Mo, un split+parseInt synchrones bloquent l'onglet
+  // (« Page ne répondant pas ») — le générateur rend la main régulièrement.
+  const lines = content.split(/\r\n|\r|\n/);
+  const pairs: ParsedPair[] = [];
+  for (let li = 0; li + 1 < lines.length; li += 2) {
+    const code = parseInt(lines[li].trim(), 10);
+    if (!Number.isNaN(code)) pairs.push({ code, value: lines[li + 1].trim() });
+    if (li > 0 && li % 200_000 === 0) yield li / lines.length;
+  }
   let detectedUnits: DrawingUnits = 'Unitless';
   let insunitsFound = false;
   const layers = new Map<string, { name: string; aci: number; flags: number; count: number; closedCount: number; lineWeight: number }>();
@@ -401,7 +413,12 @@ function parseDxfRaw(content: string) {
     };
   };
 
+  let lastProgressI = 0;
   while (i < pairs.length) {
+    if (i - lastProgressI > 30_000) {
+      lastProgressI = i;
+      yield i / pairs.length;
+    }
     const p = pairs[i];
     if (p.code === 0 && p.value === 'SECTION') {
       section = pairs[i + 1]?.code === 2 ? pairs[i + 1].value.toUpperCase() : '';
@@ -449,8 +466,11 @@ function parseDxfRaw(content: string) {
         i++;
       }
       const defEnts: RawDxfEntity[] = [];
+      let defReadCount = 0;
       while (i < pairs.length && pairs[i].code === 0 && pairs[i].value.toUpperCase() !== 'ENDBLK') {
         const ent = readEntity();
+        defReadCount++;
+        if (defReadCount % 1_000 === 0) yield i / pairs.length;
         if (ent && ent.type !== 'SEQEND') defEnts.push(ent);
       }
       if (i < pairs.length && pairs[i].code === 0) i++; // ENDBLK
@@ -475,6 +495,28 @@ function parseDxfRaw(content: string) {
   }
 
   return { detectedUnits, insunitsFound, layers, entities, blockDefs };
+}
+
+function parseDxfRaw(content: string): RawDxfParseResult {
+  const gen = parseDxfRawGen(content);
+  let step = gen.next();
+  while (!step.done) step = gen.next();
+  return step.value;
+}
+
+async function parseDxfRawAsync(
+  content: string,
+  onProgress?: (p: number) => void,
+): Promise<RawDxfParseResult> {
+  const gen = parseDxfRawGen(content);
+  let step = gen.next();
+  while (!step.done) {
+    onProgress?.(step.value);
+    await tick();
+    step = gen.next();
+  }
+  onProgress?.(1);
+  return step.value;
 }
 
 // --- Expansion des références de blocs (INSERT) en espace DXF brut ---
@@ -511,12 +553,27 @@ function insertXform(ins: RawDxfEntity, baseX: number, baseY: number): Xform {
 }
 
 const MAX_BLOCK_DEPTH = 6;
+// Plafonds anti-crash pour les très gros plans (ex. PTB 13 : 58 Mo, ~9 000
+// INSERT) : sans plafond, le dépliage peut générer des centaines de milliers
+// de géométries et figer l'onglet pendant l'import. Au-delà du budget, les
+// INSERT restent des repères BlockReference (le plan reste navigable).
+export const MAX_EXPANDED_CHILDREN = 150_000;
+const MAX_CHILDREN_PER_INSERT = 2_000;
+const MAX_BLOCK_DEF_ENTITIES = 2_000;
+
+export interface BlockExpansionStats {
+  expandedCount: number;
+  cappedInsertCount: number;
+  oversizedInsertCount: number;
+}
 
 function expandBlockEntities(
   entities: RawDxfEntity[],
   blockDefs: Map<string, BlockDef>,
-): RawDxfEntity[] {
+): { entities: RawDxfEntity[]; stats: BlockExpansionStats } {
   const out: RawDxfEntity[] = [];
+  const stats: BlockExpansionStats = { expandedCount: 0, cappedInsertCount: 0, oversizedInsertCount: 0 };
+  const budget = { emitted: 0 };
 
   const emitTransformed = (
     src: RawDxfEntity,
@@ -525,6 +582,8 @@ function expandBlockEntities(
     counter: { n: number },
     layerContext: string,
   ): void => {
+    if (budget.emitted >= MAX_EXPANDED_CHILDREN || counter.n >= MAX_CHILDREN_PER_INSERT) return;
+    budget.emitted++;
     // Calque « 0 » d'une définition = calque de l'INSERT (règle AutoCAD).
     const layer = src.layer === '0' ? layerContext : src.layer;
     const pt = (x: number, y: number): [number, number] => applyXform(m, x, y);
@@ -593,7 +652,7 @@ function expandBlockEntities(
     layerContext: string,
     depth: number,
   ): void => {
-    if (depth > MAX_BLOCK_DEPTH) return;
+    if (depth > MAX_BLOCK_DEPTH || budget.emitted >= MAX_EXPANDED_CHILDREN) return;
     for (const child of def.entities) {
       if (child.type === 'INSERT') {
         const nested = blockDefs.get(child.blockName);
@@ -612,14 +671,28 @@ function expandBlockEntities(
     if (e.type !== 'INSERT') continue;
     const def = blockDefs.get(e.blockName);
     if (!def) continue;
-    expandDef(def, insertXform(e, def.baseX, def.baseY), e.handle, { n: 0 }, e.layer, 1);
+    if (def.entities.length > MAX_BLOCK_DEF_ENTITIES) {
+      stats.oversizedInsertCount++;
+      continue;
+    }
+    const counter = { n: 0 };
+    const before = budget.emitted;
+    expandDef(def, insertXform(e, def.baseX, def.baseY), e.handle, counter, e.layer, 1);
+    const emittedHere = budget.emitted - before;
+    stats.expandedCount += emittedHere;
+    if (
+      def.entities.length > 0 &&
+      (counter.n >= MAX_CHILDREN_PER_INSERT || budget.emitted >= MAX_EXPANDED_CHILDREN)
+    ) {
+      stats.cappedInsertCount++;
+    }
   }
-  return out;
+  return { entities: out, stats };
 }
 
 /** Step 1 of the cleaning wizard: inspect a DXF before importing so the user can filter layers & verify units/floors. */
-export function inspectDxfFile(content: string, fileName: string): DxfInspectionSummary {
-  const { detectedUnits, insunitsFound, layers, entities } = parseDxfRaw(content);
+function summarizeInspection(raw: RawDxfParseResult, fileName: string): DxfInspectionSummary {
+  const { detectedUnits, insunitsFound, layers, entities } = raw;
   const entityCounts: Record<string, number> = {};
   let closedContourCount = 0;
   let openEntityCount = 0;
@@ -661,7 +734,7 @@ export function inspectDxfFile(content: string, fileName: string): DxfInspection
     warnings.push('Aucune polyligne fermée détectée : les entités seront importées en fond de plan (utilisez le module Zonage pour vérifier les contours ouverts).');
   }
   if (entityCounts['XREF'] || entityCounts['INSERT']) {
-    warnings.push(`Présence de ${entityCounts['INSERT'] ?? 0} blocs INSERT — importés comme repères BlockReference ; les blocs porte/door alimentent les ouvertures TopoTwin.`);
+    warnings.push(`Présence de ${entityCounts['INSERT'] ?? 0} blocs INSERT — dépliés en géométries réelles (plafond anti-crash : ${MAX_EXPANDED_CHILDREN.toLocaleString('fr-FR')} entités générées, les blocs au-delà restent des repères) ; les blocs porte/door alimentent les ouvertures TopoTwin.`);
   }
 
   return {
@@ -683,14 +756,34 @@ export function inspectDxfFile(content: string, fileName: string): DxfInspection
   };
 }
 
+export function inspectDxfFile(content: string, fileName: string): DxfInspectionSummary {
+  return summarizeInspection(parseDxfRaw(content), fileName);
+}
+
+/** Inspection asynchrone par morceaux pour les gros DXF (ne fige pas l'onglet). */
+export async function inspectDxfFileAsync(
+  content: string,
+  fileName: string,
+  onProgress?: (p: number) => void,
+): Promise<DxfInspectionSummary> {
+  const raw = await parseDxfRawAsync(content, onProgress);
+  return summarizeInspection(raw, fileName);
+}
+
 /** Step 2: actually parse & convert the DXF into canonical IR v2.0 Layer-1 entities. */
-export function importDxfFile(content: string, fileName: string, options: DxfImportOptions, existingLevels?: Level[]): DxfImportResult {
-  const { detectedUnits, insunitsFound, layers, entities, blockDefs } = parseDxfRaw(content);
+function* buildImportResultGen(
+  raw: RawDxfParseResult,
+  fileName: string,
+  contentHead: string,
+  options: DxfImportOptions,
+  existingLevels?: Level[],
+): Generator<number, DxfImportResult> {
+  const { detectedUnits, insunitsFound, layers, entities, blockDefs } = raw;
   const units = options.overrideUnits ?? (detectedUnits === 'Unitless' ? 'Meters' : detectedUnits);
   const factor = UNIT_TO_METERS[units] * (options.scaleMultiplier ?? 1);
   const offset = options.originOffset ?? { x: 0, y: 0 };
   const excluded = new Set((options.excludedLayers ?? []).map((s) => s.toLowerCase()));
-  const drawingId = `dwg-dxf-${hashString(fileName + ':' + content.slice(0, 512)).slice(0, 10)}`;
+  const drawingId = `dwg-dxf-${hashString(fileName + ':' + contentHead).slice(0, 10)}`;
   const warnings: string[] = [];
 
   if (!insunitsFound || detectedUnits === 'Unitless') {
@@ -733,9 +826,17 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
 
   // Blocs instanciés : les définitions sont développées en entités réelles
   // (les marqueurs INSERT d'origine restent pour la détection d'ouvertures).
-  const expandedEntities = expandBlockEntities(entities, blockDefs);
+  const { entities: expandedEntities, stats: expansionStats } = expandBlockEntities(entities, blockDefs);
+  if (expansionStats.cappedInsertCount > 0) {
+    warnings.push(`Dépliage des blocs plafonné (budget de ${MAX_EXPANDED_CHILDREN.toLocaleString('fr-FR')} entités générées atteint) : ${expansionStats.cappedInsertCount} INSERT tronqué(s) ou resté(s) en repère. Importez moins de calques pour en déplier davantage.`);
+  }
+  if (expansionStats.oversizedInsertCount > 0) {
+    warnings.push(`${expansionStats.oversizedInsertCount} INSERT rattaché(s) à un bloc trop volumineux (plus de ${MAX_BLOCK_DEF_ENTITIES} entités) : non déplié(s), repère BlockReference conservé.`);
+  }
 
-  for (const e of expandedEntities) {
+  for (let ei = 0; ei < expandedEntities.length; ei++) {
+    if (ei > 0 && ei % 15_000 === 0) yield ei / expandedEntities.length;
+    const e = expandedEntities[ei];
     if (excluded.has(e.layer.toLowerCase())) continue;
     const layerId = layerIdByName.get(e.layer) ?? `lyr-${drawingId}-0`;
     const levelId =
@@ -961,4 +1062,37 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
   };
 
   return { drawing, layers: outLayers, geometries, texts, candidateZoneGeomIds, warnings, detectedUnits };
+}
+
+export function importDxfFile(content: string, fileName: string, options: DxfImportOptions, existingLevels?: Level[]): DxfImportResult {
+  const raw = parseDxfRaw(content);
+  const gen = buildImportResultGen(raw, fileName, content.slice(0, 512), options, existingLevels);
+  let step = gen.next();
+  while (!step.done) step = gen.next();
+  return step.value;
+}
+
+/**
+ * Import asynchrone par morceaux pour les gros DXF : le parsing puis la
+ * conversion rendent la main au navigateur entre chaque morceau, avec une
+ * progression 0→1 (0–60 % parsing, 60–100 % conversion) pour l'assistant.
+ */
+export async function importDxfFileAsync(
+  content: string,
+  fileName: string,
+  options: DxfImportOptions,
+  existingLevels?: Level[],
+  onProgress?: (p: number) => void,
+): Promise<DxfImportResult> {
+  onProgress?.(0);
+  const raw = await parseDxfRawAsync(content, (p) => onProgress?.(p * 0.6));
+  const gen = buildImportResultGen(raw, fileName, content.slice(0, 512), options, existingLevels);
+  let step = gen.next();
+  while (!step.done) {
+    onProgress?.(0.6 + step.value * 0.4);
+    await tick();
+    step = gen.next();
+  }
+  onProgress?.(1);
+  return step.value;
 }
