@@ -483,6 +483,17 @@ export function PlanCanvas({
     return project.geometries.filter((g) => g.levelId === activeLevelId && !zoneGeomIds.has(g.id));
   }, [project.geometries, project.zones, activeLevelId]);
 
+  // Handles racines des INSERT expansés à l'import (enfants « <handle>#n ») :
+  // leur marqueur n'est pas dessiné, les enfants portent le vrai dessin.
+  const expandedInsertRoots = useMemo(() => {
+    const roots = new Set<string>();
+    for (const g of levelBgGeoms) {
+      const cut = g.dwgHandle.indexOf('#');
+      if (cut > 0) roots.add(g.dwgHandle.slice(0, cut));
+    }
+    return roots;
+  }, [levelBgGeoms]);
+
   const levelGeomsAll = useMemo(() => project.geometries.filter((g) => g.levelId === activeLevelId), [project.geometries, activeLevelId]);
   const levelZones = useMemo(() => project.zones.filter((z) => z.levelId === activeLevelId), [project.zones, activeLevelId]);
   // TopoTwin (MVP) : rapport exact calculé seulement en symbologie Couverture.
@@ -1537,6 +1548,28 @@ export function PlanCanvas({
             {levelBgGeoms.map((g: EntityGeometry) => {
               const isSelGeom = selectedIds.has(`GEOMETRY:${g.id}`);
               const inPickStack = !!pickStack && pickStack.candidates.some((c) => c.kind === 'GEOMETRY' && c.id === g.id);
+              if (g.entityType === 'BlockReference') {
+                if (expandedInsertRoots.has(g.dwgHandle)) return null;
+                // Définition absente (ex. DXF filtré côté serveur sans la
+                // section BLOCKS) : petit carré orienté plutôt qu'un cercle.
+                const rotDeg = Number(g.attributes?.BLOCK_ROTATION_DEG ?? 0);
+                const sz = strokeWorldForPx(11, pxPerMeter);
+                return (
+                  <rect
+                    key={g.id}
+                    x={-sz / 2}
+                    y={-sz / 2}
+                    width={sz}
+                    height={sz}
+                    transform={`translate(${g.centroid.x} ${-g.centroid.y}) rotate(${(-rotDeg).toFixed(1)})`}
+                    fill="none"
+                    stroke={isSelGeom ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : readableCadStrokeColor(g.trueColorHex, theme)}
+                    strokeWidth={cadStrokeWidthWorld(g.lineWeight, pxPerMeter, 0.7, 2.2)}
+                    opacity={0.92}
+                    pointerEvents="none"
+                  />
+                );
+              }
               return (
                 <path
                   key={g.id}
