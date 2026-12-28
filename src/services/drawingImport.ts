@@ -34,12 +34,39 @@ export interface BridgeCallFn {
   ): Promise<BridgeProxyResult>;
 }
 
+/** Poids par calque d'un DXF volumineux, inspecté côté serveur en streaming. */
+export interface ExportedDxfLayerInfo {
+  name: string;
+  entities: number;
+  approxBytes: number;
+}
+
 export interface ExportedDxfContent {
   ok: boolean;
   fileName?: string;
   content?: string;
   error?: string;
+  /** Délai de lecture dépassé (fichier volumineux) — distinct d'une panne réseau. */
+  timeout?: boolean;
+  /** Taille du DXF exporté, en octets (quand le serveur la fournit). */
+  sizeBytes?: number;
+  /** True quand le DXF est trop volumineux pour être lu en entier par le navigateur. */
+  tooLarge?: boolean;
+  /** Calques disponibles pour un filtrage (présent si tooLarge). */
+  layers?: ExportedDxfLayerInfo[];
+  totalEntities?: number;
 }
+
+/**
+ * Budgets de temps du flux DWG. Un DWG de 40 Mo s'ouvre dans AutoCAD en
+ * plusieurs dizaines de secondes/minutes et son DXF ASCII peut dépasser
+ * 300 Mo : les anciens délais (60 s / 120 s / lecture 30 s) faisaient
+ * échouer silencieusement tous les gros fichiers.
+ */
+export const DWG_OPEN_TIMEOUT_MS = 300000;
+export const DWG_EXPORT_TIMEOUT_MS = 900000;
+export const DXF_READ_TIMEOUT_MS = 180000;
+export const DXF_FILTERED_READ_TIMEOUT_MS = 600000;
 
 export type FetchExportedDxfFn = (dxfPath: string) => Promise<ExportedDxfContent>;
 
@@ -56,13 +83,31 @@ export interface ImportDrawingViaBridgeOptions {
 export interface ImportDrawingViaBridgeResult {
   ok: boolean;
   /** Code stable pour l'UI. */
-  code?: 'INVALID_PATH' | 'SIMULATION' | 'OFFLINE' | 'OPEN_FAILED' | 'EXPORT_FAILED' | 'READ_FAILED';
+  code?: 'INVALID_PATH' | 'SIMULATION' | 'OFFLINE' | 'OPEN_FAILED' | 'EXPORT_FAILED' | 'READ_FAILED' | 'TIMEOUT' | 'NEEDS_LAYER_FILTER';
   error?: string;
   fileName?: string;
   content?: string;
   dxfPath?: string;
   dwgPath?: string;
+  /** Taille du DXF exporté (octets) quand elle est connue. */
+  sizeBytes?: number;
+  /** Calques proposés quand code = NEEDS_LAYER_FILTER (DXF trop volumineux). */
+  layers?: ExportedDxfLayerInfo[];
   steps: DrawingImportStep[];
+}
+
+/** Formate une taille en Mo lisibles (« 287 Mo », « 3,5 Mo »). */
+export function formatMegabytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 10) return `${Math.round(mb)} Mo`;
+  return `${mb.toFixed(1).replace('.', ',')} Mo`;
+}
+
+/** Réponse Bridge signalant un délai dépassé (timeout honnête du proxy serveur). */
+export function isTimeoutBridgeData(data: unknown): boolean {
+  const rec = asRecord(data);
+  return rec?.timeout === true;
 }
 
 const FORBIDDEN_PATH_CHARS = /["';|<>*?]/;
@@ -141,13 +186,16 @@ function bridgeErrorMessage(result: BridgeProxyResult, fallback: string): string
  * chemins enregistrés lors d'un export-dxf réussi (registre à TTL), jamais
  * un chemin arbitraire du navigateur.
  */
-export async function fetchExportedDxfContent(dxfPath: string): Promise<ExportedDxfContent> {
+export async function fetchExportedDxfContent(
+  dxfPath: string,
+  timeoutMs: number = DXF_READ_TIMEOUT_MS,
+): Promise<ExportedDxfContent> {
   try {
     const res = await fetch('/api/bridge/drawing-content', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: dxfPath }),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     let data: unknown = null;
     try {
@@ -156,17 +204,84 @@ export async function fetchExportedDxfContent(dxfPath: string): Promise<Exported
       data = null;
     }
     const rec = asRecord(data);
+    const sizeBytes = typeof rec?.sizeBytes === 'number' ? (rec.sizeBytes as number) : undefined;
+    // DXF trop volumineux : le serveur a inspecté les calques en streaming
+    // au lieu de renvoyer le fichier entier — l'UI propose le filtrage.
+    if (res.ok && rec?.ok === true && rec?.tooLarge === true) {
+      return {
+        ok: true,
+        tooLarge: true,
+        sizeBytes,
+        fileName: typeof rec.fileName === 'string' ? rec.fileName : drawingBaseName(dxfPath),
+        layers: Array.isArray(rec.layers) ? (rec.layers as ExportedDxfLayerInfo[]) : [],
+        totalEntities: typeof rec.totalEntities === 'number' ? (rec.totalEntities as number) : undefined,
+      };
+    }
     if (!res.ok || rec?.ok !== true || typeof rec?.content !== 'string') {
       const err = typeof rec?.error === 'string' ? rec.error : `Lecture du DXF exporté impossible (HTTP ${res.status}).`;
-      return { ok: false, error: err };
+      return { ok: false, error: err, sizeBytes };
     }
     return {
       ok: true,
+      sizeBytes,
       fileName: typeof rec.fileName === 'string' ? rec.fileName : drawingBaseName(dxfPath),
       content: rec.content as string,
     };
   } catch (err) {
-    return { ok: false, error: `Lecture du DXF exporté impossible (${(err as Error).message}).` };
+    const timedOut = (err as Error).name === 'TimeoutError' || (err as Error).name === 'AbortError';
+    return {
+      ok: false,
+      timeout: timedOut,
+      error: timedOut
+        ? 'Lecture du DXF exporté trop longue (délai dépassé). Le DXF est sans doute très volumineux : réessayez — le serveur proposera alors un filtrage par calques.'
+        : `Lecture du DXF exporté impossible (${(err as Error).message}).`,
+    };
+  }
+}
+
+/**
+ * Lit le DXF exporté filtré sur les calques choisis (gros DXF inspectés
+ * côté serveur). Le serveur ne renvoie que HEADER + TABLES + les entités
+ * des calques demandés.
+ */
+export async function fetchFilteredExportedDxfContent(
+  dxfPath: string,
+  layers: string[],
+): Promise<ExportedDxfContent> {
+  try {
+    const res = await fetch('/api/bridge/drawing-content/filtered', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: dxfPath, layers }),
+      signal: AbortSignal.timeout(DXF_FILTERED_READ_TIMEOUT_MS),
+    });
+    let data: unknown = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    const rec = asRecord(data);
+    const sizeBytes = typeof rec?.sizeBytes === 'number' ? (rec.sizeBytes as number) : undefined;
+    if (!res.ok || rec?.ok !== true || typeof rec?.content !== 'string') {
+      const err = typeof rec?.error === 'string' ? rec.error : `Lecture du DXF filtré impossible (HTTP ${res.status}).`;
+      return { ok: false, error: err, sizeBytes };
+    }
+    return {
+      ok: true,
+      sizeBytes,
+      fileName: typeof rec.fileName === 'string' ? rec.fileName : drawingBaseName(dxfPath),
+      content: rec.content as string,
+    };
+  } catch (err) {
+    const timedOut = (err as Error).name === 'TimeoutError' || (err as Error).name === 'AbortError';
+    return {
+      ok: false,
+      timeout: timedOut,
+      error: timedOut
+        ? 'Filtrage du DXF trop long (délai dépassé). Réduisez la sélection de calques ou réessayez.'
+        : `Lecture du DXF filtré impossible (${(err as Error).message}).`,
+    };
   }
 }
 
@@ -222,7 +337,7 @@ export async function importDrawingViaBridge(options: ImportDrawingViaBridgeOpti
     '/api/v1/document/open',
     { path: dwgPath, readOnly: true, simulation: false },
     options.port,
-    60000,
+    DWG_OPEN_TIMEOUT_MS,
   );
   if (isSimulatedBridgeData(openRes.data)) {
     setStep('export-dxf', 'skipped', 'DEMO SIMULATION');
@@ -239,7 +354,7 @@ export async function importDrawingViaBridge(options: ImportDrawingViaBridgeOpti
   if (!openRes.ok) {
     const rec = asRecord(openRes.data);
     return fail(
-      rec?.offline === true ? 'OFFLINE' : 'OPEN_FAILED',
+      isTimeoutBridgeData(openRes.data) ? 'TIMEOUT' : rec?.offline === true ? 'OFFLINE' : 'OPEN_FAILED',
       'open',
       bridgeErrorMessage(openRes, 'Ouverture du DWG refusée par le Bridge'),
     );
@@ -253,7 +368,7 @@ export async function importDrawingViaBridge(options: ImportDrawingViaBridgeOpti
     '/api/v1/document/export-dxf',
     { outputPath: dxfPath, simulation: false },
     options.port,
-    120000,
+    DWG_EXPORT_TIMEOUT_MS,
   );
   if (isSimulatedBridgeData(exportRes.data)) {
     setStep('read-dxf', 'skipped', 'DEMO SIMULATION');
@@ -268,17 +383,41 @@ export async function importDrawingViaBridge(options: ImportDrawingViaBridgeOpti
   if (!exportRes.ok || exportRec?.exported !== true) {
     const rec = asRecord(exportRes.data);
     return fail(
-      rec?.offline === true ? 'OFFLINE' : 'EXPORT_FAILED',
+      isTimeoutBridgeData(exportRes.data) ? 'TIMEOUT' : rec?.offline === true ? 'OFFLINE' : 'EXPORT_FAILED',
       'export-dxf',
       bridgeErrorMessage(exportRes, 'Export DXF (DxfOut) non confirmé par le Bridge'),
     );
   }
-  setStep('export-dxf', 'done', exportedPath);
+  const exportedSize = typeof exportRec?.sizeBytes === 'number' ? (exportRec.sizeBytes as number) : undefined;
+  setStep('export-dxf', 'done', exportedSize ? `${exportedPath} — ${formatMegabytes(exportedSize)}` : exportedPath);
 
   // 3) Lecture du DXF exporté par server.ts (même hôte Windows que le Bridge).
   setStep('read-dxf', 'running');
   const content = await fetchContent(exportedPath);
-  if (!content.ok || typeof content.content !== 'string' || !content.content) {
+  if (!content.ok) {
+    return fail(
+      content.timeout ? 'TIMEOUT' : 'READ_FAILED',
+      'read-dxf',
+      content.error ?? 'DXF exporté vide ou illisible.',
+    );
+  }
+  if (content.tooLarge) {
+    // DXF trop volumineux pour le navigateur : le serveur a inspecté les
+    // calques en streaming ; l'UI propose de ne lire que les calques choisis.
+    const sizeLabel = content.sizeBytes ? formatMegabytes(content.sizeBytes) : 'volumineux';
+    setStep('read-dxf', 'done', `DXF de ${sizeLabel} — filtrage par calques requis`);
+    return {
+      ok: false,
+      code: 'NEEDS_LAYER_FILTER',
+      error: `DXF exporté trop volumineux (${sizeLabel}) pour être lu en entier par le navigateur : choisissez les calques à importer.`,
+      dxfPath: exportedPath,
+      dwgPath,
+      sizeBytes: content.sizeBytes,
+      layers: content.layers ?? [],
+      steps,
+    };
+  }
+  if (typeof content.content !== 'string' || !content.content) {
     return fail('READ_FAILED', 'read-dxf', content.error ?? 'DXF exporté vide ou illisible.');
   }
   setStep('read-dxf', 'done', content.fileName);
@@ -289,6 +428,7 @@ export async function importDrawingViaBridge(options: ImportDrawingViaBridgeOpti
     content: content.content,
     dxfPath: exportedPath,
     dwgPath,
+    sizeBytes: content.sizeBytes,
     steps,
   };
 }

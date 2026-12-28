@@ -14,6 +14,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
+import { createInterface } from 'node:readline';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -34,6 +35,7 @@ import {
   DEFAULT_PRODUCT_CODE,
   DEFAULT_UPGRADE_CODE,
 } from './src/bridge/acadMatrix.ts';
+import { collectFilteredDxf, inspectDxfStream } from './src/engines/dxfStreamFilter.ts';
 import { loadOrCreateLocalApiToken } from './scripts/local-auth.mjs';
 
 const REQUESTED_PORT = Number(process.env.PORT) || 3000;
@@ -64,9 +66,23 @@ const MAX_PROXY_RESPONSE_BYTES = 10 * 1024 * 1024;
 // DXF généré est enregistré ici (TTL court) ; seul un chemin enregistré peut
 // ensuite être relu par POST /api/bridge/drawing-content — jamais un chemin
 // arbitraire fourni par le navigateur.
-const MAX_EXPORTED_DXF_BYTES = 25 * 1024 * 1024;
+// Lecture directe (JSON complet en une réponse) réservée aux DXF raisonnables.
+// Au-delà (DWG volumineux → DXF de plusieurs centaines de Mo), le serveur
+// inspecte le fichier en streaming et ne renvoie que les calques choisis
+// par l'utilisateur (POST /api/bridge/drawing-content/filtered).
+const DIRECT_DXF_READ_LIMIT_BYTES = 40 * 1024 * 1024;
+const FILTERED_DXF_LIMIT_BYTES = 120 * 1024 * 1024;
 const EXPORTED_DXF_TTL_MS = 30 * 60 * 1000;
 const exportedDxfFiles = new Map<string, number>();
+
+/** Lignes d'un fichier DXF en streaming — jamais chargé en entier en mémoire. */
+async function* dxfFileLines(filePath: string): AsyncGenerator<string> {
+  const rl = createInterface({
+    input: fs.createReadStream(filePath, { encoding: 'utf8' }),
+    crlfDelay: Infinity,
+  });
+  for await (const line of rl) yield line;
+}
 
 function exportedDxfKey(rawPath: string): string {
   const resolved = path.resolve(rawPath);
@@ -1393,14 +1409,71 @@ app.post('/api/bridge/drawing-content', async (req: Request, res: Response) => {
     if (!stat.isFile()) {
       return res.status(404).json({ ok: false, error: 'DXF exporté introuvable.' });
     }
-    if (stat.size > MAX_EXPORTED_DXF_BYTES) {
+    if (stat.size <= DIRECT_DXF_READ_LIMIT_BYTES) {
+      const content = await fs.promises.readFile(resolved, 'utf8');
+      return res.json({ ok: true, fileName: path.basename(resolved), path: resolved, sizeBytes: stat.size, content });
+    }
+    // DXF volumineux : inspection en streaming (calques, entités et poids
+    // approché par calque). Le navigateur choisira les calques à conserver
+    // puis lira le DXF filtré via /drawing-content/filtered — le fichier
+    // complet (plusieurs centaines de Mo) ne transite jamais par le navigateur.
+    const inspection = await inspectDxfStream(dxfFileLines(resolved));
+    return res.json({
+      ok: true,
+      tooLarge: true,
+      fileName: path.basename(resolved),
+      path: resolved,
+      sizeBytes: stat.size,
+      totalEntities: inspection.totalEntities,
+      layers: inspection.layers,
+    });
+  } catch {
+    return res.status(404).json({ ok: false, error: `DXF exporté introuvable : ${resolved}` });
+  }
+});
+
+// Lecture filtrée d'un DXF exporté volumineux : seuls les calques choisis
+// sont renvoyés (HEADER + TABLES + entités ENTITIES de ces calques).
+app.post('/api/bridge/drawing-content/filtered', async (req: Request, res: Response) => {
+  const schema = z.object({
+    path: z.string().min(1).max(500),
+    layers: z.array(z.string().min(1).max(255)).min(1).max(2000),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ ok: false, error: 'Requête de filtrage DXF invalide (chemin + liste de calques requise).' });
+  }
+  if (!isRememberedExportedDxf(parsed.data.path)) {
+    return res.status(403).json({
+      ok: false,
+      error: 'DXF non autorisé : seul un fichier généré par un export-dxf (DxfOut) réussi sur cet hôte peut être relu. Convertissez d\'abord le DWG via le Bridge.',
+    });
+  }
+  const resolved = path.resolve(parsed.data.path);
+  if (!resolved.toLowerCase().endsWith('.dxf')) {
+    return res.status(400).json({ ok: false, error: 'Extension .dxf attendue.' });
+  }
+  try {
+    const stat = await fs.promises.stat(resolved);
+    if (!stat.isFile()) {
+      return res.status(404).json({ ok: false, error: 'DXF exporté introuvable.' });
+    }
+    const content = await collectFilteredDxf(dxfFileLines(resolved), new Set(parsed.data.layers));
+    const bytes = Buffer.byteLength(content, 'utf8');
+    if (bytes > FILTERED_DXF_LIMIT_BYTES) {
       return res.status(413).json({
         ok: false,
-        error: `DXF exporté trop volumineux (${Math.round(stat.size / (1024 * 1024))} Mo > ${Math.round(MAX_EXPORTED_DXF_BYTES / (1024 * 1024))} Mo) : importez-le directement via le sélecteur .dxf.`,
+        error: `DXF filtré trop volumineux (${Math.round(bytes / (1024 * 1024))} Mo > ${Math.round(FILTERED_DXF_LIMIT_BYTES / (1024 * 1024))} Mo) : réduisez la sélection de calques, ou purgez le DWG dans AutoCAD (PURGE, AUDIT, détacher XREF/raster inutiles) avant de réexporter.`,
       });
     }
-    const content = await fs.promises.readFile(resolved, 'utf8');
-    return res.json({ ok: true, fileName: path.basename(resolved), path: resolved, content });
+    return res.json({
+      ok: true,
+      fileName: path.basename(resolved),
+      path: resolved,
+      sizeBytes: bytes,
+      keptLayers: parsed.data.layers.length,
+      content,
+    });
   } catch {
     return res.status(404).json({ ok: false, error: `DXF exporté introuvable : ${resolved}` });
   }
@@ -1472,15 +1545,20 @@ app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
   const targetUrl = `http://127.0.0.1:${rawPort}${subpath}${qs.toString() ? `?${qs.toString()}` : ''}`;
 
   const normPath = subpath.toLowerCase();
+  // Budget de temps par route : l'ouverture d'un gros DWG (40 Mo+) et le
+  // DxfOut qui produit un DXF de plusieurs centaines de Mo prennent des
+  // minutes — des délais courts mentaient (« Bridge injoignable ») alors
+  // qu'AutoCAD travaillait encore. Le dépassement est signalé honnêtement
+  // (timeout: true) par le catch ci-dessous.
   const timeoutMs =
     normPath === '/api/v1/selection/interactive' || normPath === '/api/v1/selection/point'
       ? 300000
       : normPath === '/api/v1/document/export-dxf'
-        ? 120000
+        ? 900000
         : normPath === '/api/v1/blocks/rename-selected'
           ? 120000
           : normPath === '/api/v1/document/open'
-            ? 60000
+            ? 300000
             : 15000;
 
   try {
@@ -1513,6 +1591,16 @@ app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     return res.status(upstream.status).send(text);
   } catch (err) {
+    const errName = (err as Error).name;
+    if (errName === 'TimeoutError' || errName === 'AbortError') {
+      // Délai dépassé ≠ Bridge mort : sur un gros DWG, AutoCAD est souvent
+      // simplement encore en train d'ouvrir/convertir. On le dit franchement.
+      return res.status(200).json({
+        ok: false,
+        timeout: true,
+        error: `Le Bridge n'a pas répondu dans les délais côté serveur (${Math.round(timeoutMs / 1000)} s sur ${subpath}). AutoCAD est peut-être encore en train de traiter le fichier : vérifiez qu'AutoCAD répond toujours, puis réessayez l'import.`,
+      });
+    }
     return res.status(200).json({
       ok: false,
       offline: true,
