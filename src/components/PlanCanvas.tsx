@@ -32,6 +32,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { BHS_EQUIPMENT_CATALOG } from '../schema/catalogs';
+import { cadStrokeWidthWorld, readableCadStrokeColor, strokeWorldForPx } from '../engines/renderStrokeEngine';
 import type {
   AccessRestriction,
   AirportProject,
@@ -1470,6 +1471,15 @@ export function PlanCanvas({
   // Poignées dimensionnées en pixels écran (~16 px) : toujours visibles et
   // saisissables, quel que soient le zoom et l'échelle du plan importé.
   const svgRectForHandles = svgRef.current?.getBoundingClientRect();
+  // Pixels écran par mètre au zoom courant (même mesure que clientToWcs) :
+  // sert à dimensionner les traits en pixels constants, comme AutoCAD.
+  // Rect approx. au premier paint (avant montage du SVG).
+  const pxPerMeter = (() => {
+    const rw = svgRectForHandles?.width ?? 1400;
+    const rh = svgRectForHandles?.height ?? 900;
+    if (!(rw > 0) || !(rh > 0) || !(vb.w > 0) || !(vb.h > 0)) return 0;
+    return Math.min(rw / vb.w, rh / vb.h);
+  })();
   const vertexHandleHalf = vertexHandleHalfSize(vb.w, vb.h, svgRectForHandles?.width ?? 0, svgRectForHandles?.height ?? 0);
   // Glyphe d'accrochage dimensionné en pixels écran (même échelle que les
   // poignées) : toujours visible, au tracé comme en édition de sommets.
@@ -1512,7 +1522,7 @@ export function PlanCanvas({
             <path d="M 20 0 L 0 0 0 20" fill="none" stroke={theme === 'dark' ? 'rgba(148,163,184,0.06)' : 'rgba(100,116,139,0.09)'} strokeWidth="0.25" />
           </pattern>
           <pattern id="kjl-security-hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <line x1="0" y1="0" x2="0" y2="4" stroke="#EF4444" strokeWidth="1" strokeOpacity="0.38" />
+            <line x1="0" y1="0" x2="0" y2="4" stroke="#EF4444" strokeWidth={strokeWorldForPx(1.1, pxPerMeter)} strokeOpacity="0.38" />
           </pattern>
         </defs>
 
@@ -1532,10 +1542,10 @@ export function PlanCanvas({
                   key={g.id}
                   d={g.svgPath}
                   fill="none"
-                  stroke={isSelGeom ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : inPickStack ? '#F59E0B' : theme === 'dark' ? '#475569' : g.trueColorHex}
-                  strokeWidth={isSelGeom ? Math.max(1.1, (g.strokeWidth ?? 0.5) * 2) : inPickStack ? Math.max(0.9, (g.strokeWidth ?? 0.5) * 1.6) : g.strokeWidth ?? 0.5}
-                  strokeDasharray={isSelGeom ? undefined : inPickStack ? '2.5 1.5' : g.dashArray}
-                  opacity={isSelGeom || inPickStack ? 1 : g.opacity ?? 0.75}
+                  stroke={isSelGeom ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : inPickStack ? '#F59E0B' : readableCadStrokeColor(g.trueColorHex, theme)}
+                  strokeWidth={isSelGeom ? cadStrokeWidthWorld(g.lineWeight, pxPerMeter, 1.8, 3.4) : inPickStack ? cadStrokeWidthWorld(g.lineWeight, pxPerMeter, 1.4, 2.8) : cadStrokeWidthWorld(g.lineWeight, pxPerMeter, 0.7, 2.2)}
+                  strokeDasharray={isSelGeom ? undefined : inPickStack ? `${strokeWorldForPx(5, pxPerMeter)} ${strokeWorldForPx(3, pxPerMeter)}` : g.dashArray}
+                  opacity={isSelGeom || inPickStack ? 1 : g.opacity ?? 0.92}
                 />
               );
             })}
@@ -1629,8 +1639,8 @@ export function PlanCanvas({
                           fillOpacity={isSel ? Math.min(0.62, st.opacity + 0.24) : isHov ? st.opacity + 0.12 : st.opacity}
                           fillRule={g.fillRule}
                           stroke={isSel ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : isClosedInScn || isSecZone ? '#EF4444' : badgeTierFilter !== 'ALL' && !badgeMuted ? badge.accentHex : st.stroke}
-                          strokeWidth={isSel ? 1.25 : isDraggingThisZone ? 1.2 : badgeTierFilter !== 'ALL' && !badgeMuted ? 1.0 : isClosedInScn || isSecZone ? 0.8 : 0.45}
-                          strokeDasharray={isClosedInScn ? '2 1.2' : isSecZone ? '3 1.5' : undefined}
+                          strokeWidth={strokeWorldForPx(isSel ? 2.2 : isDraggingThisZone ? 2.0 : badgeTierFilter !== 'ALL' && !badgeMuted ? 1.6 : isClosedInScn || isSecZone ? 1.4 : 1.1, pxPerMeter)}
+                          strokeDasharray={isClosedInScn ? `${strokeWorldForPx(9, pxPerMeter)} ${strokeWorldForPx(5, pxPerMeter)}` : isSecZone ? `${strokeWorldForPx(10, pxPerMeter)} ${strokeWorldForPx(5, pxPerMeter)}` : undefined}
                         />
                         {isSecZone && (
                           <path
