@@ -143,3 +143,193 @@ export function bboxVisibleInView(
     bbox.minY <= wcsMaxY
   );
 }
+
+/**
+ * Une bbox WCS est-elle plus petite que `minPx` pixels écran dans ses deux
+ * dimensions ? Sert à ignorer la poussière sub-pixel quand on dézoome sur un
+ * DXF très dense (visuel inchangé, CPU divisé).
+ */
+export function bboxIsSubPixel(
+  bbox: { minX: number; minY: number; maxX: number; maxY: number },
+  pxPerMeter: number,
+  minPx = 0.8,
+): boolean {
+  if (!ppmUsable(pxPerMeter) || !(minPx > 0)) return false;
+  const w = bbox.maxX - bbox.minX;
+  const h = bbox.maxY - bbox.minY;
+  return Math.max(w, h) * pxPerMeter < minPx;
+}
+
+const EMPTY_DASH: number[] = [];
+const dashPatternCache = new Map<string, number[]>();
+
+/**
+ * Parse et met en cache un `dashArray` SVG en tableau Canvas2D (`setLineDash`).
+ * Évite d'allouer plusieurs tableaux par entité et par frame.
+ */
+export function parseDashPattern(dashArray?: string | null): number[] {
+  if (!dashArray) return EMPTY_DASH;
+  let cached = dashPatternCache.get(dashArray);
+  if (cached) return cached;
+  const parsed = dashArray
+    .split(/[\s,]+/)
+    .map((s) => parseFloat(s))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  cached = parsed.length > 0 ? parsed : EMPTY_DASH;
+  if (dashPatternCache.size < 256) dashPatternCache.set(dashArray, cached);
+  return cached;
+}
+
+export interface SpatialBBoxItem {
+  bbox: { minX: number; minY: number; maxX: number; maxY: number };
+}
+
+export interface SpatialGeomIndex {
+  gridSize: number;
+  minX: number;
+  minY: number;
+  cellW: number;
+  cellH: number;
+  cells: Array<number[] | undefined>;
+  overflow: number[];
+  total: number;
+  seenStamp: Uint32Array;
+  stamp: number;
+}
+
+/**
+ * Index spatial par grille uniforme pour les plans DXF très denses.
+ * Les entités couvrant trop de cellules vont dans `overflow` afin de garder
+ * une mémoire bornée et des requêtes O(entités visibles).
+ */
+export function buildSpatialGeomIndex(
+  items: readonly SpatialBBoxItem[],
+  gridSize?: number,
+): SpatialGeomIndex {
+  const total = items.length;
+  const size = gridSize ?? (total > 25_000 ? 64 : 32);
+  const cells: Array<number[] | undefined> = new Array(size * size);
+  const overflow: number[] = [];
+  const seenStamp = new Uint32Array(total);
+
+  if (total === 0) {
+    return { gridSize: size, minX: 0, minY: 0, cellW: 1, cellH: 1, cells, overflow, total, seenStamp, stamp: 0 };
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < total; i++) {
+    const b = items[i].bbox;
+    if (!Number.isFinite(b.minX) || !Number.isFinite(b.minY) || !Number.isFinite(b.maxX) || !Number.isFinite(b.maxY)) continue;
+    if (b.minX < minX) minX = b.minX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.maxY > maxY) maxY = b.maxY;
+  }
+
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  if (!Number.isFinite(spanX) || !Number.isFinite(spanY) || spanX <= 0 || spanY <= 0) {
+    for (let i = 0; i < total; i++) overflow.push(i);
+    return { gridSize: size, minX: 0, minY: 0, cellW: 1, cellH: 1, cells, overflow, total, seenStamp, stamp: 0 };
+  }
+
+  const cellW = spanX / size;
+  const cellH = spanY / size;
+  const maxIdx = size - 1;
+  const MAX_CELLS_PER_ITEM = 16;
+
+  for (let i = 0; i < total; i++) {
+    const b = items[i].bbox;
+    if (!Number.isFinite(b.minX) || !Number.isFinite(b.minY) || !Number.isFinite(b.maxX) || !Number.isFinite(b.maxY)) {
+      continue;
+    }
+    const cx0 = Math.max(0, Math.min(maxIdx, Math.floor((b.minX - minX) / cellW)));
+    const cx1 = Math.max(0, Math.min(maxIdx, Math.floor((b.maxX - minX) / cellW)));
+    const cy0 = Math.max(0, Math.min(maxIdx, Math.floor((b.minY - minY) / cellH)));
+    const cy1 = Math.max(0, Math.min(maxIdx, Math.floor((b.maxY - minY) / cellH)));
+    if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > MAX_CELLS_PER_ITEM) {
+      overflow.push(i);
+      continue;
+    }
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const row = cy * size;
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const key = row + cx;
+        let bucket = cells[key];
+        if (!bucket) { bucket = []; cells[key] = bucket; }
+        bucket.push(i);
+      }
+    }
+  }
+
+  return { gridSize: size, minX, minY, cellW, cellH, cells, overflow, total, seenStamp, stamp: 0 };
+}
+
+/**
+ * Remplit `out` avec les indices candidats intersectant la vue `view`
+ * (zéro allocation de `Set`, dédoublonnage par compteur d'époque).
+ */
+export function querySpatialGeomIndex(
+  index: SpatialGeomIndex,
+  view: VisibleRect,
+  out: number[] = [],
+): number[] {
+  out.length = 0;
+  if (index.total === 0) return out;
+
+  index.stamp += 1;
+  if (index.stamp >= 0xfffffff0) {
+    index.seenStamp.fill(0);
+    index.stamp = 1;
+  }
+  const stamp = index.stamp;
+  const seen = index.seenStamp;
+
+  for (let k = 0; k < index.overflow.length; k++) {
+    const idx = index.overflow[k];
+    if (seen[idx] !== stamp) {
+      seen[idx] = stamp;
+      out.push(idx);
+    }
+  }
+
+  const size = index.gridSize;
+  const maxIdx = size - 1;
+  const vMinX = view.ox;
+  const vMaxX = view.ox + view.w;
+  const vMaxY = -view.oy;
+  const vMinY = -(view.oy + view.h);
+
+  const cx0 = Math.max(0, Math.min(maxIdx, Math.floor((vMinX - index.minX) / index.cellW)));
+  const cx1 = Math.max(0, Math.min(maxIdx, Math.floor((vMaxX - index.minX) / index.cellW)));
+  const cy0 = Math.max(0, Math.min(maxIdx, Math.floor((vMinY - index.minY) / index.cellH)));
+  const cy1 = Math.max(0, Math.min(maxIdx, Math.floor((vMaxY - index.minY) / index.cellH)));
+
+  if (
+    vMaxX < index.minX ||
+    vMinX > index.minX + index.cellW * size ||
+    vMaxY < index.minY ||
+    vMinY > index.minY + index.cellH * size
+  ) {
+    return out;
+  }
+
+  for (let cy = cy0; cy <= cy1; cy++) {
+    const row = cy * size;
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const bucket = index.cells[row + cx];
+      if (!bucket) continue;
+      for (let k = 0; k < bucket.length; k++) {
+        const idx = bucket[k];
+        if (seen[idx] !== stamp) {
+          seen[idx] = stamp;
+          out.push(idx);
+        }
+      }
+    }
+  }
+  return out;
+}

@@ -77,4 +77,36 @@ describe('animationEngine (decoupled visual-only)', () => {
     expect(p1).toHaveLength(4);
     expect(p1[0].x).not.toBeCloseTo(p0[0].x, 1);
   });
+
+  it('supports independent phaseByKind clocks for passenger and baggage flows', () => {
+    const tracks = [
+      {
+        id: 'pax',
+        kind: 'PASSENGER' as const,
+        colorHex: '#0EA5E9',
+        points: [{ x: 0, y: 0 }, { x: 100, y: 0 }],
+        lengthMeters: 100,
+        particleCount: 1,
+        speedScale: 1,
+      },
+      {
+        id: 'bag',
+        kind: 'BAGGAGE' as const,
+        colorHex: '#06B6D4',
+        points: [{ x: 0, y: 10 }, { x: 100, y: 10 }],
+        lengthMeters: 100,
+        particleCount: 1,
+        speedScale: 1,
+      },
+    ];
+    const pts = computeParticlesAtTime(tracks, 0, {
+      densityFactor: 1,
+      progressiveReveal: false,
+      phaseByKind: { PASSENGER: 2, BAGGAGE: 0 },
+    });
+    const pax = pts.find((p) => p.trackId === 'pax')!;
+    const bag = pts.find((p) => p.trackId === 'bag')!;
+    expect(bag.x).toBeCloseTo(0, 4);
+    expect(pax.x).toBeGreaterThan(20);
+  });
 });

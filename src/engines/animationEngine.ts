@@ -39,6 +39,8 @@ export function computeParticlesAtTime(
     densityFactor?: number; // 0.25..2.0
     baseVisualSpeedMps?: number;
     progressiveReveal?: boolean;
+    /** Optional per-kind elapsed phase clocks (s) for smooth real-time speed changes without jumps. */
+    phaseByKind?: Partial<Record<AnimatedTrack['kind'], number>>;
   } = {}
 ): AnimatedParticle[] {
   const density = options.densityFactor ?? 1.0;
@@ -52,12 +54,13 @@ export function computeParticlesAtTime(
 
     const count = Math.max(1, Math.min(28, Math.round(track.particleCount * density)));
     const cycleSec = Math.max(2, len / (baseSpeed * Math.max(0.2, track.speedScale)));
+    const effectiveTime = options.phaseByKind?.[track.kind] ?? timelineSeconds;
 
     for (let i = 0; i < count; i++) {
       const phaseOffset = i / count;
-      const rawT = (timelineSeconds / cycleSec + phaseOffset) % 1;
+      const rawT = (effectiveTime / cycleSec + phaseOffset) % 1;
       const t = rawT < 0 ? rawT + 1 : rawT;
-      if (options.progressiveReveal && timelineSeconds < cycleSec * phaseOffset * 0.45) continue;
+      if (options.progressiveReveal && effectiveTime < cycleSec * phaseOffset * 0.45) continue;
 
       const { point, angleRad } = samplePointAlongPolyline(track.points, t);
       const fadeIn = Math.min(1, t * 8);

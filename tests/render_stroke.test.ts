@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bboxIsSubPixel,
   bboxVisibleInView,
   blockMarkerSizeWorld,
+  buildSpatialGeomIndex,
   cadLineWeightMm,
   cadStrokeWidthWorld,
+  parseDashPattern,
+  querySpatialGeomIndex,
   readableCadStrokeColor,
   strokeWorldForPx,
   visibleRectForViewBox,
@@ -133,5 +137,50 @@ describe('renderStrokeEngine — visible rect & canvas culling', () => {
     expect(blockMarkerSizeWorld(200)).toBeCloseTo(5 / 200, 9);
     // Zoom inconnu : repli sûr.
     expect(blockMarkerSizeWorld(0)).toBeCloseTo(0.28, 9);
+  });
+
+  it('bboxIsSubPixel culls tiny screen-space entities when zoomed out', () => {
+    expect(bboxIsSubPixel({ minX: 0, minY: 0, maxX: 0.2, maxY: 0.1 }, 2, 0.8)).toBe(true);
+    expect(bboxIsSubPixel({ minX: 0, minY: 0, maxX: 0.2, maxY: 0.1 }, 10, 0.8)).toBe(false);
+    expect(bboxIsSubPixel({ minX: 0, minY: 0, maxX: 1, maxY: 0.01 }, 2, 0.8)).toBe(false);
+    expect(bboxIsSubPixel({ minX: 0, minY: 0, maxX: 0.1, maxY: 0.1 }, 0, 0.8)).toBe(false);
+  });
+
+  it('parseDashPattern caches parsed arrays and returns a shared empty array for solid lines', () => {
+    const emptyA = parseDashPattern('');
+    const emptyB = parseDashPattern(undefined);
+    expect(emptyA).toEqual([]);
+    expect(emptyA).toBe(emptyB);
+
+    const d1 = parseDashPattern('4 2, 1');
+    const d2 = parseDashPattern('4 2, 1');
+    expect(d1).toEqual([4, 2, 1]);
+    expect(d1).toBe(d2);
+  });
+
+  it('spatial grid index returns visible and overflow items without duplicates (WCS/SVG Y flip)', () => {
+    const items = [
+      { bbox: { minX: 0, minY: 0, maxX: 10, maxY: 10 } },     // 0: bottom-left
+      { bbox: { minX: 90, minY: 90, maxX: 100, maxY: 100 } }, // 1: top-right
+      { bbox: { minX: 0, minY: 0, maxX: 100, maxY: 100 } },   // 2: oversized → overflow
+      { bbox: { minX: 40, minY: 40, maxX: 60, maxY: 60 } },   // 3: center spanning multiple cells
+    ];
+    const index = buildSpatialGeomIndex(items, 8);
+    expect(index.overflow).toContain(2);
+
+    // Vue SVG couvrant WCS X ∈ [0, 20], Y ∈ [0, 20] (SVG oy = -20, h = 20)
+    const out: number[] = [];
+    querySpatialGeomIndex(index, { ox: 0, oy: -20, w: 20, h: 20 }, out);
+    expect(out).toContain(0);
+    expect(out).toContain(2);
+    expect(out).not.toContain(1);
+    expect(out).not.toContain(3);
+
+    // Vue couvrant le centre : l'item 3 ne doit apparaître qu'une seule fois.
+    querySpatialGeomIndex(index, { ox: 35, oy: -65, w: 30, h: 30 }, out);
+    expect(out.filter((i) => i === 3)).toHaveLength(1);
+    expect(out).toContain(2);
+    expect(out).not.toContain(0);
+    expect(out).not.toContain(1);
   });
 });

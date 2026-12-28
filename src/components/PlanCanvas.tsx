@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Ruler,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
   SquareDashed,
   Table2,
@@ -32,7 +33,18 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { BHS_EQUIPMENT_CATALOG } from '../schema/catalogs';
-import { bboxVisibleInView, blockMarkerSizeWorld, cadStrokeWidthWorld, readableCadStrokeColor, strokeWorldForPx, visibleRectForViewBox } from '../engines/renderStrokeEngine';
+import {
+  bboxIsSubPixel,
+  bboxVisibleInView,
+  blockMarkerSizeWorld,
+  buildSpatialGeomIndex,
+  cadStrokeWidthWorld,
+  parseDashPattern,
+  querySpatialGeomIndex,
+  readableCadStrokeColor,
+  strokeWorldForPx,
+  visibleRectForViewBox,
+} from '../engines/renderStrokeEngine';
 import type {
   AccessRestriction,
   AirportProject,
@@ -98,6 +110,7 @@ import {
 import { FlowLineRenderer } from './canvas/FlowLineRenderer';
 import { FlowProcessSidebar } from './canvas/FlowProcessSidebar';
 import { VerticalCirculationTable } from './canvas/VerticalCirculationTable';
+import { FlowSpeedPanel } from './canvas/FlowSpeedPanel';
 import {
   DrawingStudioBar,
   type FlowLineDraftConfig,
@@ -176,6 +189,10 @@ interface PlanCanvasProps {
   onStopAnim: () => void;
   animSpeed: number;
   onChangeAnimSpeed: (s: number) => void;
+  paxSpeed?: number;
+  onChangePaxSpeed?: (s: number) => void;
+  baggageSpeed?: number;
+  onChangeBaggageSpeed?: (s: number) => void;
   progressiveReveal: boolean;
   onToggleProgressiveReveal: () => void;
   densityFactor: number;
@@ -251,6 +268,7 @@ export function PlanCanvas({
   onCreateDrawnZone, onCreateVerticalNode, onCreateFlowLine, onDeployFlowTemplate,
   focusPointTrigger, svgRefExternal, lang, theme,
   isPlaying, onTogglePlay, onStopAnim, animSpeed, onChangeAnimSpeed,
+  paxSpeed = 1, onChangePaxSpeed, baggageSpeed = 1, onChangeBaggageSpeed,
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
   timelineMaxSec = 60, showTimelineBar, domainFilter = 'ALL', badgeTierFilter = 'ALL', showSelectedZoneRestrictions = true,
   onMoveZone, onMoveNode, mouseMoveEnabled = true, onCreateOpening,
@@ -260,7 +278,8 @@ export function PlanCanvas({
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
   const svgRef = svgRefExternal ?? internalSvgRef;
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const bgPathCacheRef = useRef<{ projectId: string; paths: Map<string, Path2D> }>({ projectId: '', paths: new Map() });
+  const bgPathCacheRef = useRef<{ projectId: string; paths: Map<string, Path2D | null> }>({ projectId: '', paths: new Map() });
+  const bgQueryBufRef = useRef<number[]>([]);
   const [viewportPx, setViewportPx] = useState({ w: 0, h: 0 });
 
   // Taille écran du SVG (redessin du fond canvas au redimensionnement).
@@ -277,6 +296,18 @@ export function PlanCanvas({
     return () => ro.disconnect();
   }, [svgRef]);
   const particleLayerRef = useRef<SVGGElement | null>(null);
+  const phaseByKindRef = useRef<{ PASSENGER: number; BAGGAGE: number; VEHICLE: number }>({
+    PASSENGER: 0,
+    BAGGAGE: 0,
+    VEHICLE: 0,
+  });
+  const animSpeedRef = useRef(animSpeed);
+  animSpeedRef.current = animSpeed;
+  const paxSpeedRef = useRef(paxSpeed);
+  paxSpeedRef.current = paxSpeed;
+  const baggageSpeedRef = useRef(baggageSpeed);
+  baggageSpeedRef.current = baggageSpeed;
+  const [speedPanelOpen, setSpeedPanelOpen] = useState(false);
   const [tool, setTool] = useState<CanvasTool>('select');
   const [presetsOpen, setPresetsOpen] = useState(false);
   const presetsRef = useRef<HTMLDivElement | null>(null);
@@ -684,98 +715,152 @@ export function PlanCanvas({
 
   const selectedIds = useMemo(() => new Set(selectedTargets.map((t) => `${t.kind}:${t.id}`)), [selectedTargets]);
 
+  const pickGeomIds = useMemo(() => {
+    if (!pickStack || pickStack.candidates.length === 0) return null;
+    const s = new Set<string>();
+    for (const c of pickStack.candidates) {
+      if (c.kind === 'GEOMETRY') s.add(c.id);
+    }
+    return s.size > 0 ? s : null;
+  }, [pickStack]);
+
   // Très gros plans : le fond DWG passe en <canvas> (un seul élément,
-  // Path2D mis en cache, cadrage à la vue) — des dizaines de milliers de
-  // nœuds SVG faisaient planter l'onglet. Sous le seuil, rendu SVG inchangé.
-  const useCanvasBg = levelBgGeoms.length > 3000;
+  // Path2D mis en cache, index spatial + LOD sub-pixel, regroupement d'états)
+  // dès 1 200 entités pour garder un pan/zoom fluide à 60 fps.
+  const useCanvasBg = levelBgGeoms.length > 1200;
+  const bgSpatialIndex = useMemo(
+    () => (useCanvasBg ? buildSpatialGeomIndex(levelBgGeoms) : null),
+    [useCanvasBg, levelBgGeoms],
+  );
+  const svgVisibleRect = useMemo(
+    () => visibleRectForViewBox(vb, viewportPx.w, viewportPx.h),
+    [vb, viewportPx.w, viewportPx.h],
+  );
 
   useEffect(() => {
+    if (!useCanvasBg) return;
     const canvas = bgCanvasRef.current;
     const svg = svgRef.current;
     if (!canvas || !svg) return;
-    const rect = svg.getBoundingClientRect();
-    const ctx = canvas.getContext('2d');
-    if (!ctx || !(rect.width > 0) || !(rect.height > 0) || !(vb.w > 0) || !(vb.h > 0)) return;
-    const dpr = window.devicePixelRatio || 1;
-    const W = Math.max(1, Math.round(rect.width * dpr));
-    const H = Math.max(1, Math.round(rect.height * dpr));
-    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, rect.width, rect.height);
-    if (!visibility.dwgGeometry) return;
-    const ppm = Math.min(rect.width / vb.w, rect.height / vb.h);
-    if (!(ppm > 0)) return;
-    const view = visibleRectForViewBox(vb, rect.width, rect.height);
-    ctx.setTransform(dpr * ppm, 0, 0, dpr * ppm, -view.ox * dpr * ppm, -view.oy * dpr * ppm);
 
-    const cache = bgPathCacheRef.current;
-    if (cache.projectId !== project.id) { cache.projectId = project.id; cache.paths.clear(); }
-    const bgOpacity = project.graphicStyle.backgroundOpacity;
-    const colorCache = new Map<string, string>();
-    const widthCache = new Map<string, number>();
-    const strokeColor = (g: EntityGeometry): string => {
-      let c = colorCache.get(g.trueColorHex);
-      if (!c) { c = readableCadStrokeColor(g.trueColorHex, theme); colorCache.set(g.trueColorHex, c); }
-      return c;
-    };
-    const parseDash = (d?: string): number[] => (d ? d.split(/[\s,]+/).map((s) => parseFloat(s)).filter((n) => Number.isFinite(n) && n > 0) : []);
-    const drawGeom = (g: EntityGeometry, alpha: number, color: string, widthWorld: number, dash: number[]) => {
-      let path = cache.paths.get(g.id);
-      if (!path) {
-        try { path = new Path2D(g.svgPath); } catch { return; }
-        cache.paths.set(g.id, path);
-      }
-      ctx.globalAlpha = alpha;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = widthWorld;
-      ctx.setLineDash(dash);
-      ctx.stroke(path);
-    };
+    const rafId = requestAnimationFrame(() => {
+      const rect = svg.getBoundingClientRect();
+      const ctx = canvas.getContext('2d');
+      if (!ctx || !(rect.width > 0) || !(rect.height > 0) || !(vb.w > 0) || !(vb.h > 0)) return;
+      const dpr = window.devicePixelRatio || 1;
+      const W = Math.max(1, Math.round(rect.width * dpr));
+      const H = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      if (!visibility.dwgGeometry) return;
+      const ppm = Math.min(rect.width / vb.w, rect.height / vb.h);
+      if (!(ppm > 0)) return;
+      const view = visibleRectForViewBox(vb, rect.width, rect.height);
+      ctx.setTransform(dpr * ppm, 0, 0, dpr * ppm, -view.ox * dpr * ppm, -view.oy * dpr * ppm);
 
-    // Passe 1 : fond courant (traits fins en couleurs réelles).
-    for (const g of levelBgGeoms) {
-      const isSel = selectedIds.has(`GEOMETRY:${g.id}`);
-      const inPick = !!pickStack && pickStack.candidates.some((c) => c.kind === 'GEOMETRY' && c.id === g.id);
-      if (isSel || inPick) continue; // passe 2
-      if (!bboxVisibleInView(g.bbox, view)) continue;
-      if (g.entityType === 'BlockReference') {
-        if (expandedInsertRoots.has(g.dwgHandle)) continue;
-        const sz = blockMarkerSizeWorld(ppm);
-        if (sz * ppm < 1.5) continue;
-        const rot = (Number(g.attributes?.BLOCK_ROTATION_DEG ?? 0) * Math.PI) / 180;
-        ctx.save();
-        ctx.translate(g.centroid.x, -g.centroid.y);
-        ctx.rotate(-rot);
-        ctx.globalAlpha = bgOpacity * 0.55;
-        ctx.strokeStyle = strokeColor(g);
-        ctx.lineWidth = cadStrokeWidthWorld(g.lineWeight, ppm, 0.5, 1.4);
-        ctx.setLineDash([]);
-        ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
-        ctx.restore();
-        continue;
+      const cache = bgPathCacheRef.current;
+      if (cache.projectId !== project.id) { cache.projectId = project.id; cache.paths.clear(); }
+      const bgOpacity = project.graphicStyle.backgroundOpacity;
+      const colorCache = new Map<string, string>();
+      const widthCache = new Map<string, number>();
+      const strokeColor = (g: EntityGeometry): string => {
+        let c = colorCache.get(g.trueColorHex);
+        if (!c) { c = readableCadStrokeColor(g.trueColorHex, theme); colorCache.set(g.trueColorHex, c); }
+        return c;
+      };
+
+      // Cache d'état Canvas2D : évite les appels redondants strokeStyle/lineWidth/setLineDash.
+      let lastAlpha = -1;
+      let lastColor = '';
+      let lastWidth = -1;
+      let lastDashKey = '__init__';
+      const drawGeom = (g: EntityGeometry, alpha: number, color: string, widthWorld: number, dashKey: string, dash: number[]) => {
+        if (!g.svgPath) return;
+        let path = cache.paths.get(g.id);
+        if (path === undefined) {
+          try { path = new Path2D(g.svgPath); } catch { path = null; }
+          cache.paths.set(g.id, path);
+        }
+        if (!path) return;
+        if (lastAlpha !== alpha) { ctx.globalAlpha = alpha; lastAlpha = alpha; }
+        if (lastColor !== color) { ctx.strokeStyle = color; lastColor = color; }
+        if (lastWidth !== widthWorld) { ctx.lineWidth = widthWorld; lastWidth = widthWorld; }
+        if (lastDashKey !== dashKey) { ctx.setLineDash(dash); lastDashKey = dashKey; }
+        ctx.stroke(path);
+      };
+
+      // Seuil LOD sub-pixel sur les très gros plans (les entités sélectionnées
+      // ou en pile de picking ne sont jamais ignorées).
+      const lodMinPx = levelBgGeoms.length > 25_000 ? 1.2 : levelBgGeoms.length > 5_000 ? 0.8 : 0;
+      const candidateIndices = bgSpatialIndex
+        ? querySpatialGeomIndex(bgSpatialIndex, view, bgQueryBufRef.current)
+        : null;
+      const count = candidateIndices ? candidateIndices.length : levelBgGeoms.length;
+      const pass2: Array<{ g: EntityGeometry; isSel: boolean }> = [];
+
+      // Passe 1 unique : fond courant + collecte de la sélection / pile de picking.
+      for (let ci = 0; ci < count; ci++) {
+        const g = levelBgGeoms[candidateIndices ? candidateIndices[ci] : ci];
+        const isSel = selectedIds.has(`GEOMETRY:${g.id}`);
+        const inPick = !isSel && !!pickGeomIds && pickGeomIds.has(g.id);
+        if (isSel || inPick) {
+          if (!(g.entityType === 'BlockReference' && expandedInsertRoots.has(g.dwgHandle)) && bboxVisibleInView(g.bbox, view)) {
+            pass2.push({ g, isSel });
+          }
+          continue;
+        }
+        if (!bboxVisibleInView(g.bbox, view)) continue;
+        if (g.entityType === 'BlockReference') {
+          if (expandedInsertRoots.has(g.dwgHandle)) continue;
+          const sz = blockMarkerSizeWorld(ppm);
+          if (sz * ppm < 1.5) continue;
+          const rot = (Number(g.attributes?.BLOCK_ROTATION_DEG ?? 0) * Math.PI) / 180;
+          const color = strokeColor(g);
+          const w = cadStrokeWidthWorld(g.lineWeight, ppm, 0.5, 1.4);
+          ctx.save();
+          ctx.translate(g.centroid.x, -g.centroid.y);
+          ctx.rotate(-rot);
+          ctx.globalAlpha = bgOpacity * 0.55;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = w;
+          ctx.setLineDash([]);
+          ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
+          ctx.restore();
+          lastAlpha = -1;
+          lastColor = '';
+          lastWidth = -1;
+          lastDashKey = '__init__';
+          continue;
+        }
+        if (lodMinPx > 0 && bboxIsSubPixel(g.bbox, ppm, lodMinPx)) continue;
+        const lwKey = String(g.lineWeight ?? -1);
+        let w = widthCache.get(lwKey);
+        if (w === undefined) { w = cadStrokeWidthWorld(g.lineWeight, ppm, 0.7, 2.2); widthCache.set(lwKey, w); }
+        const dashKey = g.dashArray ?? '';
+        drawGeom(g, bgOpacity * (g.opacity ?? 0.92), strokeColor(g), w, dashKey, parseDashPattern(g.dashArray));
       }
-      const lwKey = String(g.lineWeight ?? -1);
-      let w = widthCache.get(lwKey);
-      if (w === undefined) { w = cadStrokeWidthWorld(g.lineWeight, ppm, 0.7, 2.2); widthCache.set(lwKey, w); }
-      drawGeom(g, bgOpacity * (g.opacity ?? 0.92), strokeColor(g), w, parseDash(g.dashArray));
-    }
-    // Passe 2 : sélection / pile de picking, par-dessus.
-    for (const g of levelBgGeoms) {
-      const isSel = selectedIds.has(`GEOMETRY:${g.id}`);
-      const inPick = !!pickStack && pickStack.candidates.some((c) => c.kind === 'GEOMETRY' && c.id === g.id);
-      if (!isSel && !inPick) continue;
-      if (g.entityType === 'BlockReference' && expandedInsertRoots.has(g.dwgHandle)) continue;
-      if (!bboxVisibleInView(g.bbox, view)) continue;
-      drawGeom(
-        g, 1,
-        isSel ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : '#F59E0B',
-        cadStrokeWidthWorld(g.lineWeight, ppm, isSel ? 1.8 : 1.4, isSel ? 3.4 : 2.8),
-        isSel ? [] : [strokeWorldForPx(5, ppm), strokeWorldForPx(3, ppm)],
-      );
-    }
-    ctx.setLineDash([]);
-    ctx.globalAlpha = 1;
-  }, [useCanvasBg, visibility.dwgGeometry, levelBgGeoms, vb, theme, project.id, project.graphicStyle.backgroundOpacity, selectedIds, pickStack, expandedInsertRoots, viewportPx]);
+
+      // Passe 2 : sélection / pile de picking par-dessus (sans rescanner tout le plan).
+      if (pass2.length > 0) {
+        const pickDash = [strokeWorldForPx(5, ppm), strokeWorldForPx(3, ppm)];
+        for (let i = 0; i < pass2.length; i++) {
+          const { g, isSel } = pass2[i];
+          drawGeom(
+            g, 1,
+            isSel ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : '#F59E0B',
+            cadStrokeWidthWorld(g.lineWeight, ppm, isSel ? 1.8 : 1.4, isSel ? 3.4 : 2.8),
+            isSel ? '' : '__pick__',
+            isSel ? [] : pickDash,
+          );
+        }
+      }
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    });
+
+    return () => cancelAnimationFrame(rafId);
+  }, [useCanvasBg, bgSpatialIndex, visibility.dwgGeometry, levelBgGeoms, vb, theme, project.id, project.graphicStyle.backgroundOpacity, selectedIds, pickGeomIds, expandedInsertRoots, viewportPx, svgRef]);
   const segLoadById = useMemo(() => new Map(paxAnalysis.segmentLoads.map((s) => [s.segmentId, s])), [paxAnalysis]);
   const eqLoadById = useMemo(() => new Map(bhsAnalysis.equipmentLoads.map((e) => [e.equipmentId, e])), [bhsAnalysis]);
   const zoneLoadById = useMemo(() => new Map(paxAnalysis.zoneLoads.map((z) => [z.zoneId, z])), [paxAnalysis]);
@@ -876,6 +961,7 @@ export function PlanCanvas({
     const pts = computeParticlesAtTime(animatedTracks, tSec, {
       densityFactor: densityFactor * project.graphicStyle.particleDensity,
       progressiveReveal,
+      phaseByKind: phaseByKindRef.current,
     });
     const svgNs = 'http://www.w3.org/2000/svg';
     while (g.firstChild) g.removeChild(g.firstChild);
@@ -931,14 +1017,18 @@ export function PlanCanvas({
     const step = (ts: number) => {
       const dt = Math.min(0.1, (ts - lastTs) / 1000);
       lastTs = ts;
-      animTimeRef.current = (animTimeRef.current + dt * animSpeed) % timelineMaxSec;
+      const gSpeed = animSpeedRef.current;
+      animTimeRef.current = (animTimeRef.current + dt * gSpeed) % timelineMaxSec;
+      phaseByKindRef.current.PASSENGER += dt * gSpeed * paxSpeedRef.current;
+      phaseByKindRef.current.BAGGAGE += dt * gSpeed * baggageSpeedRef.current;
+      phaseByKindRef.current.VEHICLE += dt * gSpeed;
       renderParticlesToDom(animTimeRef.current);
       if (++uiTick % 8 === 0) setTimelineSec(animTimeRef.current);
       raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, animSpeed, timelineMaxSec, renderParticlesToDom]);
+  }, [isPlaying, timelineMaxSec, renderParticlesToDom]);
 
   // Pointer pan/zoom helpers
   const dragRef = useRef<{ active: boolean; startX: number; startY: number; startVb: ViewBox } | null>(null);
@@ -1658,10 +1748,15 @@ export function PlanCanvas({
 
         {/* Layer 1: Read-only Architectural / CAD Background Entities */}
         {visibility.dwgGeometry && !useCanvasBg && (
-          <g opacity={project.graphicStyle.backgroundOpacity} pointerEvents="none">
+          <g
+            opacity={project.graphicStyle.backgroundOpacity}
+            pointerEvents="none"
+            shapeRendering={levelBgGeoms.length > 400 ? 'optimizeSpeed' : undefined}
+          >
             {levelBgGeoms.map((g: EntityGeometry) => {
               const isSelGeom = selectedIds.has(`GEOMETRY:${g.id}`);
-              const inPickStack = !!pickStack && pickStack.candidates.some((c) => c.kind === 'GEOMETRY' && c.id === g.id);
+              const inPickStack = !isSelGeom && !!pickGeomIds && pickGeomIds.has(g.id);
+              if (!isSelGeom && !inPickStack && !bboxVisibleInView(g.bbox, svgVisibleRect)) return null;
               if (g.entityType === 'BlockReference') {
                 if (expandedInsertRoots.has(g.dwgHandle)) return null;
                 // Définition absente (mode rapide / plafond / DXF filtré) :
@@ -2057,7 +2152,7 @@ export function PlanCanvas({
                       strokeWidth={blocked ? 0.9 : 1.1}
                       strokeDasharray={blocked ? '2 1.2' : isPlaying ? '3 2' : undefined}
                       className={!blocked && isPlaying ? 'kjl-animated-flow' : undefined}
-                      style={!blocked && isPlaying ? { animationDuration: `${Math.max(0.4, 1.4 / animSpeed)}s` } : undefined}
+                      style={!blocked && isPlaying ? { animationDuration: `${Math.max(0.25, 1.4 / Math.max(0.1, animSpeed * baggageSpeed))}s` } : undefined}
                       opacity={0.85}
                     />
                   );
@@ -2097,7 +2192,7 @@ export function PlanCanvas({
                   opacity={isDisabled ? 0.55 : isSel ? 1 : 0.78}
                   markerEnd={seg.direction === 'ONE_WAY' ? 'url(#kjl-arrow)' : undefined}
                   className={!isDisabled && isPlaying ? 'kjl-animated-flow' : isOver ? 'kjl-congestion-pulse' : undefined}
-                  style={!isDisabled && isPlaying ? { animationDuration: `${Math.max(0.35, 1.5 / animSpeed)}s` } : undefined}
+                  style={!isDisabled && isPlaying ? { animationDuration: `${Math.max(0.25, 1.5 / Math.max(0.1, animSpeed * (seg.flowDomain === 'BHS' ? baggageSpeed : seg.flowDomain === 'VEHICLE' ? 1 : paxSpeed)))}s` } : undefined}
                 />
               </g>
             );
@@ -2167,7 +2262,7 @@ export function PlanCanvas({
                 line={previewLine}
                 selected={selectedIds.has(`FLOW_LINE:${fl.id}`)}
                 isPlaying={isPlaying}
-                globalSpeed={animSpeed}
+                globalSpeed={animSpeed * (fl.domain === 'GOODS' ? baggageSpeed : fl.domain === 'PASSENGER' || fl.domain === 'TRANSFER' || fl.domain === 'VVIP' || fl.domain === 'CREW_STAFF' ? paxSpeed : 1)}
                 dark={theme === 'dark'}
                 onSelect={(e) => {
                   if (tool !== 'select') return;
@@ -3100,6 +3195,27 @@ export function PlanCanvas({
         </div>
       )}
 
+      {/* Floating Real-Time Passenger & Baggage Flow Speed Panel */}
+      {showTimelineBar && speedPanelOpen && (
+        <FlowSpeedPanel
+          lang={lang}
+          isPlaying={isPlaying}
+          onTogglePlay={onTogglePlay}
+          globalSpeed={animSpeed}
+          onChangeGlobalSpeed={onChangeAnimSpeed}
+          paxSpeed={paxSpeed}
+          onChangePaxSpeed={(v) => onChangePaxSpeed?.(v)}
+          baggageSpeed={baggageSpeed}
+          onChangeBaggageSpeed={(v) => onChangeBaggageSpeed?.(v)}
+          onResetAll={() => {
+            onChangeAnimSpeed(1);
+            onChangePaxSpeed?.(1);
+            onChangeBaggageSpeed?.(1);
+          }}
+          onClose={() => setSpeedPanelOpen(false)}
+        />
+      )}
+
       {/* Floating Bottom-Center Animation Timeline */}
       {showTimelineBar && (
         <div className="absolute bottom-11 left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-2xl border studio-border studio-glass shadow-xl z-10 max-w-[92%]">
@@ -3109,7 +3225,18 @@ export function PlanCanvas({
           <button type="button" onClick={onTogglePlay} title={isPlaying ? 'Pause' : 'Play'} className="w-7 h-7 rounded-full bg-sky-600 text-white flex items-center justify-center hover:bg-sky-700 cursor-pointer shrink-0">
             {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
           </button>
-          <button type="button" onClick={() => { animTimeRef.current = 0; setTimelineSec(0); renderParticlesToDom(0); onStopAnim(); }} title="Stop / Reset" className="p-1.5 rounded-lg studio-ink-2 hover:bg-slate-500/10 cursor-pointer">
+          <button
+            type="button"
+            onClick={() => {
+              animTimeRef.current = 0;
+              phaseByKindRef.current = { PASSENGER: 0, BAGGAGE: 0, VEHICLE: 0 };
+              setTimelineSec(0);
+              renderParticlesToDom(0);
+              onStopAnim();
+            }}
+            title="Stop / Reset"
+            className="p-1.5 rounded-lg studio-ink-2 hover:bg-slate-500/10 cursor-pointer"
+          >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
           <input
@@ -3121,6 +3248,11 @@ export function PlanCanvas({
             onChange={(e) => {
               const v = Number(e.target.value);
               animTimeRef.current = v;
+              phaseByKindRef.current = {
+                PASSENGER: v * paxSpeed,
+                BAGGAGE: v * baggageSpeed,
+                VEHICLE: v,
+              };
               setTimelineSec(v);
               renderParticlesToDom(v);
             }}
@@ -3137,6 +3269,26 @@ export function PlanCanvas({
               <option value={4}>4×</option>
             </select>
           </div>
+          {onChangePaxSpeed && onChangeBaggageSpeed && (
+            <button
+              type="button"
+              onClick={() => setSpeedPanelOpen((v) => !v)}
+              title={lang === 'fr' ? 'Ajuster la vitesse des flux passagers et bagages' : 'Adjust passenger and baggage flow speeds'}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                speedPanelOpen || paxSpeed !== 1 || baggageSpeed !== 1
+                  ? 'bg-sky-500/15 border-sky-500/40 text-sky-700 dark:text-sky-300'
+                  : 'studio-border studio-ink-2 hover:bg-slate-500/10'
+              }`}
+            >
+              <SlidersHorizontal className="w-3 h-3 shrink-0" />
+              <span className="hidden sm:inline">{lang === 'fr' ? 'Vitesses' : 'Speeds'}</span>
+              {(paxSpeed !== 1 || baggageSpeed !== 1) && (
+                <span className="font-mono text-[9.5px] tabular-nums opacity-85">
+                  P{paxSpeed.toFixed(1)}·B{baggageSpeed.toFixed(1)}
+                </span>
+              )}
+            </button>
+          )}
           <label className="hidden lg:inline-flex items-center gap-1 text-[10px] studio-ink-muted border-l studio-border pl-2 cursor-pointer" title="Densité de particules">
             <span>ρ</span>
             <input type="range" min={0.4} max={2} step={0.2} value={densityFactor} onChange={(e) => onChangeDensity(Number(e.target.value))} className="w-14 accent-sky-600" />

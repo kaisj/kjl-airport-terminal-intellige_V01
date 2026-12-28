@@ -178,6 +178,8 @@ export default function App() {
   // Visual Animation State (strictly decoupled!)
   const [isPlaying, setIsPlaying] = useState(true);
   const [animSpeed, setAnimSpeed] = useState(1);
+  const [paxSpeed, setPaxSpeed] = useState(1);
+  const [baggageSpeed, setBaggageSpeed] = useState(1);
   const [progressiveReveal, setProgressiveReveal] = useState(false);
   const [densityFactor, setDensityFactor] = useState(1.0);
 
@@ -1707,6 +1709,10 @@ export default function App() {
               onStopAnim={() => setIsPlaying(false)}
               animSpeed={animSpeed}
               onChangeAnimSpeed={setAnimSpeed}
+              paxSpeed={paxSpeed}
+              onChangePaxSpeed={setPaxSpeed}
+              baggageSpeed={baggageSpeed}
+              onChangeBaggageSpeed={setBaggageSpeed}
               progressiveReveal={progressiveReveal}
               onToggleProgressiveReveal={() => setProgressiveReveal((v) => !v)}
               densityFactor={densityFactor}
