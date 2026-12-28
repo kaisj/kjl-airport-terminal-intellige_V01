@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Building2, Check, FileUp, Layers, Search, Square, X } from 'lucide-react';
+import { AlertTriangle, Building2, Check, CheckCircle2, FileUp, Layers, Loader2, Play, Search, Square, X } from 'lucide-react';
 import {
   importFromParsedDxfAsync,
   parseDxfRawAsync,
@@ -9,6 +9,13 @@ import {
   type DxfInspectionSummary,
   type RawDxfParseResult,
 } from '../engines/dxfParser';
+import {
+  detectImportBudget,
+  estimateStagePauseMs,
+  planDxfImportStages,
+  type DxfAutoBudget,
+  type DxfImportStagePlan,
+} from '../engines/dxfBatchPlanner';
 import type { AppLanguage, DrawingUnits, Level } from '../schema/types';
 
 interface DxfImportWizardModalProps {
@@ -17,7 +24,17 @@ interface DxfImportWizardModalProps {
   levels: Level[];
   activeLevelId: string;
   lang: AppLanguage;
-  onCompleteImport: (result: DxfImportResult, autoDetectZones: boolean, newLevelsCreated: Level[]) => void;
+  onCompleteImport: (
+    result: DxfImportResult,
+    autoDetectZones: boolean,
+    newLevelsCreated: Level[],
+    options?: {
+      isBatchIntermediate?: boolean;
+      isBatchFinal?: boolean;
+      batchTotalEntities?: number;
+      batchStageCount?: number;
+    },
+  ) => void;
   onImportProjectJson: (jsonText: string) => void;
   /**
    * Fichier DXF déjà chargé en amont — import local direct ou DXF fraîchement
@@ -28,11 +45,24 @@ interface DxfImportWizardModalProps {
 }
 
 type BlockExpandMode = 'fast' | 'partial' | 'full';
+type StageRunStatus = 'pending' | 'running' | 'done' | 'error';
 
 const UNIT_OPTIONS: DrawingUnits[] = ['Meters', 'Millimeters', 'Centimeters', 'Feet', 'Inches', 'Unitless'];
 const HEAVY_LAYER_THRESHOLD = 2_000;
-const AUTO_FAST_INSERT_THRESHOLD = 1_500;
 const PARTIAL_BLOCK_CAP = 25_000;
+
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) { reject(new Error('Import interrompu.')); return; }
+  const timer = setTimeout(() => {
+    signal?.removeEventListener('abort', onAbort);
+    resolve();
+  }, ms);
+  const onAbort = () => {
+    clearTimeout(timer);
+    reject(new Error('Import interrompu.'));
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+});
 
 export function DxfImportWizardModal({
   open, onClose, levels, activeLevelId, lang, onCompleteImport, onImportProjectJson, prefilledFile,
@@ -49,6 +79,7 @@ export function DxfImportWizardModal({
   const [layerToLevelMap, setLayerToLevelMap] = useState<Record<string, string>>({});
   const [layerSearch, setLayerSearch] = useState('');
   const [blockMode, setBlockMode] = useState<BlockExpandMode>('full');
+  const [autoPlanMode, setAutoPlanMode] = useState(true);
   const [stagedMode, setStagedMode] = useState(false);
   const [stageCount, setStageCount] = useState(0);
   const [autoDetectZones, setAutoDetectZones] = useState(true);
@@ -58,10 +89,13 @@ export function DxfImportWizardModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
+  const [autoBudget, setAutoBudget] = useState<DxfAutoBudget | null>(null);
+  const [stageStatuses, setStageStatuses] = useState<Record<number, StageRunStatus>>({});
+  const [activeBatchStages, setActiveBatchStages] = useState<DxfImportStagePlan[] | null>(null);
+  const [batchCursor, setBatchCursor] = useState<{ current: number; total: number } | null>(null);
+
   const allLevels = useMemo(() => [...levels, ...extraLevels].sort((a, b) => a.order - b.order), [levels, extraLevels]);
 
-  // Résultat brut du parsing conservé en ref : l'import ne re-parse plus jamais
-  // le fichier une 2e fois et la chaîne DXF brute peut être libérée de l'état.
   const parsedRawRef = useRef<RawDxfParseResult | null>(null);
   const contentHeadRef = useRef<string>('');
   const abortRef = useRef<AbortController | null>(null);
@@ -73,24 +107,21 @@ export function DxfImportWizardModal({
 
   const isBusy = scanProgress !== null || importProgress !== null;
 
-  // Annulation propre si la modale est démontée en cours de traitement.
   useEffect(() => () => {
     abortRef.current?.abort();
   }, []);
 
-  // Resynchronisation à chaque ouverture : l'assistant est monté en permanence
-  // par App, donc targetLevelId/extraLevels (useState initiaux) désignaient
-  // encore les niveaux de l'ANCIEN projet après création/ouverture d'un projet.
   useEffect(() => {
     if (!open) return;
     setExtraLevels([]);
     setErrorMsg(null);
     setInfoMsg(null);
+    setStageStatuses({});
+    setActiveBatchStages(null);
+    setBatchCursor(null);
     setTargetLevelId(
       levels.some((l) => l.id === activeLevelId) ? activeLevelId : levels[0]?.id ?? activeLevelId,
     );
-    // Volontairement [open] uniquement : les niveaux capturés sont ceux du
-    // projet au moment de l'ouverture.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -114,6 +145,10 @@ export function DxfImportWizardModal({
     setAlreadyImportedLayers(new Set());
     setLayerSearch('');
     setStageCount(0);
+    setStageStatuses({});
+    setActiveBatchStages(null);
+    setBatchCursor(null);
+    setAutoBudget(null);
     setInspection(null);
     setErrorMsg(null);
     setInfoMsg(null);
@@ -130,13 +165,20 @@ export function DxfImportWizardModal({
       setInspection(info);
       setHasParsedFile(true);
       if (info.detectedUnits !== 'Unitless') setOverrideUnits(info.detectedUnits);
+
+      const nonEmpty = info.layers.filter((l) => l.count > 0);
+      const totalEnt = nonEmpty.reduce((s, l) => s + l.count, 0);
       const insertCount = info.entityCounts['INSERT'] ?? 0;
-      if (insertCount > AUTO_FAST_INSERT_THRESHOLD) {
-        setBlockMode('fast');
-        setStagedMode(true);
-      } else {
-        setBlockMode('full');
-      }
+      const detected = detectImportBudget({
+        totalEntities: totalEnt,
+        insertCount,
+        layerCount: nonEmpty.length,
+      });
+      setAutoBudget(detected);
+      setBlockMode(detected.blockMode);
+      setAutoPlanMode(true);
+      setStagedMode(false);
+
       const suggestedMap: Record<string, string> = {};
       for (const l of info.layers) {
         if (l.suggestedLevelHint) {
@@ -158,7 +200,6 @@ export function DxfImportWizardModal({
     }
   }, [cancelActiveJob, lang]);
 
-  // Pré-remplissage Import Drawing : DXF direct ou DXF converti via le Bridge.
   useEffect(() => {
     if (!open || !prefilledFile) return;
     if (appliedPrefillNonceRef.current === prefilledFile.nonce) return;
@@ -178,10 +219,20 @@ export function DxfImportWizardModal({
     return nonEmptyLayers.filter((l) => l.name.toLowerCase().includes(q));
   }, [nonEmptyLayers, layerSearch]);
 
+  const activeLayersForPlan = useMemo(
+    () => nonEmptyLayers.filter((l) => !excludedLayers.has(l.name) && !alreadyImportedLayers.has(l.name)),
+    [nonEmptyLayers, excludedLayers, alreadyImportedLayers],
+  );
+
   const selectedLayerCount = useMemo(
     () => nonEmptyLayers.filter((l) => !excludedLayers.has(l.name)).length,
     [nonEmptyLayers, excludedLayers],
   );
+
+  const plannedStages: DxfImportStagePlan[] = useMemo(() => {
+    if (!autoBudget || activeLayersForPlan.length === 0) return [];
+    return planDxfImportStages(activeLayersForPlan, autoBudget);
+  }, [autoBudget, activeLayersForPlan]);
 
   if (!open) return null;
 
@@ -209,6 +260,8 @@ export function DxfImportWizardModal({
   };
 
   const toggleLayer = (name: string) => {
+    setStageStatuses({});
+    setActiveBatchStages(null);
     setExcludedLayers((prev) => {
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
@@ -218,6 +271,8 @@ export function DxfImportWizardModal({
   };
 
   const applyLayerPreset = (preset: 'all' | 'none' | 'closed' | 'light') => {
+    setStageStatuses({});
+    setActiveBatchStages(null);
     const next = new Set<string>();
     for (const l of nonEmptyLayers) {
       if (preset === 'none') next.add(l.name);
@@ -248,7 +303,133 @@ export function DxfImportWizardModal({
     setNewLevelName('');
   };
 
-  const handleConfirm = async () => {
+  const buildSafeTargets = () => {
+    const validLevelIds = new Set(allLevels.map((l) => l.id));
+    const safeTargetLevelId = validLevelIds.has(targetLevelId)
+      ? targetLevelId
+      : validLevelIds.has(activeLevelId)
+        ? activeLevelId
+        : allLevels[0]?.id ?? targetLevelId;
+    const safeLayerToLevelMap = Object.fromEntries(
+      Object.entries(layerToLevelMap).filter(([, levelId]) => validLevelIds.has(levelId)),
+    );
+    return { safeTargetLevelId, safeLayerToLevelMap };
+  };
+
+  const runAutomaticBatch = async () => {
+    const raw = parsedRawRef.current;
+    if (!raw || !fileName || isBusy || plannedStages.length === 0) return;
+
+    const { safeTargetLevelId, safeLayerToLevelMap } = buildSafeTargets();
+    const stages = plannedStages;
+    const allLayerNames = nonEmptyLayers.map((l) => l.name);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const initStatuses: Record<number, StageRunStatus> = {};
+    for (const s of stages) initStatuses[s.index] = 'pending';
+    setActiveBatchStages(stages);
+    setStageStatuses(initStatuses);
+    setImportProgress(0);
+    setErrorMsg(null);
+    setInfoMsg(null);
+
+    let totalImportedEntities = 0;
+    let completedStages = 0;
+    let pendingLevels = extraLevels;
+    const importedNow = new Set(alreadyImportedLayers);
+    const nextExcluded = new Set(excludedLayers);
+
+    try {
+      for (let idx = 0; idx < stages.length; idx++) {
+        const stage = stages[idx];
+        const isLast = idx === stages.length - 1;
+        setBatchCursor({ current: idx + 1, total: stages.length });
+        setStageStatuses((prev) => ({ ...prev, [stage.index]: 'running' }));
+        setStageInfo({ stage: blockMode === 'fast' ? 'convert' : 'expand', progress: 0 });
+
+        const stageLayerSet = new Set(stage.layers);
+        const stageExcluded = allLayerNames.filter((name) => !stageLayerSet.has(name));
+
+        const res = await importFromParsedDxfAsync(
+          raw,
+          fileName,
+          contentHeadRef.current,
+          {
+            targetLevelId: safeTargetLevelId,
+            mode,
+            layerToLevelMap: safeLayerToLevelMap,
+            excludedLayers: stageExcluded,
+            overrideUnits,
+            originOffset: { x: Number(offsetX) || 0, y: Number(offsetY) || 0 },
+            expandBlocks: blockMode !== 'fast',
+            maxExpandedChildren: blockMode === 'partial' ? PARTIAL_BLOCK_CAP : undefined,
+          },
+          allLevels,
+          {
+            onProgress: (p) => setImportProgress((idx + p) / stages.length),
+            onStage: (info) => setStageInfo(info),
+            signal: controller.signal,
+          },
+        );
+        if (controller.signal.aborted) break;
+
+        totalImportedEntities += res.geometries.length;
+        completedStages++;
+
+        onCompleteImport(res, autoDetectZones, pendingLevels, {
+          isBatchIntermediate: !isLast,
+          isBatchFinal: isLast,
+          batchTotalEntities: totalImportedEntities,
+          batchStageCount: completedStages,
+        });
+        pendingLevels = [];
+        setExtraLevels([]);
+
+        for (const name of stage.layers) {
+          importedNow.add(name);
+          nextExcluded.add(name);
+        }
+        setAlreadyImportedLayers(new Set(importedNow));
+        setExcludedLayers(new Set(nextExcluded));
+        setStageStatuses((prev) => ({ ...prev, [stage.index]: 'done' }));
+        setStageCount((c) => c + 1);
+
+        if (!isLast && autoBudget) {
+          await sleep(estimateStagePauseMs(stage.entityCount, autoBudget), controller.signal);
+        }
+      }
+
+      if (!controller.signal.aborted) {
+        setActiveBatchStages(null);
+        onClose();
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        setActiveBatchStages(null);
+        setInfoMsg(
+          lang === 'fr'
+            ? `Import interrompu après ${completedStages} / ${stages.length} palier(s) (${totalImportedEntities.toLocaleString('fr-FR')} entités conservées). Les calques déjà importés ne seront pas dupliqués si vous relancez.`
+            : `Import cancelled after ${completedStages} / ${stages.length} stage(s) (${totalImportedEntities} entities kept). Already imported layers will not be duplicated if you resume.`,
+        );
+      } else {
+        const failedStage = stages[completedStages];
+        if (failedStage) setStageStatuses((prev) => ({ ...prev, [failedStage.index]: 'error' }));
+        setErrorMsg(
+          lang === 'fr'
+            ? `Échec au palier ${completedStages + 1} / ${stages.length} (${(err as Error).message}). Les ${completedStages} palier(s) précédents restent importés.`
+            : `Failed on stage ${completedStages + 1} / ${stages.length} (${(err as Error).message}). Previous ${completedStages} stage(s) remain imported.`,
+        );
+      }
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      setImportProgress(null);
+      setStageInfo(null);
+      setBatchCursor(null);
+    }
+  };
+
+  const handleConfirmManual = async () => {
     const raw = parsedRawRef.current;
     if (!raw || !fileName || isBusy) return;
     if (selectedLayerCount === 0) {
@@ -260,16 +441,7 @@ export function DxfImportWizardModal({
       return;
     }
 
-    const validLevelIds = new Set(allLevels.map((l) => l.id));
-    const safeTargetLevelId = validLevelIds.has(targetLevelId)
-      ? targetLevelId
-      : validLevelIds.has(activeLevelId)
-        ? activeLevelId
-        : allLevels[0]?.id ?? targetLevelId;
-    const safeLayerToLevelMap = Object.fromEntries(
-      Object.entries(layerToLevelMap).filter(([, levelId]) => validLevelIds.has(levelId)),
-    );
-
+    const { safeTargetLevelId, safeLayerToLevelMap } = buildSafeTargets();
     const controller = new AbortController();
     abortRef.current = controller;
     setImportProgress(0);
@@ -314,7 +486,6 @@ export function DxfImportWizardModal({
           for (const name of batchLayers) next.add(name);
           return next;
         });
-        // Les niveaux créés ont été intégrés au projet par onCompleteImport.
         setExtraLevels([]);
         const nextStage = stageCount + 1;
         setStageCount(nextStage);
@@ -330,8 +501,8 @@ export function DxfImportWizardModal({
       if (controller.signal.aborted) {
         setInfoMsg(
           lang === 'fr'
-            ? 'Import interrompu. Essayez le mode rapide (sans dépliage des blocs) ou importez moins de calques par palier.'
-            : 'Import cancelled. Try fast mode or import fewer layers per stage.',
+            ? 'Import interrompu. Essayez le mode automatique par paliers.'
+            : 'Import cancelled. Try automatic staged import.',
         );
       } else {
         setErrorMsg(`Erreur d'import DXF : ${(err as Error).message}`);
@@ -348,26 +519,33 @@ export function DxfImportWizardModal({
     if (scanProgress !== null) {
       return lang === 'fr' ? `Analyse DXF… ${progressPct} %` : `Analyzing DXF… ${progressPct}%`;
     }
+    const batchPrefix = batchCursor
+      ? (lang === 'fr' ? `Palier ${batchCursor.current}/${batchCursor.total} · ` : `Stage ${batchCursor.current}/${batchCursor.total} · `)
+      : '';
     if (!stageInfo) {
-      return lang === 'fr' ? `Import en cours… ${progressPct} %` : `Importing… ${progressPct}%`;
+      return `${batchPrefix}${lang === 'fr' ? `Import… ${progressPct} %` : `Importing… ${progressPct}%`}`;
     }
     const countPart = stageInfo.total && stageInfo.total > 0
       ? ` · ${(stageInfo.done ?? 0).toLocaleString('fr-FR')} / ${stageInfo.total.toLocaleString('fr-FR')} ent.`
       : '';
     if (stageInfo.stage === 'expand') {
-      return lang === 'fr'
-        ? `1/3 Dépliage des blocs… ${progressPct} %${countPart}`
-        : `1/3 Expanding blocks… ${progressPct}%${countPart}`;
+      return `${batchPrefix}${lang === 'fr' ? `Dépliage blocs… ${progressPct} %${countPart}` : `Expanding blocks… ${progressPct}%${countPart}`}`;
     }
     if (stageInfo.stage === 'convert') {
-      return lang === 'fr'
-        ? `2/3 Conversion des géométries… ${progressPct} %${countPart}`
-        : `2/3 Converting geometries… ${progressPct}%${countPart}`;
+      return `${batchPrefix}${lang === 'fr' ? `Conversion… ${progressPct} %${countPart}` : `Converting… ${progressPct}%${countPart}`}`;
     }
-    return lang === 'fr' ? `3/3 Finalisation… ${progressPct} %` : `3/3 Finalizing… ${progressPct}%`;
+    return `${batchPrefix}${lang === 'fr' ? `Finalisation… ${progressPct} %` : `Finalizing… ${progressPct}%`}`;
   })();
 
   const insertCount = inspection?.entityCounts['INSERT'] ?? 0;
+  const tierLabel = autoBudget?.tier === 'safe'
+    ? (lang === 'fr' ? 'Prudent' : 'Safe')
+    : autoBudget?.tier === 'performance'
+      ? (lang === 'fr' ? 'Performance' : 'Performance')
+      : (lang === 'fr' ? 'Équilibré' : 'Balanced');
+
+  const canRunAuto = hasParsedFile && !isBusy && plannedStages.length > 0 && autoPlanMode;
+  const canRunManual = hasParsedFile && !isBusy && selectedLayerCount > 0 && !autoPlanMode;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
@@ -383,7 +561,7 @@ export function DxfImportWizardModal({
                 {lang === 'fr' ? 'Assistant d’import DXF / JSON Multi-Niveaux' : 'Multi-Level DXF / JSON Import Wizard'}
               </h2>
               <p className="text-[11px] studio-ink-muted">
-                {lang === 'fr' ? 'Import par paliers, nettoyage des calques, unités réelles & affectation par étage.' : 'Staged import, layer cleanup, true units & floor assignment.'}
+                {lang === 'fr' ? 'Détection automatique des limites, découpage par paliers & import séquentiel.' : 'Automatic capacity detection, stage splitting & sequential import.'}
               </p>
             </div>
           </div>
@@ -414,7 +592,10 @@ export function DxfImportWizardModal({
           {isBusy && (
             <div className="p-3 rounded-xl border border-sky-500/30 bg-sky-500/10 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium studio-ink">{stageLabel}</span>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium studio-ink">
+                  <Loader2 className="w-3 h-3 animate-spin text-sky-500" />
+                  {stageLabel}
+                </span>
                 <button
                   type="button"
                   onClick={cancelActiveJob}
@@ -438,7 +619,7 @@ export function DxfImportWizardModal({
               {fileName ? `Fichier chargé : ${fileName}` : (lang === 'fr' ? 'Cliquez pour sélectionner un fichier .DXF ASCII ou .JSON v2' : 'Click to choose an ASCII .DXF or v2 .JSON file')}
             </div>
             <div className="text-[10px] studio-ink-muted mt-0.5">
-              {lang === 'fr' ? 'Analysé une seule fois localement — prêt pour un import par paliers.' : 'Parsed once locally — ready for staged import.'}
+              {lang === 'fr' ? 'Analysé une seule fois localement — découpage automatique adapté à votre appareil.' : 'Parsed once locally — automatic staging matched to your device.'}
             </div>
           </label>
 
@@ -448,7 +629,7 @@ export function DxfImportWizardModal({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {[
                   { label: lang === 'fr' ? 'Unité détectée' : 'Units', val: inspection.detectedUnits },
-                  { label: lang === 'fr' ? 'Calques' : 'Layers', val: inspection.layers.length },
+                  { label: lang === 'fr' ? 'Calques' : 'Layers', val: nonEmptyLayers.length },
                   { label: lang === 'fr' ? 'Contours fermés' : 'Closed', val: inspection.closedContourCount },
                   { label: lang === 'fr' ? 'Blocs INSERT' : 'INSERT blocks', val: insertCount },
                 ].map((c) => (
@@ -470,13 +651,86 @@ export function DxfImportWizardModal({
                 </div>
               )}
 
+              {/* Automatic Staging Plan */}
+              {autoBudget && (
+                <div className="p-4 rounded-xl border border-sky-500/30 bg-sky-500/5 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-semibold studio-ink">
+                        {lang === 'fr'
+                          ? `Plan d’import automatique (${plannedStages.length} palier${plannedStages.length > 1 ? 's' : ''})`
+                          : `Automatic import plan (${plannedStages.length} stage${plannedStages.length > 1 ? 's' : ''})`}
+                      </div>
+                      <div className="text-[10px] studio-ink-muted font-mono">
+                        {lang === 'fr'
+                          ? `Profil ${tierLabel} · ~${autoBudget.deviceMemoryGb} Go RAM · ${autoBudget.hardwareConcurrency} cœurs · max ${autoBudget.maxEntitiesPerStage.toLocaleString('fr-FR')} ent. / ${autoBudget.maxLayersPerStage} calques par palier`
+                          : `${tierLabel} profile · ~${autoBudget.deviceMemoryGb} GB RAM · ${autoBudget.hardwareConcurrency} cores · max ${autoBudget.maxEntitiesPerStage} ent. / ${autoBudget.maxLayersPerStage} layers per stage`}
+                      </div>
+                    </div>
+                    <div className="inline-flex rounded-lg border studio-border overflow-hidden text-[10px] font-semibold">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setAutoPlanMode(true)}
+                        className={`px-2.5 py-1 cursor-pointer ${autoPlanMode ? 'bg-sky-600 text-white' : 'studio-surface studio-ink-2 hover:bg-slate-500/10'}`}
+                      >
+                        {lang === 'fr' ? 'Auto' : 'Auto'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setAutoPlanMode(false)}
+                        className={`px-2.5 py-1 cursor-pointer ${!autoPlanMode ? 'bg-sky-600 text-white' : 'studio-surface studio-ink-2 hover:bg-slate-500/10'}`}
+                      >
+                        {lang === 'fr' ? 'Manuel' : 'Manual'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {autoPlanMode && (activeBatchStages ?? plannedStages).length > 0 && (
+                    <div className="max-h-36 overflow-y-auto rounded-lg border studio-border divide-y divide-slate-500/15 studio-surface">
+                      {(activeBatchStages ?? plannedStages).map((st) => {
+                        const status = stageStatuses[st.index] ?? 'pending';
+                        const catLabel = st.isHeavySolo
+                          ? (lang === 'fr' ? 'Lourd isolé' : 'Heavy solo')
+                          : st.category === 'closed'
+                            ? (lang === 'fr' ? 'Zones' : 'Zones')
+                            : (lang === 'fr' ? 'Standard' : 'Standard');
+                        return (
+                          <div key={st.index} className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {status === 'done'
+                                ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                : status === 'running'
+                                  ? <Loader2 className="w-3.5 h-3.5 text-sky-500 animate-spin shrink-0" />
+                                  : status === 'error'
+                                    ? <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                                    : <span className="w-3.5 h-3.5 rounded-full border studio-border shrink-0" />}
+                              <span className="font-mono font-semibold studio-ink shrink-0">
+                                {lang === 'fr' ? `Palier ${st.index}` : `Stage ${st.index}`}
+                              </span>
+                              <span className="text-[10px] studio-ink-muted truncate">
+                                {catLabel} · {st.isHeavySolo ? st.layers[0] : `${st.layers.length} calque(s)`}
+                              </span>
+                            </div>
+                            <span className="font-mono text-[10px] studio-ink-muted tabular-nums shrink-0">
+                              {st.entityCount.toLocaleString('fr-FR')} ent.
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Units, Mode, Blocks & Origin Offset */}
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3 p-4 rounded-xl border studio-border studio-surface-alt">
                 <div>
                   <label className="text-[10px] font-semibold studio-ink-muted block mb-1">
                     {lang === 'fr' ? 'Unité appliquée' : 'Applied units'}
                   </label>
-                  <select value={overrideUnits} onChange={(e) => setOverrideUnits(e.target.value as DrawingUnits)} className="studio-input w-full px-2.5 py-1.5">
+                  <select value={overrideUnits} onChange={(e) => setOverrideUnits(e.target.value as DrawingUnits)} disabled={isBusy} className="studio-input w-full px-2.5 py-1.5">
                     {UNIT_OPTIONS.map((u) => <option key={u} value={u}>{u}</option>)}
                   </select>
                 </div>
@@ -484,7 +738,7 @@ export function DxfImportWizardModal({
                   <label className="text-[10px] font-semibold studio-ink-muted block mb-1">
                     {lang === 'fr' ? 'Affectation multi-niveaux' : 'Floor mapping mode'}
                   </label>
-                  <select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)} className="studio-input w-full px-2.5 py-1.5">
+                  <select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)} disabled={isBusy} className="studio-input w-full px-2.5 py-1.5">
                     <option value="SINGLE_LEVEL">{lang === 'fr' ? 'Un seul étage cible' : 'Single target floor'}</option>
                     <option value="SPLIT_BY_LAYER_MAP">{lang === 'fr' ? 'Répartir par calque' : 'Split by layer'}</option>
                   </select>
@@ -493,7 +747,7 @@ export function DxfImportWizardModal({
                   <label className="text-[10px] font-semibold studio-ink-muted block mb-1">
                     {lang === 'fr' ? 'Blocs INSERT' : 'INSERT blocks'}
                   </label>
-                  <select value={blockMode} onChange={(e) => setBlockMode(e.target.value as BlockExpandMode)} className="studio-input w-full px-2.5 py-1.5">
+                  <select value={blockMode} onChange={(e) => setBlockMode(e.target.value as BlockExpandMode)} disabled={isBusy} className="studio-input w-full px-2.5 py-1.5">
                     <option value="fast">{lang === 'fr' ? 'Rapide (repères seuls)' : 'Fast (markers only)'}</option>
                     <option value="partial">{lang === 'fr' ? 'Partiel (25 000 max)' : 'Partial (25k cap)'}</option>
                     <option value="full">{lang === 'fr' ? 'Complet (150 000 max)' : 'Full (150k cap)'}</option>
@@ -502,22 +756,14 @@ export function DxfImportWizardModal({
                 <div className="grid grid-cols-2 gap-1.5">
                   <div>
                     <label className="text-[10px] font-semibold studio-ink-muted block mb-1">Offset X (m)</label>
-                    <input type="number" value={offsetX} onChange={(e) => setOffsetX(Number(e.target.value))} className="studio-input w-full px-2 py-1.5 font-mono" />
+                    <input type="number" value={offsetX} onChange={(e) => setOffsetX(Number(e.target.value))} disabled={isBusy} className="studio-input w-full px-2 py-1.5 font-mono" />
                   </div>
                   <div>
                     <label className="text-[10px] font-semibold studio-ink-muted block mb-1">Offset Y (m)</label>
-                    <input type="number" value={offsetY} onChange={(e) => setOffsetY(Number(e.target.value))} className="studio-input w-full px-2 py-1.5 font-mono" />
+                    <input type="number" value={offsetY} onChange={(e) => setOffsetY(Number(e.target.value))} disabled={isBusy} className="studio-input w-full px-2 py-1.5 font-mono" />
                   </div>
                 </div>
               </div>
-
-              {insertCount > AUTO_FAST_INSERT_THRESHOLD && blockMode === 'fast' && (
-                <div className="p-2.5 rounded-lg bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-700 dark:text-sky-300">
-                  {lang === 'fr'
-                    ? `Mode rapide et import par paliers activés automatiquement (${insertCount.toLocaleString('fr-FR')} blocs INSERT détectés) pour éviter tout blocage. Les repères d’ouvertures restent conservés.`
-                    : `Fast mode and staged import auto-enabled (${insertCount} INSERT blocks detected) to prevent freezes. Opening markers are preserved.`}
-                </div>
-              )}
 
               {/* Floor selector or Quick Create Floor */}
               <div className="p-4 rounded-xl border studio-border studio-surface-alt space-y-2.5">
@@ -527,33 +773,33 @@ export function DxfImportWizardModal({
                     <span>{lang === 'fr' ? 'Étage cible (ou créer un nouveau niveau)' : 'Target level (or create one)'}</span>
                   </div>
                   {mode === 'SINGLE_LEVEL' && (
-                    <select value={targetLevelId} onChange={(e) => setTargetLevelId(e.target.value)} className="studio-input px-2.5 py-1 font-mono">
+                    <select value={targetLevelId} onChange={(e) => setTargetLevelId(e.target.value)} disabled={isBusy} className="studio-input px-2.5 py-1 font-mono">
                       {allLevels.map((lv) => <option key={lv.id} value={lv.id}>{lv.code} — {lv.name}</option>)}
                     </select>
                   )}
                 </div>
                 <div className="flex items-center gap-2">
-                  <input value={newLevelCode} onChange={(e) => setNewLevelCode(e.target.value)} placeholder="Code (ex. L2)" className="studio-input w-28 px-2.5 py-1 font-mono" />
-                  <input value={newLevelName} onChange={(e) => setNewLevelName(e.target.value)} placeholder="Nom (ex. Mezzanine)" className="studio-input flex-1 px-2.5 py-1" />
-                  <button type="button" onClick={addQuickLevel} className="px-3 py-1 rounded-lg bg-sky-600 text-white text-xs font-medium hover:bg-sky-700 cursor-pointer">
+                  <input value={newLevelCode} onChange={(e) => setNewLevelCode(e.target.value)} disabled={isBusy} placeholder="Code (ex. L2)" className="studio-input w-28 px-2.5 py-1 font-mono" />
+                  <input value={newLevelName} onChange={(e) => setNewLevelName(e.target.value)} disabled={isBusy} placeholder="Nom (ex. Mezzanine)" className="studio-input flex-1 px-2.5 py-1" />
+                  <button type="button" onClick={addQuickLevel} disabled={isBusy} className="px-3 py-1 rounded-lg bg-sky-600 text-white text-xs font-medium hover:bg-sky-700 disabled:opacity-40 cursor-pointer">
                     + {lang === 'fr' ? 'Niveau' : 'Level'}
                   </button>
                 </div>
               </div>
 
-              {/* Layer Cleanup & Staged Selection */}
+              {/* Layer Cleanup & Selection */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold studio-ink">
                     <Layers className="w-3.5 h-3.5 text-sky-500" />
                     <span>
                       {lang === 'fr'
-                        ? `Calques à importer (${selectedLayerCount} / ${nonEmptyLayers.length})`
-                        : `Layers to import (${selectedLayerCount} / ${nonEmptyLayers.length})`}
+                        ? `Calques inclus (${selectedLayerCount} / ${nonEmptyLayers.length})`
+                        : `Included layers (${selectedLayerCount} / ${nonEmptyLayers.length})`}
                     </span>
                   </div>
                   <label className="inline-flex items-center gap-1.5 text-[11px] studio-ink-2 cursor-pointer">
-                    <input type="checkbox" checked={autoDetectZones} onChange={(e) => setAutoDetectZones(e.target.checked)} className="rounded accent-sky-600" />
+                    <input type="checkbox" checked={autoDetectZones} onChange={(e) => setAutoDetectZones(e.target.checked)} disabled={isBusy} className="rounded accent-sky-600" />
                     {lang === 'fr' ? 'Convertir les contours fermés en zones' : 'Auto-convert closed contours into zones'}
                   </label>
                 </div>
@@ -565,32 +811,33 @@ export function DxfImportWizardModal({
                     <input
                       value={layerSearch}
                       onChange={(e) => setLayerSearch(e.target.value)}
+                      disabled={isBusy}
                       placeholder={lang === 'fr' ? 'Filtrer les calques…' : 'Filter layers…'}
                       className="studio-input w-full pl-7 pr-2 py-1 text-[11px]"
                     />
                   </div>
-                  <button type="button" onClick={() => applyLayerPreset('all')} className="px-2 py-1 rounded border studio-border text-[10px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer">
+                  <button type="button" disabled={isBusy} onClick={() => applyLayerPreset('all')} className="px-2 py-1 rounded border studio-border text-[10px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer disabled:opacity-40">
                     {lang === 'fr' ? 'Tout cocher' : 'All'}
                   </button>
-                  <button type="button" onClick={() => applyLayerPreset('none')} className="px-2 py-1 rounded border studio-border text-[10px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer">
+                  <button type="button" disabled={isBusy} onClick={() => applyLayerPreset('none')} className="px-2 py-1 rounded border studio-border text-[10px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer disabled:opacity-40">
                     {lang === 'fr' ? 'Tout décocher' : 'None'}
                   </button>
-                  <button type="button" onClick={() => applyLayerPreset('closed')} className="px-2 py-1 rounded border studio-border text-[10px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer">
+                  <button type="button" disabled={isBusy} onClick={() => applyLayerPreset('closed')} className="px-2 py-1 rounded border studio-border text-[10px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer disabled:opacity-40">
                     {lang === 'fr' ? 'Contours fermés' : 'Closed only'}
                   </button>
-                  <button type="button" onClick={() => applyLayerPreset('light')} className="px-2 py-1 rounded border studio-border text-[10px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer">
+                  <button type="button" disabled={isBusy} onClick={() => applyLayerPreset('light')} className="px-2 py-1 rounded border studio-border text-[10px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer disabled:opacity-40">
                     {lang === 'fr' ? 'Sans calques lourds' : 'Skip heavy'}
                   </button>
                 </div>
 
-                <div className="max-h-56 overflow-y-auto rounded-xl border studio-border divide-y studio-border">
+                <div className="max-h-52 overflow-y-auto rounded-xl border studio-border divide-y studio-border">
                   {visibleLayers.map((lyr) => {
                     const included = !excludedLayers.has(lyr.name);
                     const doneBefore = alreadyImportedLayers.has(lyr.name);
                     return (
                       <div key={lyr.name} className="px-3 py-2 flex items-center justify-between gap-3 text-xs studio-surface">
                         <label className="flex items-center gap-2 min-w-0 cursor-pointer">
-                          <input type="checkbox" checked={included} onChange={() => toggleLayer(lyr.name)} className="accent-sky-600" />
+                          <input type="checkbox" checked={included} disabled={isBusy} onChange={() => toggleLayer(lyr.name)} className="accent-sky-600" />
                           <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: lyr.colorHex }} />
                           <span className={`font-mono truncate ${!included ? 'line-through studio-ink-muted' : 'studio-ink'}`}>{lyr.name}</span>
                           {doneBefore && (
@@ -604,6 +851,7 @@ export function DxfImportWizardModal({
                           {mode === 'SPLIT_BY_LAYER_MAP' && included && (
                             <select
                               value={layerToLevelMap[lyr.name] ?? targetLevelId}
+                              disabled={isBusy}
                               onChange={(e) => setLayerToLevelMap((m) => ({ ...m, [lyr.name]: e.target.value }))}
                               className="studio-input px-2 py-0.5 text-[10px] font-mono"
                             >
@@ -632,12 +880,20 @@ export function DxfImportWizardModal({
 
         {/* Footer */}
         <div className="px-5 py-3.5 border-t studio-border flex items-center justify-between gap-3 flex-wrap studio-surface-alt">
-          <label className="inline-flex items-center gap-1.5 text-[11px] studio-ink-2 cursor-pointer">
-            <input type="checkbox" checked={stagedMode} onChange={(e) => setStagedMode(e.target.checked)} className="rounded accent-sky-600" />
-            {lang === 'fr'
-              ? 'Import par paliers (rester ouvert après import)'
-              : 'Staged import (keep open after import)'}
-          </label>
+          {!autoPlanMode ? (
+            <label className="inline-flex items-center gap-1.5 text-[11px] studio-ink-2 cursor-pointer">
+              <input type="checkbox" checked={stagedMode} onChange={(e) => setStagedMode(e.target.checked)} disabled={isBusy} className="rounded accent-sky-600" />
+              {lang === 'fr'
+                ? 'Rester ouvert après import (manuel)'
+                : 'Keep open after import (manual)'}
+            </label>
+          ) : (
+            <span className="text-[11px] studio-ink-muted">
+              {plannedStages.length > 1
+                ? (lang === 'fr' ? `${plannedStages.length} paliers seront importés à la suite automatiquement.` : `${plannedStages.length} stages will run automatically in sequence.`)
+                : (lang === 'fr' ? 'Le fichier tient en un seul palier.' : 'File fits in a single stage.')}
+            </span>
+          )}
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -649,16 +905,18 @@ export function DxfImportWizardModal({
             </button>
             <button
               type="button"
-              disabled={!hasParsedFile || isBusy || selectedLayerCount === 0}
-              onClick={() => void handleConfirm()}
+              disabled={autoPlanMode ? !canRunAuto : !canRunManual}
+              onClick={() => void (autoPlanMode ? runAutomaticBatch() : handleConfirmManual())}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
             >
-              <Check className="w-3.5 h-3.5" />
+              {autoPlanMode && plannedStages.length > 1 ? <Play className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
               {importProgress !== null
                 ? (lang === 'fr' ? `Import… ${progressPct} %` : `Importing… ${progressPct}%`)
-                : stagedMode
-                  ? (lang === 'fr' ? `Importer ce palier (${selectedLayerCount})` : `Import stage (${selectedLayerCount})`)
-                  : (lang === 'fr' ? 'Importer dans le projet' : 'Import into project')}
+                : autoPlanMode && plannedStages.length > 1
+                  ? (lang === 'fr' ? `Importer automatiquement (${plannedStages.length} paliers)` : `Auto-import (${plannedStages.length} stages)`)
+                  : stagedMode
+                    ? (lang === 'fr' ? `Importer ce palier (${selectedLayerCount})` : `Import stage (${selectedLayerCount})`)
+                    : (lang === 'fr' ? 'Importer dans le projet' : 'Import into project')}
             </button>
           </div>
         </div>

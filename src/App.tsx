@@ -1066,7 +1066,14 @@ export default function App() {
     setDxfWizardOpen(true);
   }, []);
 
-  const handleCompleteDxfImport = (result: DxfImportResult, autoDetectZones: boolean, newLevelsCreated: Level[]) => {
+  const handleCompleteDxfImport = (
+    result: DxfImportResult,
+    autoDetectZones: boolean,
+    newLevelsCreated: Level[],
+    options?: { isBatchIntermediate?: boolean; isBatchFinal?: boolean; batchTotalEntities?: number; batchStageCount?: number },
+  ) => {
+    const isIntermediate = !!options?.isBatchIntermediate;
+    const isFinal = !!options?.isBatchFinal;
     // Niveau effectivement importé (pour basculer l'éditeur dessus ensuite) et
     // garde-fou anti-orphelins : aucune entité ne doit pointer vers un niveau
     // absent du projet récepteur, sinon le Canvas (filtre par niveau actif)
@@ -1077,7 +1084,8 @@ export default function App() {
     const importedLevelId = rawImportedLevelId && validLevelIds.has(rawImportedLevelId)
       ? rawImportedLevelId
       : mergedLevelsPreview[0]?.id ?? activeLevelId;
-    commitProject((prev) => {
+
+    const applyImport = (prev: AirportProject): AirportProject => {
       const levelsMerged = [...prev.levels, ...newLevelsCreated.filter((l) => !prev.levels.some((p) => p.id === l.id))];
       const validIds = new Set(levelsMerged.map((l) => l.id));
       const { geometries: importedGeometries, layers: importedLayers } = sanitizeImportedLevels(
@@ -1097,8 +1105,12 @@ export default function App() {
           )
         : [];
       const mergedZones = [...prev.zones, ...newZones];
-      const adj = computeZoneAdjacencies(mergedZones, allGeoms, 2.0);
-      for (const z of mergedZones) z.adjacentZoneIds = adj[z.id] ?? [];
+      // Pour les paliers intermédiaires d'un import automatique, on diffère le
+      // calcul d'adjacence et la validation globale jusqu'au palier final.
+      if (!isIntermediate) {
+        const adj = computeZoneAdjacencies(mergedZones, allGeoms, 2.0);
+        for (const z of mergedZones) z.adjacentZoneIds = adj[z.id] ?? [];
+      }
       return {
         ...prev,
         isDemoData: false,
@@ -1108,18 +1120,28 @@ export default function App() {
         geometries: allGeoms,
         zones: mergedZones,
       };
-    });
+    };
+
+    if (isIntermediate) {
+      setProject((prev) => ({ ...applyImport(prev), updatedAt: new Date().toISOString() }));
+      if (importedLevelId) setActiveLevelId(importedLevelId);
+      return;
+    }
+
+    commitProject(applyImport);
     // Bascule immédiate sur le niveau importé (et retour au plan si l'import
-    // a été lancé depuis le gestionnaire de plans) : sinon, sur un nouveau
-    // projet vide, l'utilisateur resterait sur un niveau sans géométrie et
-    // verrait une interface vide malgré un import réussi.
+    // a été lancé depuis le gestionnaire de plans).
     if (importedLevelId) setActiveLevelId(importedLevelId);
     if (activeModule === 'plans') {
       setActiveModule('overview');
       setOverviewMode('plan');
     }
     const importedLevelCode = mergedLevelsPreview.find((l) => l.id === importedLevelId)?.code;
-    showToast(`DXF importé : ${result.geometries.length} entités${autoDetectZones ? ' + zones détectées' : ''}${importedLevelCode ? ` sur ${importedLevelCode}` : ''}.`);
+    const totalCount = isFinal && options?.batchTotalEntities ? options.batchTotalEntities : result.geometries.length;
+    const stageSuffix = isFinal && options?.batchStageCount && options.batchStageCount > 1
+      ? ` (${options.batchStageCount} paliers)`
+      : '';
+    showToast(`DXF importé : ${totalCount.toLocaleString('fr-FR')} entités${stageSuffix}${autoDetectZones ? ' + zones détectées' : ''}${importedLevelCode ? ` sur ${importedLevelCode}` : ''}.`);
   };
 
   // === Gestionnaire de projets fichiers (nouveau / enregistrer / ouvrir) ===
