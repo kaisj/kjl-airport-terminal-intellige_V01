@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Crosshair,
+  DoorOpen,
   FastForward,
   GitCommitHorizontal,
   Grid,
@@ -62,8 +63,8 @@ import {
   vertexHandleHalfSize,
   type EditableZoneContour,
 } from '../engines/zoneEditor';
-import { analyzeTopoCoverage } from '../engines/topoTwinEngine';
-import { detectOpenings, openingCandidateMatchesStored } from '../engines/openingEngine';
+import { analyzeTopoCoverage, closestPointOnSegment } from '../engines/topoTwinEngine';
+import { detectOpenings, openingCandidateMatchesStored, type ManualOpeningInput } from '../engines/openingEngine';
 import { applyScenarioOverrides } from '../engines/scenarioEngine';
 import { analyzePassengerFlows } from '../engines/passengerFlowEngine';
 import { analyzeBhsSystem } from '../engines/bhsEngine';
@@ -117,7 +118,8 @@ export type CanvasTool =
   | 'draw-zone-poly'
   | 'draw-security-zone'
   | 'draw-flow-line'
-  | 'place-vertical';
+  | 'place-vertical'
+  | 'add-opening';
 export type SymbologyMode = 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP' | 'TOPO_COVERAGE';
 
 export interface SelectionTarget {
@@ -182,6 +184,8 @@ interface PlanCanvasProps {
   domainFilter?: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
   badgeTierFilter?: 'ALL' | SecurityBadgeTier;
   showSelectedZoneRestrictions?: boolean;
+  /** TopoTwin : création manuelle d'une ouverture au clic sur une frontière partagée. */
+  onCreateOpening?: (input: ManualOpeningInput) => void;
   onMoveZone?: (zoneId: string, dx: number, dy: number) => void;
   onMoveNode?: (nodeId: string, pos: Point2D) => void;
   /** Case « Déplacer zones » (barre supérieure) : false = positions verrouillées, le glisser ne déplace plus rien. */
@@ -248,7 +252,7 @@ export function PlanCanvas({
   isPlaying, onTogglePlay, onStopAnim, animSpeed, onChangeAnimSpeed,
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
   timelineMaxSec = 60, showTimelineBar, domainFilter = 'ALL', badgeTierFilter = 'ALL', showSelectedZoneRestrictions = true,
-  onMoveZone, onMoveNode, mouseMoveEnabled = true,
+  onMoveZone, onMoveNode, mouseMoveEnabled = true, onCreateOpening,
   snapSettings: snapSettingsProp, onChangeSnapSettings,
   onReplaceZoneGeometry, onMoveFlowLinePoint, onRemoveFlowLinePoint,
 }: PlanCanvasProps) {
@@ -1478,7 +1482,7 @@ export function PlanCanvas({
         ref={svgRef}
         viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
         preserveAspectRatio="xMidYMid meet"
-        className={`w-full h-full block ${tool === 'pan' ? 'cursor-grab active:cursor-grabbing' : isDrawingTool || tool === 'add-node' || tool === 'place-bhs' || tool === 'window-select' || tool.startsWith('measure') ? 'cursor-crosshair' : 'cursor-default'}`}
+        className={`w-full h-full block ${tool === 'pan' ? 'cursor-grab active:cursor-grabbing' : isDrawingTool || tool === 'add-node' || tool === 'place-bhs' || tool === 'window-select' || (tool.startsWith('measure') || tool === 'add-opening') ? 'cursor-crosshair' : 'cursor-default'}`}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -1843,6 +1847,36 @@ export function PlanCanvas({
                   />
                 );
               })}
+            {/* Mode création manuelle : zones de clic sur les frontières partagées */}
+            {tool === 'add-opening' &&
+              topoReport.sharedBoundaries.flatMap((s, si) =>
+                s.segments.map(([p1, p2], pi) => (
+                  <line
+                    key={`topo-opening-hit-${s.zoneAId}-${s.zoneBId}-${si}-${pi}`}
+                    x1={p1.x} y1={-p1.y} x2={p2.x} y2={-p2.y}
+                    stroke="transparent"
+                    strokeWidth={Math.max(1.6, vb.w * 0.022)}
+                    pointerEvents="stroke"
+                    className="cursor-crosshair"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const clickWcs = clientToWcs(e.clientX, e.clientY);
+                      const snapped = closestPointOnSegment(
+                        clickWcs ?? { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 },
+                        p1,
+                        p2
+                      );
+                      onCreateOpening?.({
+                        levelId: s.levelId,
+                        zoneAId: s.zoneAId,
+                        zoneBId: s.zoneBId,
+                        position: snapped,
+                        angleRad: Math.atan2(p2.y - p1.y, p2.x - p1.x),
+                      });
+                    }}
+                  />
+                ))
+              )}
           </g>
         )}
 
@@ -2587,6 +2621,29 @@ export function PlanCanvas({
           <ShieldAlert className="w-3.5 h-3.5" />
           <span className="hidden xl:inline text-[10.5px] font-semibold leading-none">
             {lang === 'fr' ? 'Sûreté' : 'Security'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          title={lang === 'fr' ? 'Poser une ouverture : active l’outil puis cliquez une frontière partagée (symbologie Couverture TopoTwin)' : 'Place an opening: activate the tool then click a shared boundary (TopoTwin Coverage symbology)'}
+          onClick={() => {
+            if (tool === 'add-opening') {
+              setTool('select');
+            } else {
+              setTool('add-opening');
+              onChangeSymbology('TOPO_COVERAGE');
+            }
+          }}
+          className={`inline-flex items-center gap-1 px-1.5 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+            tool === 'add-opening'
+              ? 'bg-teal-600 text-white shadow-sm ring-2 ring-teal-400/50'
+              : 'text-teal-600 dark:text-teal-400 hover:bg-teal-500/10'
+          }`}
+        >
+          <DoorOpen className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline text-[10.5px] font-semibold leading-none">
+            {lang === 'fr' ? 'Ouverture' : 'Opening'}
           </span>
         </button>
 

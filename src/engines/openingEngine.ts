@@ -13,6 +13,7 @@
  */
 import type {
   AirportProject,
+  EntityGeometry,
   MeasuredValue,
   Opening,
   OpeningKind,
@@ -24,6 +25,7 @@ import {
   analyzeTopoCoverage,
   buildZoneRings,
   closestPointOnSegment,
+  geometryUnitToMeters,
   pointInsideRings,
   pointToSegmentDistanceM,
   ringsOutlineDistanceM,
@@ -67,6 +69,120 @@ function isVehicleSegment(allowedModes: string[]): boolean {
 
 interface RawCandidate extends OpeningCandidate {
   priority: number;
+}
+
+export interface CadBlockDoorInfo {
+  blockName: string;
+  isDoor: boolean;
+  kind: OpeningKind;
+  widthMeters: number | null;
+  widthSource: 'BLOCK_NAME_DIMENSIONS' | 'GEOMETRY_BBOX' | null;
+  isDouble: boolean;
+  confidence: number;
+  tokens: string[];
+}
+
+const CAD_BLOCK_SNAP_TOL_M = 2.0;
+
+function stripAccents(s: string): string {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+/** Splits a CAD block name into lowercase tokens (camelCase + separators aware). */
+export function tokenizeBlockName(name: string): string[] {
+  const spaced = stripAccents(name)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  return spaced.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+function parseNameDimensionsM(name: string): number | null {
+  const m = /(\d{2,5}(?:[.,]\d+)?)\s*(?:x|by|\u00d7)\s*(\d{2,5}(?:[.,]\d+)?)/i.exec(name);
+  if (!m) return null;
+  const w = Number.parseFloat(m[1].replace(',', '.'));
+  const h = Number.parseFloat(m[2].replace(',', '.'));
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
+  // Pick the unit (mm / cm / inch / m) that makes a plausible door size.
+  for (const scale of [0.001, 0.01, 0.0254, 1]) {
+    const wm = w * scale;
+    const hm = h * scale;
+    if (hm >= 1.7 && hm <= 2.8 && wm >= 0.35 && wm <= 3.5) {
+      return hm >= wm * 1.5 ? wm : Math.max(wm, hm);
+    }
+  }
+  const scale = w >= 100 ? 0.001 : w >= 30 ? 0.01 : 1;
+  const wm = w * scale;
+  const hm = h * scale;
+  const width = hm >= wm * 1.5 ? wm : Math.max(wm, hm);
+  return width >= 0.3 && width <= 6 ? width : null;
+}
+
+/**
+ * Classifies a CAD block name as a door candidate.
+ * Recognizes door/porte (EN/FR + common variants), camelCase compounds like
+ * DoorDoubleFlushPanel, double leaves, and dimensions embedded in the name
+ * (e.g. "2400x2400" mm, "90x210" cm) with automatic unit detection.
+ */
+export function classifyDoorBlockName(name: string): CadBlockDoorInfo {
+  const tokens = tokenizeBlockName(name);
+  const compact = tokens.join('');
+  const has = (t: string) => tokens.includes(t);
+  const hasDoorToken =
+    tokens.some((t) => t === 'door' || t === 'doors' || t === 'porte' || t === 'portes' || t.startsWith('door') || t.startsWith('porte')) ||
+    has('tuer') || has('puerta') || has('porta');
+  const substringHit = (compact.includes('door') || compact.includes('porte')) && !has('outdoor') && !has('outdoors');
+  // An airlock/sas block IS an opening even without the word "door".
+  const isAirlockBlock = has('sas') || has('airlock') || compact.includes('airlock');
+  const isDoor = hasDoorToken || substringHit || isAirlockBlock;
+
+  let kind: OpeningKind = 'DOOR';
+  if (has('sas') || has('airlock') || compact.includes('airlock')) kind = 'AIRLOCK_SAS';
+  else if (has('baggage') || has('bagages') || has('bhs')) kind = 'BAGGAGE_PASS';
+  else if (has('vehicle') || has('vehicule') || has('vehicular') || has('forklift') || has('garage') || has('shutter')) kind = 'VEHICLE_GATE';
+
+  const widthFromName = parseNameDimensionsM(name);
+  const isDouble = has('double') || has('pair') || has('twin') || (widthFromName !== null && widthFromName >= 1.8);
+  let confidence = 0;
+  if (isDoor) {
+    confidence = (hasDoorToken ? 0.82 : 0.7) + (widthFromName !== null ? 0.08 : 0) + (isDouble ? 0.02 : 0);
+    confidence = Math.min(0.95, confidence);
+  }
+  return {
+    blockName: name,
+    isDoor,
+    kind,
+    widthMeters: widthFromName,
+    widthSource: widthFromName !== null ? 'BLOCK_NAME_DIMENSIONS' : null,
+    isDouble,
+    confidence,
+    tokens,
+  };
+}
+
+/**
+ * Door information for a CAD geometry (BlockReference or named block):
+ * name classification first, then bbox size fallback (swing symbols are
+ * typically square with side = leaf width; capped to plausible door sizes).
+ */
+export function cadBlockDoorInfo(geom: EntityGeometry): CadBlockDoorInfo | null {
+  const name = geom.blockName ?? geom.attributes?.BLOCK_NAME ?? geom.attributes?.NAME ?? geom.textValue ?? '';
+  if (!name) return null;
+  let info = classifyDoorBlockName(name);
+  if (info.isDoor && info.widthMeters === null) {
+    const factor = geometryUnitToMeters(geom);
+    const w = Math.abs(geom.bbox.maxX - geom.bbox.minX) * factor;
+    const h = Math.abs(geom.bbox.maxY - geom.bbox.minY) * factor;
+    const maxDim = Math.max(w, h);
+    if (maxDim >= 0.4 && maxDim <= 6) {
+      info = {
+        ...info,
+        widthMeters: maxDim,
+        widthSource: 'GEOMETRY_BBOX',
+        confidence: Math.max(0.55, info.confidence - 0.08),
+      };
+    }
+  }
+  return info;
 }
 
 /**
@@ -231,6 +347,58 @@ export function detectOpenings(project: AirportProject, topoReport?: TopoCoverag
     });
   }
 
+  // 4. CAD door blocks (INSERT with names like "BHY-Door-Double…2400x2400…"
+  //    or "PORTE-90x210") snapped to the nearest shared boundary.
+  for (const geom of project.geometries) {
+    if (geom.entityType !== 'BlockReference' && !geom.blockName && !geom.attributes?.BLOCK_NAME) continue;
+    const info = cadBlockDoorInfo(geom);
+    if (!info || !info.isDoor) continue;
+    const factor = geometryUnitToMeters(geom);
+    const rawPos: Point2D = { x: geom.centroid.x * factor, y: geom.centroid.y * factor };
+    let best: { boundary: (typeof report.sharedBoundaries)[number]; seg: [Point2D, Point2D]; point: Point2D; dist: number } | null = null;
+    for (const boundary of report.sharedBoundaries) {
+      if (boundary.levelId !== geom.levelId || boundary.segments.length === 0) continue;
+      for (const seg of boundary.segments) {
+        const point = closestPointOnSegment(rawPos, seg[0], seg[1]);
+        const dist = pointToSegmentDistanceM(rawPos, seg[0], seg[1]);
+        if (!best || dist < best.dist) best = { boundary, seg, point, dist };
+      }
+    }
+    if (!best || best.dist > CAD_BLOCK_SNAP_TOL_M) continue;
+    const widthLabel = info.widthMeters !== null ? ` — ${info.widthMeters.toFixed(2)} m` : '';
+    const doubleLabel = info.isDouble ? ' (double)' : '';
+    raw.push({
+      levelId: geom.levelId,
+      zoneAId: best.boundary.zoneAId,
+      zoneBId: best.boundary.zoneBId,
+      kind: info.kind,
+      position: best.point,
+      angleRad: Math.atan2(best.seg[1].y - best.seg[0].y, best.seg[1].x - best.seg[0].x),
+      widthMeters:
+        info.widthMeters !== null
+          ? {
+              value: info.widthMeters,
+              unit: 'm',
+              dataSource: 'ESTIMATED',
+              isEstimate: true,
+              assumptions: [
+                info.widthSource === 'BLOCK_NAME_DIMENSIONS'
+                  ? `Dimension lue dans le nom du bloc CAD « ${info.blockName} ».`
+                  : `Taille déduite de l’emprise du bloc CAD « ${info.blockName} ».`,
+              ],
+            }
+          : unknownWidth(),
+      direction: 'BIDIRECTIONAL',
+      state: info.kind === 'SECURITY_CHECKPOINT' || info.kind === 'AIRLOCK_SAS' ? 'CONTROLLED' : 'UNKNOWN',
+      source: 'CAD_BLOCK',
+      confidence: Math.max(0.5, best.dist > 1 ? info.confidence - 0.1 : info.confidence),
+      evidenceFr: `Bloc CAD « ${info.blockName} »${doubleLabel}${widthLabel}, accroché à la frontière à ${best.dist.toFixed(2)} m`,
+      evidenceEn: `CAD block "${info.blockName}"${doubleLabel}${widthLabel}, snapped to the boundary at ${best.dist.toFixed(2)} m`,
+      evidenceRefIds: [geom.id],
+      priority: 4,
+    });
+  }
+
   // Dedupe within 1 m on the same pair; checkpoint evidence upgrades the kind.
   raw.sort((a, b) => b.confidence - a.confidence || b.priority - a.priority);
   const accepted: RawCandidate[] = [];
@@ -364,4 +532,63 @@ export function evaluateOpeningPlacement(
     distanceM = Math.min(ringsOutlineDistanceM(opening.position, ringsA), ringsOutlineDistanceM(opening.position, ringsB));
   }
   return { distanceM, onBoundary: distanceM <= 0.5, sharedLengthM: shared.lengthM };
+}
+
+// ---------------------------------------------------------------------------
+// Manual creation (click on a shared boundary in the plan)
+// ---------------------------------------------------------------------------
+
+export interface ManualOpeningInput {
+  levelId: string;
+  zoneAId: string;
+  zoneBId: string | null;
+  position: Point2D;
+  angleRad?: number;
+  kind?: OpeningKind;
+}
+
+function nextOpeningCode(project: AirportProject): string {
+  let maxCode = 0;
+  for (const op of project.openings ?? []) {
+    const m = /^OP-(\d+)$/.exec(op.code);
+    if (m) maxCode = Math.max(maxCode, Number.parseInt(m[1], 10));
+  }
+  return `OP-${String(maxCode + 1).padStart(2, '0')}`;
+}
+
+/** Existing stored opening near a manual placement (< radiusM, same zone pair). */
+export function findStoredOpeningNear(project: AirportProject, input: ManualOpeningInput, radiusM = 1.0): Opening | undefined {
+  return (project.openings ?? []).find(
+    (op) =>
+      pairKey(op.zoneAId, op.zoneBId) === pairKey(input.zoneAId, input.zoneBId) &&
+      Math.hypot(op.position.x - input.position.x, op.position.y - input.position.y) < radiusM
+  );
+}
+
+/** Builds a persisted manual opening (code OP-NN, deterministic id, width unknown). */
+export function createManualOpening(project: AirportProject, input: ManualOpeningInput): Opening {
+  const code = nextOpeningCode(project);
+  const zoneCodeById = new Map(project.zones.map((z) => [z.id, z.code]));
+  const seed = `manual:${pairKey(input.zoneAId, input.zoneBId)}:${input.position.x.toFixed(2)},${input.position.y.toFixed(2)}`;
+  const now = new Date().toISOString();
+  return {
+    id: `opening-${makeDeterministicUuid(seed).slice(0, 12)}`,
+    code,
+    name: `${code} · ${zoneCodeById.get(input.zoneAId) ?? input.zoneAId} ↔ ${input.zoneBId ? (zoneCodeById.get(input.zoneBId) ?? input.zoneBId) : 'EXT'}`,
+    levelId: input.levelId,
+    zoneAId: input.zoneAId,
+    zoneBId: input.zoneBId,
+    kind: input.kind ?? 'PASSAGE',
+    position: input.position,
+    angleRad: input.angleRad,
+    widthMeters: unknownWidth(),
+    direction: 'BIDIRECTIONAL',
+    state: 'UNKNOWN',
+    source: 'MANUAL',
+    confidence: 1,
+    evidenceFr: 'Ouverture posée manuellement sur la frontière partagée (clic sur le plan).',
+    evidenceEn: 'Opening placed manually on the shared boundary (plan click).',
+    createdAt: now,
+    updatedAt: now,
+  };
 }

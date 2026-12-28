@@ -154,6 +154,7 @@ function parseDxfRaw(content: string) {
     type: string; handle: string; layer: string; aci: number; closed: boolean;
     elevation: number; vertices: CadVertex[]; x1: number; y1: number; x2: number; y2: number;
     radius: number; startAngle: number; endAngle: number; ratio: number; text: string; blockName: string;
+    scaleX: number; scaleY: number; scaleZ: number; rotationDeg: number;
   }> = [];
 
   let section = '';
@@ -208,6 +209,7 @@ function parseDxfRaw(content: string) {
       let x1 = 0, y1 = 0, x2 = 0, y2 = 0, radius = 0, startAngle = 0, endAngle = 360, ratio = 1;
       let text = '';
       let blockName = '';
+      let scaleX = 1, scaleY = 1, scaleZ = 1, rotationDeg = 0;
 
       i++;
       while (i < pairs.length && pairs[i].code !== 0) {
@@ -233,18 +235,28 @@ function parseDxfRaw(content: string) {
             else y1 = v;
             break;
           }
+          case 41:
+            if (type === 'INSERT') scaleX = parseFloat(q.value) || 1;
+            break;
           case 42: {
             const b = parseFloat(q.value) || 0;
             if (type === 'LWPOLYLINE' && curV) curV.bulge = b;
+            else if (type === 'INSERT') scaleY = b || 1;
             break;
           }
+          case 43:
+            if (type === 'INSERT') scaleZ = parseFloat(q.value) || 1;
+            break;
           case 11: x2 = parseFloat(q.value) || 0; break;
           case 21: y2 = parseFloat(q.value) || 0; break;
           case 40:
             if (type === 'ELLIPSE') ratio = parseFloat(q.value) || 1;
             else radius = parseFloat(q.value) || 0;
             break;
-          case 50: startAngle = parseFloat(q.value) || 0; break;
+          case 50:
+            if (type === 'INSERT') rotationDeg = parseFloat(q.value) || 0;
+            else startAngle = parseFloat(q.value) || 0;
+            break;
           case 51: endAngle = parseFloat(q.value) || 0; break;
           case 1:
           case 3: text += q.value; break;
@@ -289,7 +301,7 @@ function parseDxfRaw(content: string) {
       entities.push({
         type, handle, layer, aci, closed: isClosed, elevation,
         vertices, x1, y1, x2, y2, radius, startAngle, endAngle, ratio,
-        text: cleanMText(text), blockName,
+        text: cleanMText(text), blockName, scaleX, scaleY, scaleZ, rotationDeg,
       });
       continue;
     }
@@ -344,7 +356,7 @@ export function inspectDxfFile(content: string, fileName: string): DxfInspection
     warnings.push('Aucune polyligne fermée détectée : les entités seront importées en fond de plan (utilisez le module Zonage pour vérifier les contours ouverts).');
   }
   if (entityCounts['XREF'] || entityCounts['INSERT']) {
-    warnings.push(`Présence de ${entityCounts['INSERT'] ?? 0} blocs INSERT — vérifiez les blocs imbriqués après import.`);
+    warnings.push(`Présence de ${entityCounts['INSERT'] ?? 0} blocs INSERT — importés comme repères BlockReference ; les blocs porte/door alimentent les ouvertures TopoTwin.`);
   }
 
   return {
@@ -511,6 +523,34 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
         },
         unitToMeters: 1,
         trueColorHex: color,
+        strokeWidth: 0.45,
+      });
+      geometries.push(geom);
+      continue;
+    }
+
+    if (e.type === 'INSERT') {
+      // Block reference: kept as a small marker geometry at the insertion point,
+      // carrying the block name + insert transform. Door/porte blocks feed the
+      // TopoTwin opening detection (openingEngine); never a zone candidate.
+      const attributes: Record<string, string> = {};
+      if (e.blockName) attributes.BLOCK_NAME = e.blockName;
+      if (e.scaleX !== 1) attributes.BLOCK_SCALE_X = String(e.scaleX);
+      if (e.scaleY !== 1) attributes.BLOCK_SCALE_Y = String(e.scaleY);
+      if (e.scaleZ !== 1) attributes.BLOCK_SCALE_Z = String(e.scaleZ);
+      if (e.rotationDeg !== 0) attributes.BLOCK_ROTATION_DEG = String(e.rotationDeg);
+      const geom = createEntityGeometry({
+        dwgHandle: e.handle,
+        drawingId,
+        levelId,
+        layerId,
+        entityType: 'BlockReference',
+        rawGeometry: { kind: 'Circle', center: { x: tx(e.x1), y: ty(e.y1) }, radius: 0.35 },
+        unitToMeters: 1,
+        trueColorHex: color,
+        textValue: e.blockName || undefined,
+        blockName: e.blockName || undefined,
+        attributes,
         strokeWidth: 0.45,
       });
       geometries.push(geom);

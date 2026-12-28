@@ -656,6 +656,8 @@ export function createEntityGeometry(input: {
   elevation?: number;
   syncStatus?: EntityGeometry['syncStatus'];
   textValue?: string;
+  blockName?: string;
+  attributes?: Record<string, string>;
   labelVariant?: EntityGeometry['labelVariant'];
   labelSize?: number;
   strokeWidth?: number;
@@ -694,6 +696,8 @@ export function createEntityGeometry(input: {
     sourceHash: hashString(JSON.stringify(input.rawGeometry)),
     syncStatus: input.syncStatus ?? 'ACTIVE',
     textValue: input.textValue,
+    blockName: input.blockName,
+    attributes: input.attributes,
     labelVariant: input.labelVariant,
     labelSize: input.labelSize,
     strokeWidth: input.strokeWidth,

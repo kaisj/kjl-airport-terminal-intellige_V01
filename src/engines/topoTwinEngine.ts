@@ -266,12 +266,18 @@ export function intersectPolygons(Ain: Point2D[], Bin: Point2D[]): PolygonInters
 // Geometry / Zone → rings (meters)
 // ---------------------------------------------------------------------------
 
-/** Unit factor for a geometry: explicit drawing factor wins, else inferred from declared areas. */
+/**
+ * Unit factor for a geometry. The factor INFERRED from declared areas wins:
+ * DXF-imported geometries are already converted to meters (their drawing
+ * factor would double-apply), while native CAD geometries (e.g. mm) infer
+ * exactly their drawing factor from nativeArea vs areaMeters2. The drawing
+ * factor is only a fallback for degenerate (zero-area) geometries.
+ */
 export function geometryUnitToMeters(geom: EntityGeometry, drawingFactor?: number): number {
-  if (drawingFactor !== undefined && Number.isFinite(drawingFactor) && drawingFactor > 0) return drawingFactor;
   if (geom.nativeArea > 1e-9 && geom.areaMeters2 > 0) {
     return Math.sqrt(geom.areaMeters2 / geom.nativeArea);
   }
+  if (drawingFactor !== undefined && Number.isFinite(drawingFactor) && drawingFactor > 0) return drawingFactor;
   return 1;
 }
 
