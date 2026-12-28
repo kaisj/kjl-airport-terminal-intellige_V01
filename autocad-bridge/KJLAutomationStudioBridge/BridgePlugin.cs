@@ -35,7 +35,7 @@ namespace KJL.AutomationStudio.Bridge
             get
             {
                 Version v = Assembly.GetExecutingAssembly().GetName().Version;
-                return v != null ? v.ToString(3) : "3.1.0";
+                return v != null ? v.ToString(3) : "3.2.0";
             }
         }
 

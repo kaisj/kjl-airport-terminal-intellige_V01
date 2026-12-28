@@ -1,7 +1,7 @@
 /**
  * AutoCAD Real-Time Bridge Client (Same-Origin REST Proxy + Bi-Directional WebSocket)
- * Exact protocol parity with KJL_CADWORKFOLOW2_-ULTIMATE-2027_V4_GM (KJLAutomationStudioBridge).
- * - Identity: kjl-automation-studio-bridge / KJLAutomationStudioBridge
+ * Exact protocol parity with KJL_CADWORKFOLOW2_-ULTIMATE-2027_V4_GM (KjlAirportTerminalIntelBridge).
+ * - Identity: kjl-airport-terminal-intel-bridge / KjlAirportTerminalIntelBridge
  * - Auth header injected server-side by /api/bridge/proxy/* (X-KJL-Studio-Token)
  * - Port range: 127.0.0.1:5280..5295 (span 16) with HMAC-SHA256 /health?nonce= challenge
  */

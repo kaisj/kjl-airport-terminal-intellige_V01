@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle, ArrowDown, ArrowUp, Building2, Check, Copy, ExternalLink,
-  FileText, FileUp, FolderKanban, Layers, Play, PlugZap, Plus, Radio,
-  RefreshCw, ShieldCheck, Sparkles, Terminal, Trash2,
+  FileText, FileUp, FolderKanban, Layers, Loader2, Play, PlugZap, Plus, Radio,
+  RefreshCw, RotateCcw, ShieldCheck, Sparkles, Terminal, Trash2, Upload,
 } from 'lucide-react';
 import {
   ACAD_RELEASES,
@@ -27,6 +27,17 @@ import {
   type LiveCadSession,
 } from '../../services/bridgeClient';
 import type { AirportProject, AppLanguage, Level } from '../../schema/types';
+import {
+  computeSyncPlan,
+  syncPlanOperations,
+  type SyncPlan,
+} from '../../engines/syncOpsEngine';
+import {
+  applySyncOps,
+  rollbackSyncOps,
+  scanSyncOps,
+  type SyncJournalEntry,
+} from '../../services/syncOps';
 
 interface PlansManagerViewProps {
   project: AirportProject;
@@ -55,7 +66,7 @@ interface PlansManagerViewProps {
   lang: AppLanguage;
 }
 
-type StudioTab = 'hub' | 'tester' | 'deploy' | 'levels';
+type StudioTab = 'hub' | 'tester' | 'deploy' | 'levels' | 'syncops';
 
 export function PlansManagerView({
   project, activeLevelId, onSelectLevel, onAddLevel, onUpdateLevel, onDeleteLevel,
@@ -72,6 +83,13 @@ export function PlansManagerView({
   const [bridgeInfo, setBridgeInfo] = useState<BridgeHealthResponse | null>(null);
   const [probing, setProbing] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  // SyncOps — publication gouvernée des zones vers AutoCAD
+  const [syncBusy, setSyncBusy] = useState<'scan' | 'apply' | 'rollback' | null>(null);
+  const [syncPlan, setSyncPlan] = useState<SyncPlan | null>(null);
+  const [syncJournal, setSyncJournal] = useState<SyncJournalEntry[] | null>(null);
+  const [syncConfirmApply, setSyncConfirmApply] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const [syncErr, setSyncErr] = useState<string | null>(null);
 
   const [newCode, setNewCode] = useState('');
   const [newName, setNewName] = useState('');
@@ -95,6 +113,90 @@ export function PlansManagerView({
     navigator.clipboard?.writeText(cmd).catch(() => { /* ignore */ });
     setCopiedCmd(id);
     window.setTimeout(() => setCopiedCmd(null), 1500);
+  };
+
+  const handleSyncScan = async () => {
+    setSyncErr(null);
+    setSyncMsg(null);
+    setSyncConfirmApply(false);
+    setSyncBusy('scan');
+    try {
+      const scan = await scanSyncOps({ port: activeSession?.port });
+      if (!scan.ok) {
+        setSyncErr(scan.error ?? (lang === 'fr' ? 'Scan SyncOps impossible.' : 'SyncOps scan failed.'));
+        return;
+      }
+      const plan = computeSyncPlan(project, scan.entities);
+      setSyncPlan(plan);
+      setSyncMsg(
+        lang === 'fr'
+          ? `Plan calculé sur ${scan.entities.length} entité(s) déjà publiée(s) : ${plan.counts.create} création(s), ${plan.counts.update} mise(s) à jour, ${plan.counts.retire} retrait(s), ${plan.counts.skip} inchangée(s). Relisez le plan, puis publiez.`
+          : `Plan computed against ${scan.entities.length} already-published entit(ies): ${plan.counts.create} create(s), ${plan.counts.update} update(s), ${plan.counts.retire} retire(s), ${plan.counts.skip} unchanged. Review the plan, then publish.`
+      );
+    } catch (err) {
+      setSyncErr((err as Error).message);
+    } finally {
+      setSyncBusy(null);
+    }
+  };
+
+  const handleSyncApply = async () => {
+    if (!syncPlan) return;
+    if (!syncConfirmApply) {
+      setSyncConfirmApply(true);
+      return;
+    }
+    setSyncErr(null);
+    setSyncMsg(null);
+    setSyncBusy('apply');
+    try {
+      const res = await applySyncOps(syncPlanOperations(syncPlan), { port: activeSession?.port });
+      if (!res.ok) {
+        setSyncErr(res.error ?? (lang === 'fr' ? 'Publication SyncOps refusée.' : 'SyncOps publish refused.'));
+        setSyncConfirmApply(false);
+        return;
+      }
+      setSyncJournal(res.journal);
+      setSyncPlan(null);
+      setSyncConfirmApply(false);
+      setSyncMsg(
+        lang === 'fr'
+          ? `Publication appliquée dans AutoCAD (${res.journal.length} opération(s), une transaction). Le journal est conservé : vous pouvez annuler exactement cette publication.`
+          : `Published to AutoCAD (${res.journal.length} operation(s), one transaction). The journal is kept: you can roll back exactly this publication.`
+      );
+    } catch (err) {
+      setSyncErr((err as Error).message);
+      setSyncConfirmApply(false);
+    } finally {
+      setSyncBusy(null);
+    }
+  };
+
+  const handleSyncRollback = async () => {
+    if (!syncJournal || syncJournal.length === 0) return;
+    setSyncErr(null);
+    setSyncMsg(null);
+    setSyncBusy('rollback');
+    try {
+      const res = await rollbackSyncOps(syncJournal, { port: activeSession?.port });
+      if (!res.ok) {
+        setSyncErr(res.error ?? (lang === 'fr' ? 'Rollback SyncOps refusé.' : 'SyncOps rollback refused.'));
+        return;
+      }
+      const failed = res.results.filter((r) => !r.ok);
+      setSyncMsg(
+        failed.length === 0
+          ? (lang === 'fr' ? 'Rollback terminé : la publication a été intégralement annulée.' : 'Rollback complete: the publication was fully undone.')
+          : (lang === 'fr'
+            ? `Rollback partiel : ${res.results.length - failed.length}/${res.results.length} opéré(s) restauré(s). Détails : ${failed.map((f) => `${f.action} ${f.uuid.slice(0, 8)} (${f.note ?? 'échec'})`).join(' ; ')}`
+            : `Partial rollback: ${res.results.length - failed.length}/${res.results.length} restored. Details: ${failed.map((f) => `${f.action} ${f.uuid.slice(0, 8)} (${f.note ?? 'failed'})`).join('; ')}`)
+      );
+      setSyncJournal(null);
+    } catch (err) {
+      setSyncErr((err as Error).message);
+    } finally {
+      setSyncBusy(null);
+    }
   };
 
   const sortedLevels = [...project.levels].sort((a, b) => a.order - b.order);
@@ -134,6 +236,7 @@ export function PlansManagerView({
     { id: 'tester', label: lang === 'fr' ? 'Testeur API v1' : 'API v1 Tester', icon: <ShieldCheck className="w-3.5 h-3.5" /> },
     { id: 'deploy', label: lang === 'fr' ? 'Déploiement & Matrice' : 'Deploy & Matrix', icon: <Terminal className="w-3.5 h-3.5" /> },
     { id: 'levels', label: lang === 'fr' ? 'Niveaux & Plans' : 'Levels & Plans', icon: <Layers className="w-3.5 h-3.5" /> },
+    { id: 'syncops', label: 'SyncOps', icon: <Upload className="w-3.5 h-3.5" /> },
   ];
 
   const deployCommands = [
@@ -563,6 +666,121 @@ export function PlansManagerView({
         )}
 
         {/* TAB 4: Levels & Registered Drawings */}
+        {tab === 'syncops' && (
+          <div className="rounded-xl border studio-border studio-surface p-5 space-y-4">
+            <div>
+              <div className="text-sm font-bold studio-ink flex items-center gap-2">
+                <Upload className="w-4 h-4 text-sky-500" />
+                SyncOps — {lang === 'fr' ? 'Publier les zones du projet dans AutoCAD' : 'Publish project zones to AutoCAD'}
+              </div>
+              <p className="text-[11px] studio-ink-muted leading-relaxed mt-1">
+                {lang === 'fr'
+                  ? 'Publication gouvernée en trois temps : scan du DWG actif (seules les entités taguées KJL_ATI_SYNC sont lues), plan de diffusion calculé par UUID/hash et relu par vous, puis application en une seule transaction AutoCAD. Un journal permet d’annuler exactement la publication. Rien n’est écrit sans votre confirmation explicite.'
+                  : 'Governed publication in three steps: scan of the active DWG (only KJL_ATI_SYNC-tagged entities are read), a diff plan computed by UUID/hash for your review, then application in a single AutoCAD transaction. A journal allows rolling back exactly this publication. Nothing is written without your explicit confirmation.'}
+              </p>
+            </div>
+
+            {activeSession?.isSimulated && (
+              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{lang === 'fr' ? 'Session Bridge en DEMO SIMULATION : aucun scan/publication réel n’est possible dans ce mode. Ouvrez AutoCAD + le Bridge réel.' : 'Bridge session is in DEMO SIMULATION: no real scan/publish is possible. Open AutoCAD + the real Bridge.'}</span>
+              </div>
+            )}
+            {syncErr && (
+              <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400 flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{syncErr}</span>
+              </div>
+            )}
+            {syncMsg && (
+              <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                {syncMsg}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleSyncScan}
+                disabled={syncBusy !== null || !bridgeConnected}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
+              >
+                {syncBusy === 'scan' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                {lang === 'fr' ? 'Scanner le DWG actif & calculer le plan' : 'Scan active DWG & compute plan'}
+              </button>
+              {syncPlan && (syncPlan.counts.create + syncPlan.counts.update + syncPlan.counts.retire > 0) && (
+                <button
+                  type="button"
+                  onClick={handleSyncApply}
+                  disabled={syncBusy !== null}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-white text-xs font-semibold disabled:opacity-40 cursor-pointer ${syncConfirmApply ? 'bg-red-600 hover:bg-red-700' : 'bg-teal-700 hover:bg-teal-600'}`}
+                >
+                  {syncBusy === 'apply' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                  {syncConfirmApply
+                    ? (lang === 'fr' ? 'Confirmer la publication dans AutoCAD' : 'Confirm publication to AutoCAD')
+                    : (lang === 'fr' ? `Publier (${syncPlan.counts.create + syncPlan.counts.update + syncPlan.counts.retire} opération(s))` : `Publish (${syncPlan.counts.create + syncPlan.counts.update + syncPlan.counts.retire} operation(s))`)}
+                </button>
+              )}
+              {syncJournal && syncJournal.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSyncRollback}
+                  disabled={syncBusy !== null}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-red-500/50 text-red-700 dark:text-red-300 text-xs font-semibold hover:bg-red-500/10 disabled:opacity-40 cursor-pointer"
+                >
+                  {syncBusy === 'rollback' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                  {lang === 'fr' ? `Annuler la publication (rollback, ${syncJournal.length})` : `Roll back publication (${syncJournal.length})`}
+                </button>
+              )}
+              {!bridgeConnected && (
+                <span className="text-[11px] studio-ink-muted">{lang === 'fr' ? 'Bridge non connecté : démarrez AutoCAD + STARTDASHBOARD.' : 'Bridge not connected: start AutoCAD + STARTDASHBOARD.'}</span>
+              )}
+            </div>
+
+            {syncPlan && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px]">
+                  <thead>
+                    <tr className="text-left studio-ink-muted border-b studio-border">
+                      <th className="py-1 pr-3 font-semibold">{lang === 'fr' ? 'Action' : 'Action'}</th>
+                      <th className="py-1 pr-3 font-semibold">{lang === 'fr' ? 'Zone' : 'Zone'}</th>
+                      <th className="py-1 pr-3 font-semibold">{lang === 'fr' ? 'Calque cible' : 'Target layer'}</th>
+                      <th className="py-1 pr-3 font-semibold">Handle</th>
+                      <th className="py-1 font-semibold">{lang === 'fr' ? 'Motif' : 'Reason'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {syncPlan.items.slice(0, 150).map((item) => (
+                      <tr key={`${item.uuid}-${item.action}`} className="border-b studio-border/60">
+                        <td className="py-1 pr-3">
+                          <span className={`px-1.5 py-0.5 rounded font-semibold ${
+                            item.action === 'create' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : item.action === 'update' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : item.action === 'retire' ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                            : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                          }`}>{item.action}</span>
+                        </td>
+                        <td className="py-1 pr-3 font-mono font-semibold">{item.zoneCode}</td>
+                        <td className="py-1 pr-3 font-mono">{item.layer}</td>
+                        <td className="py-1 pr-3 font-mono">{item.existingHandle ?? '—'}</td>
+                        <td className="py-1 studio-ink-2">{lang === 'fr' ? item.reasonFr : item.reasonEn}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {syncPlan.items.length > 150 && (
+                  <p className="text-[11px] studio-ink-muted mt-1">+{syncPlan.items.length - 150} …</p>
+                )}
+              </div>
+            )}
+            <p className="text-[10px] studio-ink-muted leading-relaxed">
+              {lang === 'fr'
+                ? 'Périmètre MVP : anneau extérieur des zones uniquement (trous ignorés, arcs aplatis), calques KJL_ZONE_<CODE> créés si absents, entités taguées par XDATA (regapp KJL_ATI_SYNC). Les zones sans contour exploitable sont ignorées (skip) et signalées dans le plan.'
+                : 'MVP scope: zone outer rings only (holes ignored, arcs flattened), KJL_ZONE_<CODE> layers auto-created, entities tagged via XDATA (regapp KJL_ATI_SYNC). Zones without usable outlines are skipped and flagged in the plan.'}
+            </p>
+          </div>
+        )}
+
         {tab === 'levels' && (
           <div className="space-y-5">
             <div className="rounded-xl border studio-border studio-surface p-5 space-y-4">

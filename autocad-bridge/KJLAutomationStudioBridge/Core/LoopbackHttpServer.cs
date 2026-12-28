@@ -385,6 +385,7 @@ namespace KJL.AutomationStudio.Bridge.Core
                         "GET /api/v1/blocks", "POST /api/v1/blocks/replace", "POST /api/v1/blocks/rename", "POST /api/v1/blocks/rename-selected", "POST /api/v1/blocks/grid-tagging",
                         "POST /api/v1/selection/query", "POST /api/v1/selection/interactive", "POST /api/v1/selection/point", "POST /api/v1/selection/previous",
                         "POST /api/v1/entities/create", "POST /api/v1/entities/modify",
+                        "POST /api/v1/syncops/scan", "POST /api/v1/syncops/apply", "POST /api/v1/syncops/rollback",
                         "POST /api/v1/annotations/find-replace", "POST /api/v1/annotations/audit",
                         "POST /api/v1/qa/audit", "POST /api/v1/command/execute",
                         "POST /api/v1/transaction/execute", "POST /api/v1/pipeline/execute", "POST /api/v1/batch/process"
@@ -478,6 +479,12 @@ namespace KJL.AutomationStudio.Bridge.Core
                 return await _dispatcher.InvokeAsync(() => _cad.CreateEntity(req), timeout).ConfigureAwait(false);
             if (m == "POST" && path == "/api/v1/entities/modify")
                 return await _dispatcher.InvokeAsync(() => _cad.ModifyEntities(req), timeout).ConfigureAwait(false);
+            if (m == "POST" && path == "/api/v1/syncops/scan")
+                return await _dispatcher.InvokeAsync(() => _cad.ScanSyncOps(req), timeout).ConfigureAwait(false);
+            if (m == "POST" && path == "/api/v1/syncops/apply")
+                return await _dispatcher.InvokeAsync(() => _cad.ApplySyncOps(req), Math.Max(timeout, 120000)).ConfigureAwait(false);
+            if (m == "POST" && path == "/api/v1/syncops/rollback")
+                return await _dispatcher.InvokeAsync(() => _cad.RollbackSyncOps(req), Math.Max(timeout, 120000)).ConfigureAwait(false);
             if (m == "POST" && path == "/api/v1/annotations/find-replace")
                 return await _dispatcher.InvokeAsync(() => _cad.FindReplaceAnnotations(req), timeout).ConfigureAwait(false);
             if (m == "POST" && path == "/api/v1/annotations/audit")

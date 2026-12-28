@@ -3470,6 +3470,425 @@ namespace KJL.AutomationStudio.Bridge.Services
             };
         }
 
+        // ================= SyncOps : publication gouvernée des zones =================
+        // Identité dans le DWG : XDATA regapp "KJL_ATI_SYNC" portant
+        //   (1000, "UUID:<uuid>") (1000, "CODE:<zoneCode>") (1000, "HASH:<hash>") (1000, "V:1")
+        // Le scan ne remonte QUE les entités taguées ainsi : le diff client ne
+        // touche jamais aux dessins préexistants non publiés par KJL ATI.
+        // Apply = UNE transaction (tout ou rien) + journal retourné au client
+        // pour rollback explicite. Aucune écriture en mode simulation.
+
+        private const string SyncOpsRegApp = "KJL_ATI_SYNC";
+        private const int SyncOpsMaxPrevPoints = 5000;
+
+        private static string SyncXValue(Dictionary<string, string> map, string key)
+        {
+            string v;
+            return map != null && map.TryGetValue(key, out v) && v != null ? v : "";
+        }
+
+        private static void SyncEnsureRegApp(Transaction tr, Database db)
+        {
+            var rat = (RegAppTable)tr.GetObject(db.RegAppTableId, OpenMode.ForRead);
+            if (!rat.Has(SyncOpsRegApp))
+            {
+                rat.UpgradeOpen();
+                var rtr = new RegAppTableRecord { Name = SyncOpsRegApp };
+                rat.Add(rtr);
+                tr.AddNewlyCreatedDBObject(rtr, true);
+            }
+        }
+
+        private static ResultBuffer SyncBuildXData(string uuid, string zoneCode, string hash)
+        {
+            return new ResultBuffer(
+                new TypedValue((int)DxfCode.ExtendedDataRegAppName, SyncOpsRegApp),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, "UUID:" + (uuid ?? "")),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, "CODE:" + (zoneCode ?? "")),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, "HASH:" + (hash ?? "")),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, "V:1"));
+        }
+
+        private static Dictionary<string, string> SyncReadXData(Entity ent)
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using (ResultBuffer rb = ent.GetXDataForApplication(SyncOpsRegApp))
+                {
+                    if (rb == null) return map;
+                    foreach (TypedValue tv in rb)
+                    {
+                        if (tv.TypeCode != (int)DxfCode.ExtendedDataAsciiString) continue;
+                        string s = tv.Value as string;
+                        if (s == null) continue;
+                        int i = s.IndexOf(':');
+                        if (i > 0) map[s.Substring(0, i)] = s.Substring(i + 1);
+                    }
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        private static List<Point2d> SyncParsePoints(object raw)
+        {
+            var pts = new List<Point2d>();
+            var list = raw as List<object>;
+            if (list == null) return pts;
+            foreach (object item in list)
+            {
+                var d = item as Dictionary<string, object>;
+                if (d != null)
+                {
+                    pts.Add(new Point2d(GetDouble(d, "x", 0), GetDouble(d, "y", 0)));
+                    continue;
+                }
+                var a = item as List<object>;
+                if (a != null && a.Count >= 2)
+                {
+                    try { pts.Add(new Point2d(Convert.ToDouble(a[0]), Convert.ToDouble(a[1]))); }
+                    catch { }
+                }
+            }
+            return pts;
+        }
+
+        private static ObjectId SyncObjectIdByHandle(Database db, string handleStr)
+        {
+            try
+            {
+                long hv = Convert.ToInt64((handleStr ?? "").Trim(), 16);
+                return db.GetObjectId(false, new Handle(hv));
+            }
+            catch { return ObjectId.Null; }
+        }
+
+        private static void SyncEnsureLayer(Transaction tr, Database db, string layer, Dictionary<string, object> req)
+        {
+            if (string.IsNullOrEmpty(layer)) return;
+            var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+            if (!lt.Has(layer))
+            {
+                lt.UpgradeOpen();
+                var ltr = new LayerTableRecord { Name = layer, Color = BuildAutoLayerColor(req) };
+                lt.Add(ltr);
+                tr.AddNewlyCreatedDBObject(ltr, true);
+            }
+        }
+
+        private static Polyline SyncMakePolyline(List<Point2d> pts, bool closed)
+        {
+            var pl = new Polyline();
+            for (int i = 0; i < pts.Count; i++)
+                pl.AddVertexAt(i, pts[i], 0, 0, 0);
+            pl.Closed = closed;
+            return pl;
+        }
+
+        private static List<object> SyncCapturePoints(Polyline pl)
+        {
+            var list = new List<object>();
+            if (pl == null || pl.NumberOfVertices > SyncOpsMaxPrevPoints) return list;
+            for (int i = 0; i < pl.NumberOfVertices; i++)
+            {
+                Point2d pt = pl.GetPoint2dAt(i);
+                list.Add(new Dictionary<string, object> { { "x", pt.X }, { "y", pt.Y } });
+            }
+            return list;
+        }
+
+        private static Dictionary<string, object> SyncPrevSnapshot(Entity ent)
+        {
+            var pl = ent as Polyline;
+            var x = SyncReadXData(ent);
+            bool restorable = pl != null && pl.NumberOfVertices <= SyncOpsMaxPrevPoints;
+            return new Dictionary<string, object>
+            {
+                { "layer", ent.Layer },
+                { "colorIndex", ent.ColorIndex },
+                { "closed", pl != null && pl.Closed },
+                { "points", restorable ? SyncCapturePoints(pl) : new List<object>() },
+                { "geometryRestorable", restorable },
+                { "hash", SyncXValue(x, "HASH") },
+                { "zoneCode", SyncXValue(x, "CODE") }
+            };
+        }
+
+        private static bool SyncEraseByHandle(Transaction tr, Database db, string handleStr)
+        {
+            try
+            {
+                ObjectId oid = SyncObjectIdByHandle(db, handleStr);
+                if (oid.IsNull) return false;
+                var ent = tr.GetObject(oid, OpenMode.ForWrite, false) as Entity;
+                if (ent == null || ent.IsErased) return false;
+                ent.Erase();
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static Polyline SyncRecreateFromPrev(Transaction tr, Database db, BlockTableRecord ms, Dictionary<string, object> prev, string uuid)
+        {
+            if (prev == null) return null;
+            object rawPts;
+            List<Point2d> pts = SyncParsePoints(prev.TryGetValue("points", out rawPts) ? rawPts : null);
+            if (pts.Count < 2) return null;
+            string layer = GetString(prev, "layer", "");
+            SyncEnsureLayer(tr, db, layer, prev);
+            var pl = SyncMakePolyline(pts, GetBool(prev, "closed", true));
+            if (!string.IsNullOrEmpty(layer)) pl.Layer = layer;
+            if (HasNumber(prev, "colorIndex"))
+            {
+                int ci = (int)GetDouble(prev, "colorIndex", 256);
+                if (ci >= 0 && ci <= 256) pl.ColorIndex = ci;
+            }
+            ms.AppendEntity(pl);
+            tr.AddNewlyCreatedDBObject(pl, true);
+            pl.SetXData(SyncBuildXData(uuid, GetString(prev, "zoneCode", ""), GetString(prev, "hash", "")));
+            return pl;
+        }
+
+        public Dictionary<string, object> ScanSyncOps(Dictionary<string, object> req)
+        {
+            bool simulation = GetBool(req, "simulation", true);
+            if (simulation)
+            {
+                return new Dictionary<string, object>
+                {
+                    { "ok", true }, { "simulated", false }, { "simulation", true },
+                    { "entities", new List<object>() }, { "count", 0 }
+                };
+            }
+
+            Document doc = RequireDocument();
+            var entities = new List<object>();
+            using (doc.LockDocument())
+            using (Transaction tr = doc.Database.TransactionManager.StartTransaction())
+            {
+                var bt = (BlockTable)tr.GetObject(doc.Database.BlockTableId, OpenMode.ForRead);
+                var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+                foreach (ObjectId id in ms)
+                {
+                    var ent = tr.GetObject(id, OpenMode.ForRead) as Entity;
+                    if (ent == null || ent.IsErased) continue;
+                    var x = SyncReadXData(ent);
+                    if (!x.ContainsKey("UUID")) continue;
+                    var pl = ent as Polyline;
+                    entities.Add(new Dictionary<string, object>
+                    {
+                        { "handle", ent.Handle.ToString() },
+                        { "layer", ent.Layer },
+                        { "type", ent.GetType().Name },
+                        { "uuid", SyncXValue(x, "UUID") },
+                        { "zoneCode", SyncXValue(x, "CODE") },
+                        { "hash", SyncXValue(x, "HASH") },
+                        { "closed", pl != null && pl.Closed },
+                        { "vertexCount", pl != null ? pl.NumberOfVertices : 0 },
+                        { "colorIndex", ent.ColorIndex }
+                    });
+                }
+                tr.Commit();
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "ok", true }, { "simulated", false }, { "simulation", false },
+                { "entities", entities }, { "count", entities.Count }
+            };
+        }
+
+        public Dictionary<string, object> ApplySyncOps(Dictionary<string, object> req)
+        {
+            bool simulation = GetBool(req, "simulation", true);
+            var ops = req.ContainsKey("operations") ? req["operations"] as List<object> : null;
+            if (ops == null) throw new ArgumentException("SyncOps : operations[] requis.");
+
+            if (simulation)
+            {
+                return new Dictionary<string, object>
+                {
+                    { "ok", true }, { "simulated", false }, { "simulation", true },
+                    { "applied", false }, { "count", ops.Count }
+                };
+            }
+
+            Document doc = RequireDocument();
+            var journal = new List<object>();
+            using (doc.LockDocument())
+            using (Transaction tr = doc.Database.TransactionManager.StartTransaction())
+            {
+                SyncEnsureRegApp(tr, doc.Database);
+                var bt = (BlockTable)tr.GetObject(doc.Database.BlockTableId, OpenMode.ForRead);
+                var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+                foreach (object raw in ops)
+                {
+                    var op = raw as Dictionary<string, object>;
+                    if (op == null) continue;
+                    string action = (GetString(op, "action", "") ?? "").Trim().ToLowerInvariant();
+                    string uuid = GetString(op, "uuid", "");
+                    string code = GetString(op, "zoneCode", "");
+                    string layer = GetString(op, "layer", "");
+                    string hash = GetString(op, "hash", "");
+
+                    if (action == "create")
+                    {
+                        var pts = SyncParsePoints(op.ContainsKey("points") ? op["points"] : null);
+                        if (pts.Count < 2) throw new ArgumentException("SyncOps create sans geometrie (points < 2) pour " + code);
+                        SyncEnsureLayer(tr, doc.Database, layer, op);
+                        var pl = SyncMakePolyline(pts, GetBool(op, "closed", true));
+                        if (!string.IsNullOrEmpty(layer)) pl.Layer = layer;
+                        if (HasNumber(op, "colorIndex"))
+                        {
+                            int ci = (int)GetDouble(op, "colorIndex", 256);
+                            if (ci >= 0 && ci <= 256) pl.ColorIndex = ci;
+                        }
+                        ms.AppendEntity(pl);
+                        tr.AddNewlyCreatedDBObject(pl, true);
+                        pl.SetXData(SyncBuildXData(uuid, code, hash));
+                        journal.Add(new Dictionary<string, object>
+                        {
+                            { "action", "create" }, { "handle", pl.Handle.ToString() }, { "uuid", uuid }
+                        });
+                    }
+                    else if (action == "update")
+                    {
+                        string handle = GetString(op, "handle", "");
+                        var pts = SyncParsePoints(op.ContainsKey("points") ? op["points"] : null);
+                        if (pts.Count < 2) throw new ArgumentException("SyncOps update sans geometrie (points < 2) pour " + code);
+                        ObjectId oid = SyncObjectIdByHandle(doc.Database, handle);
+                        if (oid.IsNull) throw new ArgumentException("SyncOps update : entite introuvable (handle " + handle + ") pour " + code);
+                        var ent = tr.GetObject(oid, OpenMode.ForWrite) as Polyline;
+                        if (ent == null) throw new ArgumentException("SyncOps update : entite non-polyline (handle " + handle + ") pour " + code);
+                        var prev = SyncPrevSnapshot(ent);
+                        string prevLayer = ent.Layer;
+                        int prevColor = ent.ColorIndex;
+
+                        SyncEnsureLayer(tr, doc.Database, layer, op);
+                        var pl = SyncMakePolyline(pts, GetBool(op, "closed", true));
+                        pl.Layer = string.IsNullOrEmpty(layer) ? prevLayer : layer;
+                        pl.ColorIndex = HasNumber(op, "colorIndex") ? (int)GetDouble(op, "colorIndex", prevColor) : prevColor;
+                        ms.AppendEntity(pl);
+                        tr.AddNewlyCreatedDBObject(pl, true);
+                        pl.SetXData(SyncBuildXData(uuid, code, hash));
+                        string newHandle = pl.Handle.ToString();
+                        ent.Erase();
+                        journal.Add(new Dictionary<string, object>
+                        {
+                            { "action", "update" }, { "oldHandle", handle }, { "newHandle", newHandle },
+                            { "uuid", uuid }, { "prev", prev }
+                        });
+                    }
+                    else if (action == "retire")
+                    {
+                        string handle = GetString(op, "handle", "");
+                        ObjectId oid = SyncObjectIdByHandle(doc.Database, handle);
+                        if (oid.IsNull) throw new ArgumentException("SyncOps retire : entite introuvable (handle " + handle + ") pour " + code);
+                        var ent = tr.GetObject(oid, OpenMode.ForWrite) as Entity;
+                        if (ent == null) throw new ArgumentException("SyncOps retire : entite introuvable (handle " + handle + ") pour " + code);
+                        var prev = SyncPrevSnapshot(ent);
+                        ent.Erase();
+                        journal.Add(new Dictionary<string, object>
+                        {
+                            { "action", "retire" }, { "handle", handle }, { "uuid", uuid }, { "prev", prev }
+                        });
+                    }
+                    else
+                    {
+                        throw new ArgumentException("SyncOps : action inconnue '" + action + "' pour " + code);
+                    }
+                }
+                tr.Commit();
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "ok", true }, { "simulated", false }, { "simulation", false },
+                { "applied", true }, { "journal", journal }, { "count", journal.Count }
+            };
+        }
+
+        public Dictionary<string, object> RollbackSyncOps(Dictionary<string, object> req)
+        {
+            bool simulation = GetBool(req, "simulation", true);
+            var journal = req.ContainsKey("journal") ? req["journal"] as List<object> : null;
+            if (journal == null) throw new ArgumentException("SyncOps rollback : journal[] requis.");
+
+            if (simulation)
+            {
+                return new Dictionary<string, object>
+                {
+                    { "ok", true }, { "simulated", false }, { "simulation", true },
+                    { "rolledBack", false }, { "count", journal.Count }
+                };
+            }
+
+            Document doc = RequireDocument();
+            var results = new List<object>();
+            using (doc.LockDocument())
+            using (Transaction tr = doc.Database.TransactionManager.StartTransaction())
+            {
+                SyncEnsureRegApp(tr, doc.Database);
+                var bt = (BlockTable)tr.GetObject(doc.Database.BlockTableId, OpenMode.ForRead);
+                var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+                foreach (object raw in journal)
+                {
+                    var entry = raw as Dictionary<string, object>;
+                    if (entry == null) continue;
+                    string action = (GetString(entry, "action", "") ?? "").Trim().ToLowerInvariant();
+                    string uuid = GetString(entry, "uuid", "");
+                    var prev = entry.ContainsKey("prev") ? entry["prev"] as Dictionary<string, object> : null;
+                    string note = null;
+                    bool ok = false;
+                    try
+                    {
+                        if (action == "create")
+                        {
+                            ok = SyncEraseByHandle(tr, doc.Database, GetString(entry, "handle", ""));
+                        }
+                        else if (action == "update")
+                        {
+                            bool erasedNew = SyncEraseByHandle(tr, doc.Database, GetString(entry, "newHandle", ""));
+                            var recreated = SyncRecreateFromPrev(tr, doc.Database, ms, prev, uuid);
+                            ok = recreated != null;
+                            if (!erasedNew) note = "nouvelle entite introuvable pour suppression";
+                            if (recreated == null) note = (note ?? "") + " geometrie precedente non restaurable (trop de sommets ou absente)";
+                        }
+                        else if (action == "retire")
+                        {
+                            var recreated = SyncRecreateFromPrev(tr, doc.Database, ms, prev, uuid);
+                            ok = recreated != null;
+                            if (recreated == null) note = "geometrie precedente non restaurable (trop de sommets ou absente)";
+                        }
+                        else
+                        {
+                            note = "action de journal inconnue";
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        note = ex.Message;
+                    }
+                    var result = new Dictionary<string, object>
+                    {
+                        { "action", action }, { "uuid", uuid }, { "ok", ok }
+                    };
+                    if (!string.IsNullOrEmpty(note)) result["note"] = note;
+                    results.Add(result);
+                }
+                tr.Commit();
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "ok", true }, { "simulated", false }, { "simulation", false },
+                { "rolledBack", true }, { "results", results }, { "count", results.Count }
+            };
+        }
+
         public Dictionary<string, object> ExportDxf(Dictionary<string, object> req)
         {
             Document doc = RequireDocument();

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    KJL AutoCAD Automation Studio — KJLAutomationStudioBridge (identite unique, anti-conflit)
-    AppId : kjl-automation-studio-bridge | Port defaut : 5280 | Commandes : KJLASTUDIO_*
+    KJL Airport Terminal Intel — KjlAirportTerminalIntelBridge (identite unique, anti-conflit)
+    AppId : kjl-airport-terminal-intel-bridge | Port defaut : 5280 | Commandes : KJLASTUDIO_*
     Plugin C# AutoCAD .NET multi-versions : AutoCAD 2015 (R20.0 / .NET 4.5) -> AutoCAD 2027 (R26.0 / .NET 10.0)
     Usage :
       dotnet build -c Release -p:AcadYear=2026
@@ -13,11 +13,11 @@
   <PropertyGroup>
     <AcadYear Condition="'$(AcadYear)' == ''">2026</AcadYear>
     <SdkMode Condition="'$(SdkMode)' == ''">Hybrid</SdkMode> <!-- Hybrid | NuGet | Local -->
-    <AssemblyName>KJLAutomationStudioBridge</AssemblyName>
+    <AssemblyName>KjlAirportTerminalIntelBridge</AssemblyName>
     <RootNamespace>KJL.AutomationStudio.Bridge</RootNamespace>
-    <Version>3.1.0</Version>
-    <AssemblyVersion>3.1.0.0</AssemblyVersion>
-    <FileVersion>3.1.0.0</FileVersion>
+    <Version>3.2.0</Version>
+    <AssemblyVersion>3.2.0.0</AssemblyVersion>
+    <FileVersion>3.2.0.0</FileVersion>
     <Authors>KJL</Authors>
     <Company>KJL Engineering</Company>
     <Product>KJL AutoCAD Automation Studio — Dedicated Bridge</Product>
