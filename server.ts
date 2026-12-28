@@ -72,6 +72,53 @@ const MAX_PROXY_RESPONSE_BYTES = 10 * 1024 * 1024;
 // par l'utilisateur (POST /api/bridge/drawing-content/filtered).
 const DIRECT_DXF_READ_LIMIT_BYTES = 40 * 1024 * 1024;
 const FILTERED_DXF_LIMIT_BYTES = 120 * 1024 * 1024;
+
+// Envoi d'un DWG choisi dans le navigateur (même geste que pour un DXF) :
+// le navigateur ne peut pas parser un DWG binaire, alors on dépose une copie
+// temporaire sur l'hôte AutoCAD et le Bridge l'ouvre par son chemin local.
+// Dossier volontairement HORS AppData (segment bloqué par BridgePathPolicy) :
+// Documents\KJLStudio\imports\<horodatage-aléatoire>\<nom>.dwg
+const DWG_UPLOAD_MAX_BYTES = 512 * 1024 * 1024;
+const DWG_UPLOAD_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+function dwgUploadRoot(): string {
+  const override = process.env.KJL_DWG_UPLOAD_DIR?.trim();
+  if (override) return path.resolve(override);
+  return path.join(os.homedir(), 'Documents', 'KJLStudio', 'imports');
+}
+
+/** Nom de fichier DWG sûr pour un dépôt local (base name, sans traversée). */
+function sanitizeUploadFileName(raw: string): string | null {
+  const base = path
+    .basename(String(raw ?? ''))
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
+    .replace(/\.\.+/g, '.')
+    .trim()
+    .replace(/^\.+/, '');
+  if (!base.toLowerCase().endsWith('.dwg')) return null;
+  if (base.length <= 4 || base.length > 180) return null;
+  return base;
+}
+
+/** Nettoyage opportuniste des copies DWG déposées de plus de 7 jours. */
+async function cleanupOldDwgUploads(root: string): Promise<void> {
+  try {
+    const entries = await fs.promises.readdir(root, { withFileTypes: true });
+    const cutoff = Date.now() - DWG_UPLOAD_RETENTION_MS;
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(root, entry.name);
+      try {
+        const stat = await fs.promises.stat(dir);
+        if (stat.mtimeMs < cutoff) await fs.promises.rm(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort : un dossier en cours d'usage est simplement ignoré.
+      }
+    }
+  } catch {
+    // Racine absente (premier envoi) : rien à nettoyer.
+  }
+}
 const EXPORTED_DXF_TTL_MS = 30 * 60 * 1000;
 const exportedDxfFiles = new Map<string, number>();
 
@@ -1478,6 +1525,40 @@ app.post('/api/bridge/drawing-content/filtered', async (req: Request, res: Respo
     return res.status(404).json({ ok: false, error: `DXF exporté introuvable : ${resolved}` });
   }
 });
+
+// Réception d'un DWG choisi dans le navigateur : dépôt d'une copie
+// temporaire sur l'hôte AutoCAD, renvoyée ensuite au flux Bridge habituel
+// (document/open en lecture seule sur cette copie — l'original de
+// l'utilisateur n'est jamais touché). Même geste que pour un DXF : aucun
+// chemin n'est à saisir. Garder le mode « chemin hôte » pour les plans
+// dont les XREF relatifs vivent dans le dossier d'origine.
+app.post(
+  '/api/bridge/drawing-upload',
+  express.raw({ type: '*/*', limit: DWG_UPLOAD_MAX_BYTES }),
+  async (req: Request, res: Response) => {
+    const rawName = String(req.query.filename ?? req.headers['x-kjl-filename'] ?? '');
+    const safeName = sanitizeUploadFileName(rawName);
+    if (!safeName) {
+      return res.status(400).json({ ok: false, error: 'Nom de fichier DWG invalide (extension .dwg requise).' });
+    }
+    const body = req.body as Buffer;
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      return res.status(400).json({ ok: false, error: 'Corps DWG vide : aucun fichier reçu.' });
+    }
+    try {
+      const root = dwgUploadRoot();
+      await cleanupOldDwgUploads(root);
+      const stamp = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+      const dir = path.join(root, stamp);
+      await fs.promises.mkdir(dir, { recursive: true });
+      const target = path.join(dir, safeName);
+      await fs.promises.writeFile(target, body);
+      return res.json({ ok: true, dwgPath: target, fileName: safeName, sizeBytes: body.length });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: `Dépôt du DWG impossible sur l’hôte (${(err as Error).message}).` });
+    }
+  },
+);
 
 // Exact same-origin loopback proxy mirrored from backend/bridge_deployer.py:/proxy/<subpath>
 app.all(/^\/api\/bridge\/proxy\/(.+)$/, async (req: Request, res: Response) => {

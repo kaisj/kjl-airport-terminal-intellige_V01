@@ -166,6 +166,32 @@ ouverture existe déjà à moins de 1 m, elle est simplement sélectionnée
 4. Les modifications sont **autosauvegardées** avec le projet (navigateur et
    export JSON v2).
 
+### 4.3 Graphe PMR / évacuation (sur les ouvertures enregistrées)
+
+Une fois des ouvertures **enregistrées**, le moteur `pmrGraphEngine`
+construit un graphe zones + ouvertures (les candidates détectées ne comptent
+pas : un parcours d’évacuation ne se base que sur du validé) et répond :
+
+- **Qui est atteignable en PMR depuis les entrées publiques ?**
+  (zones PUBLIC reliées à l’extérieur ou contenant un nœud ENTRANCE) ;
+- **Qui peut sortir en PMR / à pied vers l’extérieur ?**
+  Les directions d’ouvertures sont respectées (A→B ne va que dans un sens).
+- **Règles PMR** : franchissement piéton (ni portail véhicule ni passe-bagages),
+  état non fermé, **largeur libre connue ≥ 0,90 m**. Une largeur inconnue
+  n’est jamais inventée : l’arête est piétonne mais **non conforme** (« à
+  vérifier »). Les liaisons verticales **ascenseur/rampe** relient les niveaux
+  en PMR ; escalier/escalator ne relient qu’à pied.
+- **Où sont les goulots ?** ouvertures piétonnes < 0,90 m, zones isolées
+  (aucune ouverture), zones sans issue.
+
+Résultats visibles dans **Rapports → TopoTwin → « Graphe PMR / évacuation »**
+(compteurs + listes de zones/openings en cause) et dans les alertes de
+validation **`PMR_OPENING_TOO_NARROW`**, **`PMR_ZONE_UNREACHABLE`**,
+**`PMR_NO_EGRESS`** (émises uniquement si le modèle porte des ouvertures
+enregistrées). Le seuil 0,90 m est paramétrable dans le moteur
+(`analyzePmrGraph(project, { minWidthM })`, `findPmrPath(...)` pour le plus
+court parcours conforme entre deux zones, avec sa largeur d’étranglement).
+
 ---
 
 ## 5. Alertes de validation liées à TopoTwin
@@ -294,8 +320,9 @@ voyagent dans l’export JSON v2 et l’autosauvegarde navigateur.
 | Fichier | Rôle |
 |---|---|
 | `src/engines/topoTwinEngine.ts` | Géométrie exacte : intersections, frontières, distances, traversées, rapport de couverture |
-| `src/engines/openingEngine (détection CAD blocs porte + création manuelle).ts` | Détection des ouvertures, enregistrement, contrôle de placement |
+| `src/engines/openingEngine.ts` | Détection des ouvertures (preuves + blocs CAD porte), création manuelle, enregistrement, contrôle de placement |
 | `src/engines/validationEngine.ts` | Alertes `OVERLAPPING_ZONES` + 4 alertes Opening |
+| `src/engines/pmrGraphEngine.ts` | Graphe PMR/évacuation (zones + ouvertures enregistrées, ≥ 0,90 m, directions, liaison verticale ascenseur/rampe), `findPmrPath` |
 | `src/engines/circulationEngine.ts` | Traversées interdites exactes (sous-segments) |
 | `src/engines/zoneIntelligenceEngine.ts` | Adjacence des zones sur contours réels |
 | `src/engines/airsideSecurityEngine.ts` | Conflit Public/Airside en intersection exacte |
@@ -304,13 +331,14 @@ voyagent dans l’export JSON v2 et l’autosauvegarde navigateur.
 | `src/components/RightInspectorDrawer.tsx` | Édition d’une ouverture sélectionnée |
 | `src/components/HelpCenter.tsx` | Aide contextuelle Zonage : section TopoTwin & Ouvertures + étapes du guide Zonage |
 | `src/schema/types.ts` | `Opening`, `OpeningKind`, champ `AirportProject.openings?` |
-| `tests/topo_twin.test.ts` · `tests/openings.test.ts` | 14 + 9 tests |
+| `tests/topo_twin.test.ts` · `tests/openings.test.ts` · `tests/pmr_graph.test.ts` · `tests/cad_openings.test.ts` | 14 + 9 + 7 + 14 tests |
 
 ## 12. Feuille de route (la suite TopoTwin)
 
-1. **Création manuelle** d’ouvertures au clic sur une frontière (+ glisser-déplacer du glyphe).
-2. **Graphe PMR / évacuation** : les ouvertures deviennent des arêtes de
-   circulation contraintes (largeur, badge, état fermé en scénario).
+1. ~~Création manuelle~~ **livrée** : outil « Ouverture » au clic sur une
+   frontière partagée (voir §4.1 ter). Reste éventuellement le glisser-déplacer
+   du glyphe.
+2. ~~Graphe PMR / évacuation~~ **livré** : voir §4.3 ci-dessous.
 3. **SyncOps** : publication des ouvertures/zones dans AutoCAD (XDATA
    `KJL_APP_UUID`) avec diff et rollback.
 4. **Pulse temporel** : charges par tranche horaire sur ce socle topologique fiable.

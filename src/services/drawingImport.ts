@@ -14,7 +14,7 @@
  */
 import { callBridgeProxy, type BridgeProxyResult } from './bridgeClient';
 
-export type DrawingImportStepId = 'open' | 'export-dxf' | 'read-dxf';
+export type DrawingImportStepId = 'upload' | 'open' | 'export-dxf' | 'read-dxf';
 
 export type DrawingImportStepStatus = 'pending' | 'running' | 'done' | 'error' | 'skipped';
 
@@ -63,6 +63,7 @@ export interface ExportedDxfContent {
  * 300 Mo : les anciens délais (60 s / 120 s / lecture 30 s) faisaient
  * échouer silencieusement tous les gros fichiers.
  */
+export const DWG_UPLOAD_TIMEOUT_MS = 600000;
 export const DWG_OPEN_TIMEOUT_MS = 300000;
 export const DWG_EXPORT_TIMEOUT_MS = 900000;
 export const DXF_READ_TIMEOUT_MS = 180000;
@@ -83,7 +84,7 @@ export interface ImportDrawingViaBridgeOptions {
 export interface ImportDrawingViaBridgeResult {
   ok: boolean;
   /** Code stable pour l'UI. */
-  code?: 'INVALID_PATH' | 'SIMULATION' | 'OFFLINE' | 'OPEN_FAILED' | 'EXPORT_FAILED' | 'READ_FAILED' | 'TIMEOUT' | 'NEEDS_LAYER_FILTER';
+  code?: 'INVALID_PATH' | 'SIMULATION' | 'OFFLINE' | 'OPEN_FAILED' | 'EXPORT_FAILED' | 'READ_FAILED' | 'TIMEOUT' | 'NEEDS_LAYER_FILTER' | 'UPLOAD_FAILED';
   error?: string;
   fileName?: string;
   content?: string;
@@ -286,13 +287,123 @@ export async function fetchFilteredExportedDxfContent(
 }
 
 const STEP_LABELS: Record<DrawingImportStepId, string> = {
+  upload: 'Envoi du DWG choisi à l’hôte AutoCAD (copie temporaire)',
   open: 'Ouverture du DWG dans AutoCAD (lecture seule)',
   'export-dxf': 'Export DXF via le Bridge (DxfOut)',
   'read-dxf': 'Lecture du DXF exporté',
 };
 
-function initialSteps(): DrawingImportStep[] {
-  return (Object.keys(STEP_LABELS) as DrawingImportStepId[]).map((id) => ({ id, status: 'pending' }));
+function initialSteps(includeUpload = false): DrawingImportStep[] {
+  const ids: DrawingImportStepId[] = includeUpload
+    ? ['upload', 'open', 'export-dxf', 'read-dxf']
+    : ['open', 'export-dxf', 'read-dxf'];
+  return ids.map((id) => ({ id, status: 'pending' }));
+}
+
+/** Résultat de l'envoi d'un DWG choisi dans le navigateur vers l'hôte AutoCAD. */
+export interface DwgUploadResult {
+  ok: boolean;
+  /** Chemin hôte absolu de la copie temporaire déposée par server.ts. */
+  dwgPath?: string;
+  fileName?: string;
+  sizeBytes?: number;
+  error?: string;
+  timeout?: boolean;
+}
+
+export type UploadDwgFileFn = (file: File) => Promise<DwgUploadResult>;
+
+/**
+ * Envoie les octets du DWG choisi (même geste que la lecture directe d'un
+ * DXF) à server.ts, qui dépose une copie temporaire sur l'hôte AutoCAD.
+ * Le navigateur ne révèle jamais de chemin : aucun chemin n'est donc à
+ * saisir par l'utilisateur pour ce flux.
+ */
+export async function uploadDwgFile(file: File, timeoutMs: number = DWG_UPLOAD_TIMEOUT_MS): Promise<DwgUploadResult> {
+  try {
+    const res = await fetch(`/api/bridge/drawing-upload?filename=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    let data: unknown = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    const rec = asRecord(data);
+    if (!res.ok || rec?.ok !== true || typeof rec?.dwgPath !== 'string') {
+      const err = typeof rec?.error === 'string' ? rec.error : `Envoi du DWG impossible (HTTP ${res.status}).`;
+      return { ok: false, error: err };
+    }
+    return {
+      ok: true,
+      dwgPath: rec.dwgPath as string,
+      fileName: typeof rec.fileName === 'string' ? rec.fileName : file.name,
+      sizeBytes: typeof rec.sizeBytes === 'number' ? (rec.sizeBytes as number) : file.size,
+    };
+  } catch (err) {
+    const timedOut = (err as Error).name === 'TimeoutError' || (err as Error).name === 'AbortError';
+    return {
+      ok: false,
+      timeout: timedOut,
+      error: timedOut
+        ? 'Envoi du DWG trop long (délai dépassé). Réessayez, ou utilisez le chemin hôte si le fichier est déjà sur la machine AutoCAD.'
+        : `Envoi du DWG impossible (${(err as Error).message}).`,
+    };
+  }
+}
+
+export interface ImportDwgFileViaBridgeOptions {
+  /** Fichier DWG choisi dans le sélecteur (octets lus par le navigateur). */
+  file: File;
+  port?: number;
+  callBridge?: BridgeCallFn;
+  fetchExportedDxf?: FetchExportedDxfFn;
+  uploadFile?: UploadDwgFileFn;
+  onProgress?: (steps: DrawingImportStep[]) => void;
+}
+
+/**
+ * Flux DWG « fichier choisi » : envoi des octets à l'hôte AutoCAD (copie
+ * temporaire déposée par server.ts), puis délégation au flux chemin
+ * existant (document/open lecture seule → export-dxf → lecture/filtrage).
+ * Aucun chemin n'est à saisir — même geste que pour un DXF.
+ */
+export async function importDwgFileViaBridge(
+  options: ImportDwgFileViaBridgeOptions,
+): Promise<ImportDrawingViaBridgeResult> {
+  const uploadFn = options.uploadFile ?? uploadDwgFile;
+  const uploadStep: DrawingImportStep = { id: 'upload', status: 'running' };
+  const emitUpload = () => options.onProgress?.([{ ...uploadStep }]);
+  emitUpload();
+
+  const uploaded = await uploadFn(options.file);
+  if (!uploaded.ok || !uploaded.dwgPath) {
+    uploadStep.status = 'error';
+    if (uploaded.error) uploadStep.detail = uploaded.error;
+    emitUpload();
+    return {
+      ok: false,
+      code: uploaded.timeout ? 'TIMEOUT' : 'UPLOAD_FAILED',
+      error: uploaded.error ?? 'Envoi du DWG à l’hôte AutoCAD impossible.',
+      steps: [{ ...uploadStep }],
+    };
+  }
+  uploadStep.status = 'done';
+  uploadStep.detail = uploaded.sizeBytes ? `${options.file.name} — ${formatMegabytes(uploaded.sizeBytes)}` : options.file.name;
+  emitUpload();
+
+  const result = await importDrawingViaBridge({
+    dwgPath: uploaded.dwgPath,
+    port: options.port,
+    callBridge: options.callBridge,
+    fetchExportedDxf: options.fetchExportedDxf,
+    onProgress: (inner) => options.onProgress?.([{ ...uploadStep }, ...inner]),
+  });
+  return { ...result, steps: [{ ...uploadStep }, ...result.steps] };
 }
 
 /**

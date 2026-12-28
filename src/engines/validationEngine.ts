@@ -15,6 +15,7 @@ import { analyzeTopoCoverage } from './topoTwinEngine';
 import { applyScenarioOverrides } from './scenarioEngine';
 import { isAirsideZone, runAirsideSecurityChecks } from './airsideSecurityEngine';
 import { detectOpenings, evaluateOpeningPlacement, openingIsControlled } from './openingEngine';
+import { analyzePmrGraph, PMR_DEFAULT_MIN_WIDTH_M } from './pmrGraphEngine';
 
 export function runProjectValidation(project: AirportProject, activeScenarioId: string): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
@@ -219,6 +220,70 @@ export function runProjectValidation(project: AirportProject, activeScenarioId: 
       suggestedFixEn: 'Register detected openings (Reports → TopoTwin) or create an airlock/checkpoint on this boundary.',
       autoFixable: false, status: statusOf(id), detectedAt: now,
     });
+  }
+
+  // 2bis. Graphe PMR / évacuation (zones + ouvertures enregistrées).
+  // Actif seulement si le modèle porte des ouvertures enregistrées : sans
+  // elles, toute zone serait « inatteignable » et noierait les vrais signaux.
+  if (storedOpenings.length > 0) {
+    const pmr = analyzePmrGraph(project, { minWidthM: PMR_DEFAULT_MIN_WIDTH_M });
+    const zoneCentroid = (zone: Zone) => {
+      const g = geomById.get(zone.geometryRefs[0]);
+      return g ? { x: g.centroid.x, y: g.centroid.y } : undefined;
+    };
+    for (const op of pmr.narrowPmrOpenings) {
+      const id = `val-pmr-narrow-${op.id}`;
+      const width = op.widthMeters?.value ?? 0;
+      issues.push({
+        id, code: 'PMR_OPENING_TOO_NARROW', category: 'ZONING', severity: 'warning',
+        levelId: op.levelId, targetRef: op.id, targetType: 'ZONE', locationWcs: op.position,
+        titleFr: `Passage non conforme PMR : ${op.code}`,
+        titleEn: `Not PMR-compliant passage: ${op.code}`,
+        descriptionFr: `Largeur libre déclarée ${width.toFixed(2)} m < ${PMR_DEFAULT_MIN_WIDTH_M.toFixed(2)} m requis pour l’accessibilité des personnes à mobilité réduite (ouverture piétonne).`,
+        descriptionEn: `Declared clear width ${width.toFixed(2)} m < ${PMR_DEFAULT_MIN_WIDTH_M.toFixed(2)} m required for reduced-mobility accessibility (pedestrian opening).`,
+        suggestedFixFr: 'Élargir l’ouverture à au moins 0,90 m, ou la requalifier (portail véhicule / passe-bagages) si elle n’est pas destinée aux piétons.',
+        suggestedFixEn: 'Widen the opening to at least 0.90 m, or reclassify it (vehicle gate / baggage pass) if it is not meant for pedestrians.',
+        autoFixable: false, status: statusOf(id), detectedAt: now,
+      });
+    }
+    if (pmr.entryZoneIds.length > 0) {
+      for (const zone of pmr.unreachableZones) {
+        const id = `val-pmr-unreach-${zone.id}`;
+        issues.push({
+          id, code: 'PMR_ZONE_UNREACHABLE', category: 'ZONING', severity: 'warning',
+          levelId: zone.levelId, targetRef: zone.id, targetType: 'ZONE', locationWcs: zoneCentroid(zone),
+          titleFr: `Zone inatteignable en PMR : ${zone.code}`,
+          titleEn: `Zone unreachable for PMR users: ${zone.code}`,
+          descriptionFr: `Aucun parcours conforme PMR (piéton, non fermé, largeur ≥ ${PMR_DEFAULT_MIN_WIDTH_M.toFixed(2)} m) ne relie cette zone aux entrées publiques, sur la base des ouvertures enregistrées.`,
+          descriptionEn: `No PMR-compliant route (pedestrian, not closed, width ≥ ${PMR_DEFAULT_MIN_WIDTH_M.toFixed(2)} m) connects this zone to the public entrances, based on registered openings.`,
+          suggestedFixFr: 'Créer ou élargir une ouverture conforme sur le trajet, ou enregistrer l’ouverture manquante (Rapports → TopoTwin, ou outil « Ouverture »).',
+          suggestedFixEn: 'Create or widen a compliant opening along the route, or register the missing opening (Reports → TopoTwin, or the "Opening" tool).',
+          autoFixable: false, status: statusOf(id), detectedAt: now,
+        });
+      }
+    }
+    const hasAnyExterior = storedOpenings.some((op) => op.zoneBId === null);
+    if (hasAnyExterior) {
+      for (const zone of pmr.noPmrEgressZones) {
+        const id = `val-pmr-egress-${zone.id}`;
+        const pedestrianOnly = pmr.pedestrianEgressZoneIds.has(zone.id);
+        issues.push({
+          id, code: 'PMR_NO_EGRESS', category: 'ZONING', severity: 'warning',
+          levelId: zone.levelId, targetRef: zone.id, targetType: 'ZONE', locationWcs: zoneCentroid(zone),
+          titleFr: `Sans issue PMR vers l’extérieur : ${zone.code}`,
+          titleEn: `No PMR egress to the outside: ${zone.code}`,
+          descriptionFr: pedestrianOnly
+            ? 'Cette zone peut rejoindre l’extérieur à pied, mais aucun itinéraire complet n’est conforme PMR (largeur, fermeture ou liaison verticale type escalier).'
+            : 'Cette zone ne peut rejoindre l’extérieur par aucune ouverture piétonne enregistrée : impasse totale pour l’évacuation comme pour l’accès PMR.',
+          descriptionEn: pedestrianOnly
+            ? 'This zone can reach the outside on foot, but no complete route is PMR-compliant (width, closure, or stair-type vertical link).'
+            : 'This zone cannot reach the outside through any registered pedestrian opening: a total dead end for both evacuation and PMR access.',
+          suggestedFixFr: 'Assurer un itinéraire complet conforme PMR jusqu’à l’extérieur (ouvertures ≥ 0,90 m et/ou ascenseur/rampe sur les niveaux).',
+          suggestedFixEn: 'Ensure a complete PMR-compliant route to the outside (openings ≥ 0.90 m and/or lift/ramp between levels).',
+          autoFixable: false, status: statusOf(id), detectedAt: now,
+        });
+      }
+    }
   }
 
   // 3. Circulation graph checks (scenario-aware!)
