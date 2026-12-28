@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Building2, Check, FileUp, Layers, X } from 'lucide-react';
-import { importDxfFile, inspectDxfFile, type DxfImportResult } from '../engines/dxfParser';
+import { importDxfFileAsync, inspectDxfFileAsync, type DxfImportResult, type DxfInspectionSummary } from '../engines/dxfParser';
 import type { AppLanguage, DrawingUnits, Level } from '../schema/types';
 
 interface DxfImportWizardModalProps {
@@ -41,14 +41,12 @@ export function DxfImportWizardModal({
 
   const allLevels = useMemo(() => [...levels, ...extraLevels].sort((a, b) => a.order - b.order), [levels, extraLevels]);
 
-  const inspection = useMemo(() => {
-    if (!rawContent || !fileName) return null;
-    try {
-      return inspectDxfFile(rawContent, fileName);
-    } catch (e) {
-      return null;
-    }
-  }, [rawContent, fileName]);
+  // Inspection stockée en state (remplit par loadDxfContent) : l'ancien
+  // useMemo re-parsait le fichier une 2e fois en synchrone — sur un DXF de
+  // 58 Mo, l'onglet se figeait (« Page ne répondant pas ») dès l'ouverture.
+  const [inspection, setInspection] = useState<DxfInspectionSummary | null>(null);
+  const [scanProgress, setScanProgress] = useState<number | null>(null);
+  const [importProgress, setImportProgress] = useState<number | null>(null);
 
   // Resynchronisation à chaque ouverture : l'assistant est monté en permanence
   // par App, donc targetLevelId/extraLevels (useState initiaux) désignaient
@@ -69,12 +67,15 @@ export function DxfImportWizardModal({
 
   const appliedPrefillNonceRef = useRef<number | null>(null);
 
-  const loadDxfContent = useCallback((name: string, text: string, levelsPool: Level[]) => {
+  const loadDxfContent = useCallback(async (name: string, text: string, levelsPool: Level[]) => {
     setFileName(name);
     setRawContent(text);
     setExcludedLayers(new Set());
+    setInspection(null);
+    setScanProgress(0);
     try {
-      const info = inspectDxfFile(text, name);
+      const info = await inspectDxfFileAsync(text, name, (p) => setScanProgress(p));
+      setInspection(info);
       if (info.detectedUnits !== 'Unitless') setOverrideUnits(info.detectedUnits);
       const suggestedMap: Record<string, string> = {};
       for (const l of info.layers) {
@@ -86,6 +87,8 @@ export function DxfImportWizardModal({
       setLayerToLevelMap(suggestedMap);
     } catch (err) {
       setErrorMsg(`Erreur lecture DXF : ${(err as Error).message}`);
+    } finally {
+      setScanProgress(null);
     }
   }, []);
 
@@ -97,7 +100,7 @@ export function DxfImportWizardModal({
     if (appliedPrefillNonceRef.current === prefilledFile.nonce) return;
     appliedPrefillNonceRef.current = prefilledFile.nonce;
     setErrorMsg(null);
-    loadDxfContent(prefilledFile.fileName, prefilledFile.content, levels);
+    void loadDxfContent(prefilledFile.fileName, prefilledFile.content, levels);
   }, [open, prefilledFile, levels, loadDxfContent]);
 
   if (!open) return null;
@@ -112,7 +115,7 @@ export function DxfImportWizardModal({
       onClose();
       return;
     }
-    loadDxfContent(file.name, text, allLevels);
+    void loadDxfContent(file.name, text, allLevels);
   };
 
   const toggleLayer = (name: string) => {
@@ -144,8 +147,8 @@ export function DxfImportWizardModal({
     setNewLevelName('');
   };
 
-  const handleConfirm = () => {
-    if (!rawContent || !fileName) return;
+  const handleConfirm = async () => {
+    if (!rawContent || !fileName || importProgress !== null) return;
     // Double garde-fou : ne jamais importer vers un niveau absent du projet
     // courant (cible ou mapping de calques hérités d'un ancien projet).
     const validLevelIds = new Set(allLevels.map((l) => l.id));
@@ -157,21 +160,30 @@ export function DxfImportWizardModal({
     const safeLayerToLevelMap = Object.fromEntries(
       Object.entries(layerToLevelMap).filter(([, levelId]) => validLevelIds.has(levelId)),
     );
-    const res = importDxfFile(
-      rawContent,
-      fileName,
-      {
-        targetLevelId: safeTargetLevelId,
-        mode,
-        layerToLevelMap: safeLayerToLevelMap,
-        excludedLayers: Array.from(excludedLayers),
-        overrideUnits,
-        originOffset: { x: Number(offsetX) || 0, y: Number(offsetY) || 0 },
-      },
-      allLevels
-    );
-    onCompleteImport(res, autoDetectZones, extraLevels);
-    onClose();
+    setImportProgress(0);
+    setErrorMsg(null);
+    try {
+      const res = await importDxfFileAsync(
+        rawContent,
+        fileName,
+        {
+          targetLevelId: safeTargetLevelId,
+          mode,
+          layerToLevelMap: safeLayerToLevelMap,
+          excludedLayers: Array.from(excludedLayers),
+          overrideUnits,
+          originOffset: { x: Number(offsetX) || 0, y: Number(offsetY) || 0 },
+        },
+        allLevels,
+        (p) => setImportProgress(p),
+      );
+      onCompleteImport(res, autoDetectZones, extraLevels);
+      onClose();
+    } catch (err) {
+      setErrorMsg(`Erreur d'import DXF : ${(err as Error).message}`);
+    } finally {
+      setImportProgress(null);
+    }
   };
 
   return (
@@ -202,6 +214,19 @@ export function DxfImportWizardModal({
           {errorMsg && (
             <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400">
               {errorMsg}
+            </div>
+          )}
+
+          {(scanProgress !== null || importProgress !== null) && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] studio-ink-2">
+                {scanProgress !== null
+                  ? (lang === 'fr' ? `Analyse du DXF… ${Math.round(scanProgress * 100)} %` : `Analyzing DXF… ${Math.round(scanProgress * 100)}%`)
+                  : (lang === 'fr' ? `Import en cours… ${Math.round((importProgress ?? 0) * 100)} %` : `Importing… ${Math.round((importProgress ?? 0) * 100)}%`)}
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-500/20 overflow-hidden">
+                <div className="h-full bg-sky-500 transition-all duration-150" style={{ width: `${Math.round(((scanProgress ?? importProgress) ?? 0) * 100)}%` }} />
+              </div>
             </div>
           )}
 
@@ -353,12 +378,14 @@ export function DxfImportWizardModal({
           </button>
           <button
             type="button"
-            disabled={!rawContent}
-            onClick={handleConfirm}
+            disabled={!rawContent || importProgress !== null || scanProgress !== null}
+            onClick={() => void handleConfirm()}
             className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
           >
             <Check className="w-3.5 h-3.5" />
-            {lang === 'fr' ? 'Importer dans le projet' : 'Import into project'}
+            {importProgress !== null
+              ? (lang === 'fr' ? `Import… ${Math.round(importProgress * 100)} %` : `Importing… ${Math.round(importProgress * 100)}%`)
+              : (lang === 'fr' ? 'Importer dans le projet' : 'Import into project')}
           </button>
         </div>
       </div>
