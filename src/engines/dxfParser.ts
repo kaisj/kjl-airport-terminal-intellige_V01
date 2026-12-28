@@ -180,6 +180,10 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
     if (!Number.isNaN(code)) pairs.push({ code, value: lines[li + 1].trim() });
     if (li > 0 && li % 200_000 === 0) yield li / lines.length;
   }
+  // Le générateur conserve ses locales entre les yields : sans ceci, le
+  // tableau des lignes (~3M chaînes sur 58 Mo) resterait en mémoire pendant
+  // tout le parsing — pic mémoire garanti. Les couples suffisent ensuite.
+  lines.length = 0;
   let detectedUnits: DrawingUnits = 'Unitless';
   let insunitsFound = false;
   const layers = new Map<string, { name: string; aci: number; flags: number; count: number; closedCount: number; lineWeight: number }>();
@@ -416,6 +420,9 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
   let lastProgressI = 0;
   while (i < pairs.length) {
     if (i - lastProgressI > 30_000) {
+      // Libère les couples déjà consommés (le curseur n'avance jamais en
+      // arrière) pour contenir le pic mémoire des très gros DXF.
+      for (let pi = lastProgressI; pi < i; pi++) (pairs as unknown as Array<ParsedPair | null>)[pi] = null;
       lastProgressI = i;
       yield i / pairs.length;
     }
@@ -567,10 +574,10 @@ export interface BlockExpansionStats {
   oversizedInsertCount: number;
 }
 
-function expandBlockEntities(
+function* expandBlockEntitiesGen(
   entities: RawDxfEntity[],
   blockDefs: Map<string, BlockDef>,
-): { entities: RawDxfEntity[]; stats: BlockExpansionStats } {
+): Generator<number, { entities: RawDxfEntity[]; stats: BlockExpansionStats }> {
   const out: RawDxfEntity[] = [];
   const stats: BlockExpansionStats = { expandedCount: 0, cappedInsertCount: 0, oversizedInsertCount: 0 };
   const budget = { emitted: 0 };
@@ -666,7 +673,12 @@ function expandBlockEntities(
     }
   };
 
+  let insertScanCount = 0;
   for (const e of entities) {
+    if (e.type === 'INSERT') {
+      insertScanCount++;
+      if (insertScanCount % 1_000 === 0) yield insertScanCount / Math.max(1, entities.length);
+    }
     out.push(e);
     if (e.type !== 'INSERT') continue;
     const def = blockDefs.get(e.blockName);
@@ -826,7 +838,15 @@ function* buildImportResultGen(
 
   // Blocs instanciés : les définitions sont développées en entités réelles
   // (les marqueurs INSERT d'origine restent pour la détection d'ouvertures).
-  const { entities: expandedEntities, stats: expansionStats } = expandBlockEntities(entities, blockDefs);
+  // Dépliage par morceaux : sur ~9 000 INSERT, cette étape peut prendre
+  // plusieurs secondes — jamais de bloc synchrone silencieux ici.
+  const egen = expandBlockEntitiesGen(entities, blockDefs);
+  let estep = egen.next();
+  while (!estep.done) {
+    yield estep.value * 0.3;
+    estep = egen.next();
+  }
+  const { entities: expandedEntities, stats: expansionStats } = estep.value;
   if (expansionStats.cappedInsertCount > 0) {
     warnings.push(`Dépliage des blocs plafonné (budget de ${MAX_EXPANDED_CHILDREN.toLocaleString('fr-FR')} entités générées atteint) : ${expansionStats.cappedInsertCount} INSERT tronqué(s) ou resté(s) en repère. Importez moins de calques pour en déplier davantage.`);
   }
@@ -834,16 +854,20 @@ function* buildImportResultGen(
     warnings.push(`${expansionStats.oversizedInsertCount} INSERT rattaché(s) à un bloc trop volumineux (plus de ${MAX_BLOCK_DEF_ENTITIES} entités) : non déplié(s), repère BlockReference conservé.`);
   }
 
-  for (let ei = 0; ei < expandedEntities.length; ei++) {
-    if (ei > 0 && ei % 15_000 === 0) yield ei / expandedEntities.length;
-    const e = expandedEntities[ei];
+  const layerColorById = new Map(outLayers.map((l) => [l.id, l.colorHex]));
+  const expandedSlots = expandedEntities as Array<RawDxfEntity | null>;
+  for (let ei = 0; ei < expandedSlots.length; ei++) {
+    if (ei > 0 && ei % 8_000 === 0) yield 0.3 + 0.7 * (ei / expandedSlots.length);
+    const e = expandedSlots[ei];
+    expandedSlots[ei] = null; // libère l'entité brute (et ses sommets) dès conversion
+    if (!e) continue;
     if (excluded.has(e.layer.toLowerCase())) continue;
     const layerId = layerIdByName.get(e.layer) ?? `lyr-${drawingId}-0`;
     const levelId =
       options.mode === 'SPLIT_BY_LAYER_MAP'
         ? options.layerToLevelMap?.[e.layer] ?? options.targetLevelId
         : options.targetLevelId;
-    const layerColor = outLayers.find((l) => l.id === layerId)?.colorHex ?? '#64748B';
+    const layerColor = layerColorById.get(layerId) ?? '#64748B';
     const color = e.aci === 256 ? layerColor : aciToHex(Math.abs(e.aci));
     // Épaisseur réelle : entité (370) sinon calque (BYLAYER), en mm.
     // 0 = hairline DXF (~0,13 mm) ; absent partout = 0,25 mm par défaut.
@@ -1075,7 +1099,7 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
 /**
  * Import asynchrone par morceaux pour les gros DXF : le parsing puis la
  * conversion rendent la main au navigateur entre chaque morceau, avec une
- * progression 0→1 (0–60 % parsing, 60–100 % conversion) pour l'assistant.
+ * progression 0→1 (0–50 % parsing, 50–65 % dépliage des blocs, 65–100 % conversion) pour l'assistant.
  */
 export async function importDxfFileAsync(
   content: string,
@@ -1085,11 +1109,11 @@ export async function importDxfFileAsync(
   onProgress?: (p: number) => void,
 ): Promise<DxfImportResult> {
   onProgress?.(0);
-  const raw = await parseDxfRawAsync(content, (p) => onProgress?.(p * 0.6));
+  const raw = await parseDxfRawAsync(content, (p) => onProgress?.(p * 0.5));
   const gen = buildImportResultGen(raw, fileName, content.slice(0, 512), options, existingLevels);
   let step = gen.next();
   while (!step.done) {
-    onProgress?.(0.6 + step.value * 0.4);
+    onProgress?.(0.5 + step.value * 0.5);
     await tick();
     step = gen.next();
   }

@@ -48,6 +48,9 @@ describe('dxfParser gros fichiers (async + plafonds de dépliage)', () => {
     expect(progresses.length).toBeGreaterThan(0);
     expect(progresses[progresses.length - 1]).toBe(1);
     expect(progresses.every((p) => p >= 0 && p <= 1)).toBe(true);
+    for (let i = 1; i < progresses.length; i++) {
+      expect(progresses[i]).toBeGreaterThanOrEqual(progresses[i - 1]);
+    }
 
     const infoAsync = await inspectDxfFileAsync(dxf, 'blocks.dxf');
     const infoSync = inspectDxfFile(dxf, 'blocks.dxf');
