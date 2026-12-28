@@ -149,9 +149,9 @@ function parseDxfRaw(content: string) {
   const pairs = parsePairs(content);
   let detectedUnits: DrawingUnits = 'Unitless';
   let insunitsFound = false;
-  const layers = new Map<string, { name: string; aci: number; flags: number; count: number; closedCount: number }>();
+  const layers = new Map<string, { name: string; aci: number; flags: number; count: number; closedCount: number; lineWeight: number }>();
   const entities: Array<{
-    type: string; handle: string; layer: string; aci: number; closed: boolean;
+    type: string; handle: string; layer: string; aci: number; lineWeight: number; closed: boolean;
     elevation: number; vertices: CadVertex[]; x1: number; y1: number; x2: number; y2: number;
     radius: number; startAngle: number; endAngle: number; ratio: number; text: string; blockName: string;
     scaleX: number; scaleY: number; scaleZ: number; rotationDeg: number;
@@ -185,15 +185,16 @@ function parseDxfRaw(content: string) {
     }
 
     if (section === 'TABLES' && p.code === 0 && p.value === 'LAYER') {
-      let name = '0', aci = 7, flags = 0;
+      let name = '0', aci = 7, flags = 0, lw = 25;
       i++;
       while (i < pairs.length && pairs[i].code !== 0) {
         if (pairs[i].code === 2) name = pairs[i].value;
         if (pairs[i].code === 62) aci = parseInt(pairs[i].value, 10) || 7;
         if (pairs[i].code === 70) flags = parseInt(pairs[i].value, 10) || 0;
+        if (pairs[i].code === 370) { const parsedLw = parseInt(pairs[i].value, 10); if (Number.isFinite(parsedLw)) lw = parsedLw; }
         i++;
       }
-      layers.set(name, { name, aci, flags, count: 0, closedCount: 0 });
+      layers.set(name, { name, aci, flags, count: 0, closedCount: 0, lineWeight: lw });
       continue;
     }
 
@@ -202,6 +203,7 @@ function parseDxfRaw(content: string) {
       let handle = `DXF_${i}`;
       let layer = '0';
       let aci = 256;
+      let lineWeight = -1;
       let closedFlag = 0;
       let elevation = 0;
       const vertices: CadVertex[] = [];
@@ -218,6 +220,7 @@ function parseDxfRaw(content: string) {
           case 5: handle = q.value; break;
           case 8: layer = q.value; break;
           case 62: aci = parseInt(q.value, 10) || 256; break;
+          case 370: lineWeight = parseInt(q.value, 10); break;
           case 70: closedFlag = parseInt(q.value, 10) || 0; break;
           case 38: elevation = parseFloat(q.value) || 0; break;
           case 2: blockName = q.value; break;
@@ -293,13 +296,13 @@ function parseDxfRaw(content: string) {
         type === 'ELLIPSE' ||
         ((type === 'LWPOLYLINE' || type === 'POLYLINE') && (closedFlag & 1) === 1 && vertices.length >= 3);
 
-      if (!layers.has(layer)) layers.set(layer, { name: layer, aci: 7, flags: 0, count: 0, closedCount: 0 });
+      if (!layers.has(layer)) layers.set(layer, { name: layer, aci: 7, flags: 0, count: 0, closedCount: 0, lineWeight: 25 });
       const info = layers.get(layer)!;
       info.count++;
       if (isClosed) info.closedCount++;
 
       entities.push({
-        type, handle, layer, aci, closed: isClosed, elevation,
+        type, handle, layer, aci, lineWeight, closed: isClosed, elevation,
         vertices, x1, y1, x2, y2, radius, startAngle, endAngle, ratio,
         text: cleanMText(text), blockName, scaleX, scaleY, scaleZ, rotationDeg,
       });
@@ -435,6 +438,10 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
         : options.targetLevelId;
     const layerColor = outLayers.find((l) => l.id === layerId)?.colorHex ?? '#64748B';
     const color = e.aci === 256 ? layerColor : aciToHex(Math.abs(e.aci));
+    // Épaisseur réelle : entité (370) sinon calque (BYLAYER), en mm.
+    // 0 = hairline DXF (~0,13 mm) ; absent partout = 0,25 mm par défaut.
+    const lwX100 = e.lineWeight >= 0 ? e.lineWeight : (layers.get(e.layer)?.lineWeight ?? 25);
+    const lineWeightMm = lwX100 <= 0 ? 0.13 : Math.min(lwX100 / 100, 5);
 
     if (e.type === 'TEXT' || e.type === 'MTEXT') {
       if (e.text) {
@@ -458,7 +465,7 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
         rawGeometry,
         unitToMeters: 1, // already converted to meters!
         aciColor: e.aci === 256 ? 7 : Math.abs(e.aci),
-        trueColorHex: color,
+        trueColorHex: color, lineWeight: lineWeightMm,
         elevation: e.elevation * factor,
       });
       geometries.push(geom);
@@ -476,7 +483,7 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
         entityType: 'Circle',
         rawGeometry: { kind: 'Circle', center: { x: tx(e.x1), y: ty(e.y1) }, radius: e.radius * factor },
         unitToMeters: 1,
-        trueColorHex: color,
+        trueColorHex: color, lineWeight: lineWeightMm,
       });
       geometries.push(geom);
       const layerOk = prefixFilter.length === 0 || prefixFilter.some((pf) => e.layer.toUpperCase().startsWith(pf));
@@ -502,7 +509,7 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
             rotationRad: Math.atan2(e.y2, e.x2),
           },
           unitToMeters: 1,
-          trueColorHex: color,
+          trueColorHex: color, lineWeight: lineWeightMm,
         });
         geometries.push(geom);
       }
@@ -522,8 +529,7 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
           vertices: [{ x: tx(e.x1), y: ty(e.y1) }, { x: tx(e.x2), y: ty(e.y2) }],
         },
         unitToMeters: 1,
-        trueColorHex: color,
-        strokeWidth: 0.45,
+        trueColorHex: color, lineWeight: lineWeightMm,
       });
       geometries.push(geom);
       continue;
@@ -547,11 +553,10 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
         entityType: 'BlockReference',
         rawGeometry: { kind: 'Circle', center: { x: tx(e.x1), y: ty(e.y1) }, radius: 0.35 },
         unitToMeters: 1,
-        trueColorHex: color,
+        trueColorHex: color, lineWeight: lineWeightMm,
         textValue: e.blockName || undefined,
         blockName: e.blockName || undefined,
         attributes,
-        strokeWidth: 0.45,
       });
       geometries.push(geom);
       continue;
@@ -581,8 +586,7 @@ export function importDxfFile(content: string, fileName: string, options: DxfImp
           ],
         },
         unitToMeters: 1,
-        trueColorHex: color,
-        strokeWidth: 0.45,
+        trueColorHex: color, lineWeight: lineWeightMm,
       });
       geometries.push(geom);
     }

@@ -661,6 +661,7 @@ export function createEntityGeometry(input: {
   labelVariant?: EntityGeometry['labelVariant'];
   labelSize?: number;
   strokeWidth?: number;
+  lineWeight?: number;
   dashArray?: string;
   opacity?: number;
 }): EntityGeometry {
@@ -701,6 +702,7 @@ export function createEntityGeometry(input: {
     labelVariant: input.labelVariant,
     labelSize: input.labelSize,
     strokeWidth: input.strokeWidth,
+    lineWeight: input.lineWeight,
     dashArray: input.dashArray,
     opacity: input.opacity,
   };

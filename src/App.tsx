@@ -150,6 +150,7 @@ export default function App() {
   const [dxfWizardOpen, setDxfWizardOpen] = useState(false);
   const [importDrawingOpen, setImportDrawingOpen] = useState(false);
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
+  const [projectManagerFocusNew, setProjectManagerFocusNew] = useState(false);
   const [dxfPrefill, setDxfPrefill] = useState<{ fileName: string; content: string; nonce: number } | null>(null);
   const [themeId, setThemeId] = useState<string>(() => loadSavedThemeId());
   const [overviewMode, setOverviewMode] = useState<'dashboard' | 'plan'>('dashboard');
@@ -1116,11 +1117,32 @@ export default function App() {
     setUndoStack([]);
     setRedoStack([]);
     setSelectedTargets([]);
+    // Aucune trace de l'ancien projet : module, caméra (focus), filtres
+    // d'affichage, modales et états temporaires sont réinitialisés. Le
+    // nouveau projet s'ouvre donc sur son plan, vierge et centré par défaut.
+    setFocusPointTrigger(null);
+    setPendingBhsType(null);
+    setDxfPrefill(null);
+    setValidationOpen(false);
+    setActiveModule('overview');
+    setOverviewMode('plan');
+    setVisibility({ ...DEFAULT_VISIBILITY });
+    setSymbology('CATEGORY');
+    setDomainFilter('ALL');
+    setBadgeTierFilter('ALL');
+    setShowZoneRestrictions(true);
   }, []);
 
   const handleCreateNewProject = useCallback((name: string) => {
     const fresh = createBlankProject(name);
     applyOpenedProject(fresh);
+    // Autosave explicite du projet vierge : il remplace immédiatement
+    // l'ancien projet dans le stockage navigateur. Sans cela (ou si
+    // l'écriture échoue silencieusement), un rechargement restaurerait
+    // l'ancien projet — l'utilisateur croirait que la création a échoué.
+    if (!saveProject(fresh)) {
+      toastBus.push('warning', 'Nouveau projet créé, mais autosave impossible', 'Stockage navigateur plein ou indisponible : exportez le projet en .json pour le conserver.');
+    }
     toastBus.push('success', 'Nouveau projet créé', `« ${fresh.name} » — vierge, prêt pour vos imports DWG/DXF (aucun Bridge requis).`);
   }, [applyOpenedProject]);
 
@@ -1403,6 +1425,7 @@ export default function App() {
         onOpenProjectManager={() => setProjectManagerOpen(true)}
         onQuickSaveProject={handleQuickSaveProject}
         onExportProjectJson={handleExportCurrentProjectJson}
+        onCreateNewProject={() => { setProjectManagerFocusNew(true); setProjectManagerOpen(true); }}
         openIssuesCount={openIssues.length}
         criticalIssuesCount={criticalCount}
         onToggleValidation={() => setValidationOpen((v) => !v)}
@@ -1686,7 +1709,8 @@ export default function App() {
 
       <ProjectManagerModal
         open={projectManagerOpen}
-        onClose={() => setProjectManagerOpen(false)}
+        focusNewSection={projectManagerFocusNew}
+        onClose={() => { setProjectManagerOpen(false); setProjectManagerFocusNew(false); }}
         lang={ui.language}
         project={project}
         bridgeConnected={bridgeConnected}

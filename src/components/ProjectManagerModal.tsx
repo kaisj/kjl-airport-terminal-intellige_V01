@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle, Check, FileJson, FilePlus2, FolderOpen, PlugZap, Save, Sparkles, Trash2, X,
 } from 'lucide-react';
@@ -26,6 +26,8 @@ interface ProjectManagerModalProps {
   onOpenProject: (project: AirportProject, sourceLabel: string) => void;
   /** Enregistre la copie courante dans la bibliothèque locale. Lève en cas d'échec (quota…). */
   onSaveToLibrary: (name: string) => ProjectLibrarySummary;
+  /** Ouvre le gestionnaire directement focalisé sur « Nouveau projet » (bouton du menu en-tête). */
+  focusNewSection?: boolean;
 }
 
 type PendingAction =
@@ -42,7 +44,7 @@ type PendingAction =
  */
 export function ProjectManagerModal({
   open, onClose, lang, project, bridgeConnected, simulationMode, onToggleSimulation,
-  onCreateNew, onOpenProject, onSaveToLibrary,
+  onCreateNew, onOpenProject, onSaveToLibrary, focusNewSection = false,
 }: ProjectManagerModalProps) {
   const [newName, setNewName] = useState('');
   const [saveName, setSaveName] = useState(project.name);
@@ -51,6 +53,7 @@ export function ProjectManagerModal({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const newNameInputRef = useRef<HTMLInputElement | null>(null);
 
   const fr = lang === 'fr';
 
@@ -67,6 +70,17 @@ export function ProjectManagerModal({
     refreshLibrary();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // Ouverture depuis le bouton « Nouveau projet… » du menu en-tête :
+  // focus immédiat sur le champ de nom pour créer en deux frappes.
+  useEffect(() => {
+    if (!open || !focusNewSection) return;
+    const timer = window.setTimeout(() => {
+      newNameInputRef.current?.focus();
+      newNameInputRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [open, focusNewSection]);
 
   if (!open) return null;
 
@@ -263,6 +277,7 @@ export function ProjectManagerModal({
             </div>
             <div className="flex items-center gap-2">
               <input
+                ref={newNameInputRef}
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') handleCreate(); }}

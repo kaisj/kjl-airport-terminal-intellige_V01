@@ -12,6 +12,7 @@ import {
   type ProjectStorageBackend,
 } from '../src/engines/projectFileManager';
 import { buildDemoAirportProject } from '../src/data/demoTerminal';
+import { runProjectValidation } from '../src/engines/validationEngine';
 
 function fakeStorage(initial: Record<string, string> = {}, failWrites = false): ProjectStorageBackend {
   const map = new Map(Object.entries(initial));
@@ -63,6 +64,17 @@ describe('createBlankProject', () => {
     const b = createBlankProject('B', { now: NOW });
     a.categories.push({ ...a.categories[0], id: 'cat-new' });
     expect(b.categories.some((c) => c.id === 'cat-new')).toBe(false);
+  });
+
+  it('blank project passes validation cleanly (switching to it cannot crash nor inherit issues)', () => {
+    const p = createBlankProject('Projet Vide', { now: NOW, id: 'prj-vide' });
+    expect(p.zones).toHaveLength(0);
+    expect(p.geometries).toHaveLength(0);
+    expect(p.drawings).toHaveLength(0);
+    expect(p.isDemoData).toBe(false);
+    expect(() => runProjectValidation(p, p.scenarios[0].id)).not.toThrow();
+    expect(runProjectValidation(p, p.scenarios[0].id)).toHaveLength(0);
+    expect(p.validationIssues).toHaveLength(0);
   });
 });
 

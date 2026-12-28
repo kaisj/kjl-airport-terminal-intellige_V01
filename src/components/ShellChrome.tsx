@@ -8,6 +8,7 @@ import {
   ChevronDown,
   FileDown,
   FileJson,
+  FilePlus2,
   FolderKanban,
   FolderOpen,
   GitBranch,
@@ -79,6 +80,8 @@ interface TopCommandBarProps {
   onOpenProjectManager: () => void;
   onQuickSaveProject: () => void;
   onExportProjectJson: () => void;
+  /** Menu projet → création d'un projet vierge (gestionnaire focalisé). */
+  onCreateNewProject: () => void;
   openIssuesCount: number;
   criticalIssuesCount: number;
   onToggleValidation: () => void;
@@ -117,7 +120,7 @@ export function TopCommandBar({
   activeScenario, onSelectScenario,
   bridgeSnapshot, wsConnected, scanningBridge, switchingSessionId, launchingVersionId,
   onScanBridge, onToggleBridgeSim, onSwitchBridgeSession, onLaunchBridgeVersion, onSimulateCadToApp, onOpenPlansManager,
-  onOpenProjectManager, onQuickSaveProject, onExportProjectJson,
+  onOpenProjectManager, onQuickSaveProject, onExportProjectJson, onCreateNewProject,
   openIssuesCount, criticalIssuesCount, onToggleValidation, onToggleHelp,
   lang, onChangeLang, themeId, onSelectTheme,
   leftOpen, onToggleLeft, rightOpen, onToggleRight,
@@ -201,6 +204,17 @@ export function TopCommandBar({
             <>
               <button type="button" aria-label={lang === 'fr' ? 'Fermer le menu projet' : 'Close project menu'} className="fixed inset-0 z-10 cursor-default" onClick={() => setProjectMenuOpen(false)} />
               <div role="menu" className="absolute left-0 top-full mt-1.5 z-20 w-72 rounded-xl border studio-border studio-surface shadow-xl p-1.5 space-y-0.5">
+                <button
+                  type="button" role="menuitem"
+                  onClick={() => { setProjectMenuOpen(false); onCreateNewProject(); }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-[11.5px] font-medium studio-ink hover:bg-slate-500/10 cursor-pointer"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  <span>
+                    {lang === 'fr' ? 'Nouveau projet…' : 'New project…'}
+                    <span className="block text-[10px] studio-ink-muted font-normal">{lang === 'fr' ? 'Plan vierge : niveau L0 vide, sans aucun dessin ni zone' : 'Blank plan: empty L0 level, no drawing or zone'}</span>
+                  </span>
+                </button>
                 <button
                   type="button" role="menuitem"
                   onClick={() => { setProjectMenuOpen(false); onOpenProjectManager(); }}

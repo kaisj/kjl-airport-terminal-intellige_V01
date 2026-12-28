@@ -115,6 +115,7 @@ export interface EntityGeometry {
   normal: Vector3D;
   aciColor: number;
   trueColorHex: string;
+  /** Épaisseur de trait DXF en millimètres (0,25 par défaut côté parser). Absent = défaut d'affichage. */
   lineWeight?: number;
   transparency?: number;
   isClosed: boolean;
