@@ -264,6 +264,7 @@ voyagent dans l’export JSON v2 et l’autosauvegarde navigateur.
 | `src/components/PlanCanvas.tsx` | Symbologie Couverture, empreintes, glyphes d’ouvertures cliquables |
 | `src/components/views/ReportsView.tsx` | Panneau TopoTwin + Ouvertures + exports CSV |
 | `src/components/RightInspectorDrawer.tsx` | Édition d’une ouverture sélectionnée |
+| `src/components/HelpCenter.tsx` | Aide contextuelle Zonage : section TopoTwin & Ouvertures + étapes du guide Zonage |
 | `src/schema/types.ts` | `Opening`, `OpeningKind`, champ `AirportProject.openings?` |
 | `tests/topo_twin.test.ts` · `tests/openings.test.ts` | 14 + 9 tests |
 
