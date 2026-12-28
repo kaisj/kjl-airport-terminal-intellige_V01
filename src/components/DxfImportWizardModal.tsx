@@ -178,6 +178,11 @@ export function DxfImportWizardModal({
         (p) => setImportProgress(p),
       );
       onCompleteImport(res, autoDetectZones, extraLevels);
+      // Libère le texte brut du fichier (plusieurs dizaines de Mo) : l'assistant
+      // reste monté sous App, sinon la chaîne resterait retenue toute la session.
+      setRawContent(null);
+      setInspection(null);
+      setFileName(null);
       onClose();
     } catch (err) {
       setErrorMsg(`Erreur d'import DXF : ${(err as Error).message}`);
