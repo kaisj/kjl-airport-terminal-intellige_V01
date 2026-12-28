@@ -430,9 +430,22 @@ export default function App() {
     bridgeWsRef.current?.simulateCadEvent(bridgeSnapshot?.activeDocument ?? undefined);
   }, [bridgeSnapshot?.activeDocument]);
 
-  // Project autosave
+  // Project autosave — débouncé : sérialiser un gros projet (dizaines de
+  // milliers de géométries) à chaque frappe coûtait des frames entières.
+  // Échec (quota localStorage) signalé une fois par projet, pas silencieux.
+  const autosaveWarnedRef = useRef<string | null>(null);
   useEffect(() => {
-    saveProject(project);
+    const timer = window.setTimeout(() => {
+      if (!saveProject(project)) {
+        if (autosaveWarnedRef.current !== project.id) {
+          autosaveWarnedRef.current = project.id;
+          toastBus.push('warning', 'Autosave navigateur impossible', 'Projet trop volumineux pour le stockage local : exportez-le en .json pour le conserver durablement.');
+        }
+      } else {
+        autosaveWarnedRef.current = null;
+      }
+    }, 800);
+    return () => window.clearTimeout(timer);
   }, [project]);
 
   // Keep valid level & scenario ids

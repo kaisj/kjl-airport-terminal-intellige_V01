@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bboxVisibleInView,
   cadLineWeightMm,
   cadStrokeWidthWorld,
   readableCadStrokeColor,
   strokeWorldForPx,
+  visibleRectForViewBox,
 } from '../src/engines/renderStrokeEngine';
 import { importDxfFile } from '../src/engines/dxfParser';
 
@@ -91,5 +93,31 @@ describe('dxfParser — lineweight capture (code 370)', () => {
     expect(byHandle.get('C3')?.lineWeight).toBeCloseTo(0.13, 9);
     // Plus d'épaisseur monde figée (0,45 m) injectée par le parser.
     expect(res.geometries.every((g) => g.strokeWidth === undefined)).toBe(true);
+  });
+});
+
+describe('renderStrokeEngine — visible rect & canvas culling', () => {
+  it('visibleRectForViewBox matches the meet letterboxing of clientToWcs', () => {
+    // ViewBox 100×50 m dans un écrans 800×800 px : ppm = min(8, 16) = 8,
+    // hauteur visible = 100 m → débordement vertical de 25 m de chaque côté.
+    const v = visibleRectForViewBox({ x: 0, y: -50, w: 100, h: 50 }, 800, 800);
+    expect(v).toEqual({ ox: 0, oy: -75, w: 100, h: 100 });
+    // Écran au ratio du viewBox : aucun débordement.
+    const fit = visibleRectForViewBox({ x: 10, y: 20, w: 100, h: 50 }, 1000, 500);
+    expect(fit).toEqual({ ox: 10, oy: 20, w: 100, h: 50 });
+    // Dimensions inexploitables → le viewBox lui-même.
+    expect(visibleRectForViewBox({ x: 1, y: 2, w: 10, h: 10 }, 0, 0)).toEqual({ ox: 1, oy: 2, w: 10, h: 10 });
+  });
+
+  it('bboxVisibleInView handles the WCS/SVG Y flip', () => {
+    // Vue SVG oy=-75 h=100 : WCS visibles Y ∈ [-25, 75].
+    const view = { ox: 0, oy: -75, w: 100, h: 100 };
+    expect(bboxVisibleInView({ minX: 10, minY: 10, maxX: 20, maxY: 20 }, view)).toBe(true);
+    expect(bboxVisibleInView({ minX: -50, minY: 10, maxX: -10, maxY: 20 }, view)).toBe(false);
+    expect(bboxVisibleInView({ minX: 10, minY: 80, maxX: 20, maxY: 90 }, view)).toBe(false);
+    expect(bboxVisibleInView({ minX: 10, minY: -40, maxX: 20, maxY: -30 }, view)).toBe(false);
+    // Chevauchement partiel en bord de vue → visible.
+    expect(bboxVisibleInView({ minX: 95, minY: 70, maxX: 120, maxY: 80 }, view)).toBe(true);
+    expect(bboxVisibleInView({ minX: 10, minY: 70, maxX: 20, maxY: 90 }, view)).toBe(true);
   });
 });

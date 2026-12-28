@@ -32,7 +32,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { BHS_EQUIPMENT_CATALOG } from '../schema/catalogs';
-import { cadStrokeWidthWorld, readableCadStrokeColor, strokeWorldForPx } from '../engines/renderStrokeEngine';
+import { bboxVisibleInView, cadStrokeWidthWorld, readableCadStrokeColor, strokeWorldForPx, visibleRectForViewBox } from '../engines/renderStrokeEngine';
 import type {
   AccessRestriction,
   AirportProject,
@@ -259,6 +259,23 @@ export function PlanCanvas({
 }: PlanCanvasProps) {
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
   const svgRef = svgRefExternal ?? internalSvgRef;
+  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgPathCacheRef = useRef<{ projectId: string; paths: Map<string, Path2D> }>({ projectId: '', paths: new Map() });
+  const [viewportPx, setViewportPx] = useState({ w: 0, h: 0 });
+
+  // Taille écran du SVG (redessin du fond canvas au redimensionnement).
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      setViewportPx((prev) => (Math.abs(prev.w - r.width) < 1 && Math.abs(prev.h - r.height) < 1 ? prev : { w: r.width, h: r.height }));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [svgRef]);
   const particleLayerRef = useRef<SVGGElement | null>(null);
   const [tool, setTool] = useState<CanvasTool>('select');
   const [presetsOpen, setPresetsOpen] = useState(false);
@@ -494,6 +511,7 @@ export function PlanCanvas({
     return roots;
   }, [levelBgGeoms]);
 
+
   const levelGeomsAll = useMemo(() => project.geometries.filter((g) => g.levelId === activeLevelId), [project.geometries, activeLevelId]);
   const levelZones = useMemo(() => project.zones.filter((z) => z.levelId === activeLevelId), [project.zones, activeLevelId]);
   // TopoTwin (MVP) : rapport exact calculé seulement en symbologie Couverture.
@@ -665,6 +683,98 @@ export function PlanCanvas({
   }, [tool, draftPts.length, handleCancelDraft, handleFinishDraft]);
 
   const selectedIds = useMemo(() => new Set(selectedTargets.map((t) => `${t.kind}:${t.id}`)), [selectedTargets]);
+
+  // Très gros plans : le fond DWG passe en <canvas> (un seul élément,
+  // Path2D mis en cache, cadrage à la vue) — des dizaines de milliers de
+  // nœuds SVG faisaient planter l'onglet. Sous le seuil, rendu SVG inchangé.
+  const useCanvasBg = levelBgGeoms.length > 3000;
+
+  useEffect(() => {
+    const canvas = bgCanvasRef.current;
+    const svg = svgRef.current;
+    if (!canvas || !svg) return;
+    const rect = svg.getBoundingClientRect();
+    const ctx = canvas.getContext('2d');
+    if (!ctx || !(rect.width > 0) || !(rect.height > 0) || !(vb.w > 0) || !(vb.h > 0)) return;
+    const dpr = window.devicePixelRatio || 1;
+    const W = Math.max(1, Math.round(rect.width * dpr));
+    const H = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    if (!visibility.dwgGeometry) return;
+    const ppm = Math.min(rect.width / vb.w, rect.height / vb.h);
+    if (!(ppm > 0)) return;
+    const view = visibleRectForViewBox(vb, rect.width, rect.height);
+    ctx.setTransform(dpr * ppm, 0, 0, dpr * ppm, -view.ox * dpr * ppm, -view.oy * dpr * ppm);
+
+    const cache = bgPathCacheRef.current;
+    if (cache.projectId !== project.id) { cache.projectId = project.id; cache.paths.clear(); }
+    const bgOpacity = project.graphicStyle.backgroundOpacity;
+    const colorCache = new Map<string, string>();
+    const widthCache = new Map<string, number>();
+    const strokeColor = (g: EntityGeometry): string => {
+      let c = colorCache.get(g.trueColorHex);
+      if (!c) { c = readableCadStrokeColor(g.trueColorHex, theme); colorCache.set(g.trueColorHex, c); }
+      return c;
+    };
+    const parseDash = (d?: string): number[] => (d ? d.split(/[\s,]+/).map((s) => parseFloat(s)).filter((n) => Number.isFinite(n) && n > 0) : []);
+    const drawGeom = (g: EntityGeometry, alpha: number, color: string, widthWorld: number, dash: number[]) => {
+      let path = cache.paths.get(g.id);
+      if (!path) {
+        try { path = new Path2D(g.svgPath); } catch { return; }
+        cache.paths.set(g.id, path);
+      }
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = widthWorld;
+      ctx.setLineDash(dash);
+      ctx.stroke(path);
+    };
+
+    // Passe 1 : fond courant (traits fins en couleurs réelles).
+    for (const g of levelBgGeoms) {
+      const isSel = selectedIds.has(`GEOMETRY:${g.id}`);
+      const inPick = !!pickStack && pickStack.candidates.some((c) => c.kind === 'GEOMETRY' && c.id === g.id);
+      if (isSel || inPick) continue; // passe 2
+      if (g.entityType === 'BlockReference') {
+        if (expandedInsertRoots.has(g.dwgHandle)) continue;
+        const rot = (Number(g.attributes?.BLOCK_ROTATION_DEG ?? 0) * Math.PI) / 180;
+        const sz = strokeWorldForPx(11, ppm);
+        ctx.save();
+        ctx.translate(g.centroid.x, -g.centroid.y);
+        ctx.rotate(-rot);
+        ctx.globalAlpha = bgOpacity * 0.92;
+        ctx.strokeStyle = strokeColor(g);
+        ctx.lineWidth = cadStrokeWidthWorld(g.lineWeight, ppm, 0.7, 2.2);
+        ctx.setLineDash([]);
+        ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
+        ctx.restore();
+        continue;
+      }
+      if (!bboxVisibleInView(g.bbox, view)) continue;
+      const lwKey = String(g.lineWeight ?? -1);
+      let w = widthCache.get(lwKey);
+      if (w === undefined) { w = cadStrokeWidthWorld(g.lineWeight, ppm, 0.7, 2.2); widthCache.set(lwKey, w); }
+      drawGeom(g, bgOpacity * (g.opacity ?? 0.92), strokeColor(g), w, parseDash(g.dashArray));
+    }
+    // Passe 2 : sélection / pile de picking, par-dessus.
+    for (const g of levelBgGeoms) {
+      const isSel = selectedIds.has(`GEOMETRY:${g.id}`);
+      const inPick = !!pickStack && pickStack.candidates.some((c) => c.kind === 'GEOMETRY' && c.id === g.id);
+      if (!isSel && !inPick) continue;
+      if (g.entityType === 'BlockReference' && expandedInsertRoots.has(g.dwgHandle)) continue;
+      if (!bboxVisibleInView(g.bbox, view)) continue;
+      drawGeom(
+        g, 1,
+        isSel ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : '#F59E0B',
+        cadStrokeWidthWorld(g.lineWeight, ppm, isSel ? 1.8 : 1.4, isSel ? 3.4 : 2.8),
+        isSel ? [] : [strokeWorldForPx(5, ppm), strokeWorldForPx(3, ppm)],
+      );
+    }
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }, [useCanvasBg, visibility.dwgGeometry, levelBgGeoms, vb, theme, project.id, project.graphicStyle.backgroundOpacity, selectedIds, pickStack, expandedInsertRoots, viewportPx]);
   const segLoadById = useMemo(() => new Map(paxAnalysis.segmentLoads.map((s) => [s.segmentId, s])), [paxAnalysis]);
   const eqLoadById = useMemo(() => new Map(bhsAnalysis.equipmentLoads.map((e) => [e.equipmentId, e])), [bhsAnalysis]);
   const zoneLoadById = useMemo(() => new Map(paxAnalysis.zoneLoads.map((z) => [z.zoneId, z])), [paxAnalysis]);
@@ -1498,6 +1608,9 @@ export function PlanCanvas({
 
   return (
     <div className="relative flex-1 min-w-0 h-full overflow-hidden studio-canvas-bg select-none">
+      {useCanvasBg && visibility.dwgGeometry && (
+        <canvas ref={bgCanvasRef} className="absolute inset-0 w-full h-full block" style={{ pointerEvents: 'none' }} aria-hidden="true" />
+      )}
       {/* Main Native Vector SVG Canvas */}
       <svg
         ref={svgRef}
@@ -1543,7 +1656,7 @@ export function PlanCanvas({
         )}
 
         {/* Layer 1: Read-only Architectural / CAD Background Entities */}
-        {visibility.dwgGeometry && (
+        {visibility.dwgGeometry && !useCanvasBg && (
           <g opacity={project.graphicStyle.backgroundOpacity} pointerEvents="none">
             {levelBgGeoms.map((g: EntityGeometry) => {
               const isSelGeom = selectedIds.has(`GEOMETRY:${g.id}`);

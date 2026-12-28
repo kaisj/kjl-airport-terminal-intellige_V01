@@ -84,3 +84,47 @@ export function readableCadStrokeColor(
   if (theme === 'light' && floor > 0.9) return NEAR_WHITE_ON_LIGHT;
   return trueColorHex;
 }
+
+export interface VisibleRect {
+  ox: number;
+  oy: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Rectangle monde réellement visible dans le SVG (espace viewBox, Y vers le
+ * bas), compte tenu du `preserveAspectRatio="meet"` : aux formats d'écran
+ * différents du ratio du viewBox, des bandes latérales apparaissent.
+ */
+export function visibleRectForViewBox(
+  vb: { x: number; y: number; w: number; h: number },
+  rectW: number,
+  rectH: number,
+): VisibleRect {
+  if (!(rectW > 0) || !(rectH > 0) || !(vb.w > 0) || !(vb.h > 0)) {
+    return { ox: vb.x, oy: vb.y, w: vb.w, h: vb.h };
+  }
+  const ppm = Math.min(rectW / vb.w, rectH / vb.h);
+  const w = rectW / ppm;
+  const h = rectH / ppm;
+  return { ox: vb.x - (w - vb.w) / 2, oy: vb.y - (h - vb.h) / 2, w, h };
+}
+
+/**
+ * Une bbox WCS (Y vers le haut) croise-t-elle la vue (Y SVG vers le bas) ?
+ * Sert au culling du rendu canvas des très gros plans.
+ */
+export function bboxVisibleInView(
+  bbox: { minX: number; minY: number; maxX: number; maxY: number },
+  view: VisibleRect,
+): boolean {
+  const wcsMaxY = -view.oy;
+  const wcsMinY = -(view.oy + view.h);
+  return (
+    bbox.maxX >= view.ox &&
+    bbox.minX <= view.ox + view.w &&
+    bbox.maxY >= wcsMinY &&
+    bbox.minY <= wcsMaxY
+  );
+}

@@ -311,7 +311,7 @@ export function DxfImportWizardModal({
                   </label>
                 </div>
                 <div className="max-h-56 overflow-y-auto rounded-xl border studio-border divide-y studio-border">
-                  {inspection.layers.map((lyr) => {
+                  {inspection.layers.filter((lyr) => lyr.count > 0).map((lyr) => {
                     const included = !excludedLayers.has(lyr.name);
                     return (
                       <div key={lyr.name} className="px-3 py-2 flex items-center justify-between gap-3 text-xs studio-surface">
@@ -336,6 +336,11 @@ export function DxfImportWizardModal({
                     );
                   })}
                 </div>
+                {inspection.layers.some((l) => l.count === 0) && (
+                  <p className="text-[10px] studio-ink-muted">
+                    {lang === 'fr' ? `+ ${inspection.layers.filter((l) => l.count === 0).length} calque(s) sans entité masqué(s)` : `+ ${inspection.layers.filter((l) => l.count === 0).length} empty layer(s) hidden`}
+                  </p>
+                )}
               </div>
             </>
           )}
