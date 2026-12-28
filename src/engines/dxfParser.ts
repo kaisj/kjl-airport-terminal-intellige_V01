@@ -331,6 +331,8 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
             let closed = false;
             let vertexCount = 0;
             let hasBulge = true;
+            let sawClosedFlag73 = false;
+            let standard72Value = false;
             const pts: CadVertex[] = [];
             while (!atPathBoundary()) {
               const cc = cur.code;
@@ -341,11 +343,13 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
               }
               if (isStandardPolyline && cc === 72) {
                 hasBulge = parseInt(cur.value, 10) === 1;
+                standard72Value = hasBulge;
                 cur.advance();
                 continue;
               }
               if (isStandardPolyline && cc === 73) {
                 closed = parseInt(cur.value, 10) === 1;
+                sawClosedFlag73 = true;
                 cur.advance();
                 continue;
               }
@@ -373,6 +377,9 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
               if (vertexCount > 0 && pts.length >= vertexCount) break;
               cur.advance();
             }
+            // Writers non conformes : frontière standard sans aucun code 73,
+            // fermeture portée par 72 seul → repli tolérant (73 présent fait foi).
+            if (isStandardPolyline && !sawClosedFlag73 && standard72Value) closed = true;
             if (pts.length >= 2) hatchPaths.push({ points: pts, closed });
           } else {
             let edgeCountSeen = false;
@@ -1526,6 +1533,8 @@ export function dedupeCandidateZoneGeoms(
   // Regroupement par niveau + tranche de surface logarithmique (évite O(N²)).
   const kept: EntityGeometry[] = [];
   const keptSet = new Set<string>();
+  const keptNative: EntityGeometry[] = [];
+  const keptHatch: EntityGeometry[] = [];
   const buckets = new Map<string, EntityGeometry[]>();
   let droppedCount = 0;
 
@@ -1550,6 +1559,17 @@ export function dedupeCandidateZoneGeoms(
       droppedCount++;
       continue;
     }
+    // Même pièce par contenance (hachure inset face à son contour natif).
+    const entryIsHatch = Boolean(g.attributes?.HATCH_PATTERN);
+    const coveredBySameRoom = entryIsHatch
+      ? keptNative.some((n) => isHatchContourSameRoom(g, n))
+      : keptHatch.some((h) => isHatchContourSameRoom(h, g));
+    if (coveredBySameRoom) {
+      droppedCount++;
+      continue;
+    }
+    if (entryIsHatch) keptHatch.push(g);
+    else keptNative.push(g);
     kept.push(g);
     keptSet.add(entry.id);
     const key = bucketKey(g.levelId, bi);
