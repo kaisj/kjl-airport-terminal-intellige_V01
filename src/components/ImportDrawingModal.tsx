@@ -321,6 +321,12 @@ export function ImportDrawingModal({
   const selectedBytes = layerFilter
     ? layerFilter.layers.reduce((sum, l) => (layerFilter.selected.has(l.name) ? sum + l.approxBytes : sum), 0)
     : 0;
+  // Les DWG réels traînent des dizaines de calques vides (0 entité) : on ne
+  // montre que ceux qui comptent, et on bloque les sélections que le
+  // navigateur ne peut pas traiter sans planter (parse + mémoire).
+  const nonEmptyLayers = sortedLayers.filter((l) => l.entities > 0);
+  const emptyLayerCount = sortedLayers.length - nonEmptyLayers.length;
+  const filteredTooLarge = selectedBytes > 40 * 1024 * 1024;
 
   const stepLabel = (id: DrawingImportStep['id']): string => {
     if (id === 'upload') return fr ? 'Envoi du DWG à l’hôte AutoCAD (copie temporaire)' : 'Sending the DWG to the AutoCAD host (temporary copy)';
@@ -586,7 +592,7 @@ export function ImportDrawingModal({
                       : 'The server will only return entities from these layers (headers and layer table included; door/INSERT blocks on these layers are kept as markers). Other layers are skipped at import — purge the DWG in AutoCAD (PURGE/AUDIT) to lighten future exports.'}
                   </p>
                   <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
-                    {sortedLayers.map((l) => (
+                    {nonEmptyLayers.map((l) => (
                       <label key={l.name} className="flex items-center gap-2 text-[11px] studio-ink-2 cursor-pointer hover:bg-slate-500/5 rounded px-1 py-0.5">
                         <input
                           type="checkbox"
@@ -602,6 +608,16 @@ export function ImportDrawingModal({
                       </label>
                     ))}
                   </div>
+                  {emptyLayerCount > 0 && (
+                    <p className="text-[10px] studio-ink-muted">
+                      {fr ? `+ ${emptyLayerCount} calque(s) sans entité masqué(s)` : `+ ${emptyLayerCount} empty layer(s) hidden`}
+                    </p>
+                  )}
+                  {filteredTooLarge && (
+                    <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                      {fr ? 'Sélection trop volumineuse pour le navigateur : décochez des calques (le rendu canvas protège l’affichage, pas l’analyse).' : 'Selection too large for the browser: uncheck some layers.'}
+                    </p>
+                  )}
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <span className="text-[11px] studio-ink-muted">
                       {fr ? 'DXF filtré estimé' : 'Estimated filtered DXF'} : <span className="font-semibold studio-ink-2">{formatMegabytes(selectedBytes)}</span>
@@ -609,7 +625,7 @@ export function ImportDrawingModal({
                     <button
                       type="button"
                       onClick={handleFilteredImport}
-                      disabled={busy || layerFilter.selected.size === 0}
+                      disabled={busy || layerFilter.selected.size === 0 || filteredTooLarge}
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-40 cursor-pointer"
                     >
                       {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PlugZap className="w-3.5 h-3.5" />}
