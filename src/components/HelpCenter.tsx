@@ -99,9 +99,9 @@ export function HelpCenter({ open, onClose, activeModule, onStartTour, lang }: H
       ]);
 
   return (
-    <div className="kjl-backdrop-in fixed inset-0 z-[85] flex justify-end bg-black/25 backdrop-blur-[2px]" onClick={onClose}>
+    <div className="kjl-backdrop-in fixed inset-0 z-[85] flex justify-end bg-black/25" onClick={onClose}>
       <aside
-        className="kjl-drawer-in kjl-glass w-full max-w-md h-full studio-surface border-l studio-border shadow-2xl flex flex-col"
+        className="kjl-drawer-in kjl-bevel w-full max-w-md h-full studio-surface border-l studio-border shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b studio-border flex items-center justify-between">

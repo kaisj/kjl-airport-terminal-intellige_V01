@@ -630,8 +630,8 @@ export function DxfImportWizardModal({
   const canRunManual = hasParsedFile && !isBusy && selectedLayerCount > 0 && !autoPlanMode;
 
   return (
-    <div className="kjl-backdrop-in fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="kjl-modal-in kjl-glass-card kjl-glass w-full max-w-3xl max-h-[90vh] rounded-2xl border studio-border studio-surface shadow-2xl flex flex-col overflow-hidden">
+    <div className="kjl-backdrop-in fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+      <div className="kjl-modal-in kjl-bevel-card kjl-bevel w-full max-w-3xl max-h-[90vh] rounded-2xl border studio-border studio-surface shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b studio-border flex items-center justify-between">
           <div className="flex items-center gap-2.5">
