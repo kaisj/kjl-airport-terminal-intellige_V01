@@ -1678,8 +1678,12 @@ export function PlanCanvas({
         const op = (project.openings ?? []).find((o) => o.id === openingResizeDrag.id);
         if (op) {
           const angle = op.angleRad ?? 0;
-          const projHalf = Math.abs(
-            (rawPt.x - op.position.x) * Math.cos(angle) + (rawPt.y - op.position.y) * Math.sin(angle)
+          const handleOutsetM = strokeWorldForPx(12, pxPerMeter);
+          const projHalf = Math.max(
+            0,
+            Math.abs(
+              (rawPt.x - op.position.x) * Math.cos(angle) + (rawPt.y - op.position.y) * Math.sin(angle)
+            ) - handleOutsetM
           );
           const nextWidth = clampOpeningWidth(projHalf * 2);
           openingResizeMovedRef.current = true;
@@ -2365,63 +2369,86 @@ export function PlanCanvas({
                   ))
                 )}
                 {openingHoverPreview && (() => {
+                  const sPx = (n: number) => strokeWorldForPx(n, pxPerMeter);
                   const angle = openingHoverPreview.angleRad;
+                  const cosA = Math.cos(angle);
+                  const sinA = Math.sin(angle);
                   const half = Math.max(0.35, openingPlacementPreset.widthMeters / 2);
-                  const dx = Math.cos(angle) * half;
-                  const dy = Math.sin(angle) * half;
-                  const px = -Math.sin(angle) * Math.max(0.8, vb.w * 0.01);
-                  const py = Math.cos(angle) * Math.max(0.8, vb.w * 0.01);
+                  const dx = cosA * half;
+                  const dy = sinA * half;
+                  const tickHalf = sPx(5.5);
+                  const nx = -sinA;
+                  const ny = -cosA;
+                  const p1x = openingHoverPreview.position.x - dx;
+                  const p1y = -(openingHoverPreview.position.y - dy);
+                  const p2x = openingHoverPreview.position.x + dx;
+                  const p2y = -(openingHoverPreview.position.y + dy);
                   const meta = OPENING_KIND_META[openingPlacementPreset.kind];
+                  const labelText = `${openingPlacementPreset.widthMeters.toFixed(2)}m · ${openingHoverPreview.isSharedBoundary ? (lang === 'fr' ? 'paroi' : 'wall') : (lang === 'fr' ? 'façade' : 'facade')}`;
+                  const labelDist = sPx(18) + Math.abs(sinA) * sPx(18);
+                  const lx = openingHoverPreview.position.x - nx * labelDist;
+                  const ly = -openingHoverPreview.position.y - ny * labelDist;
+                  const pillW = Math.max(sPx(68), sPx(labelText.length * 6.1 + 12));
+                  const pillH = sPx(16);
                   return (
-                    <g>
+                    <g pointerEvents="none">
                       <line
-                        x1={openingHoverPreview.position.x - dx}
-                        y1={-(openingHoverPreview.position.y - dy)}
-                        x2={openingHoverPreview.position.x + dx}
-                        y2={-(openingHoverPreview.position.y + dy)}
+                        x1={p1x}
+                        y1={p1y}
+                        x2={p2x}
+                        y2={p2y}
                         stroke={meta.colorHex}
-                        strokeWidth={Math.max(0.75, vb.w * 0.009)}
+                        strokeWidth={sPx(2.4)}
                         strokeLinecap="round"
-                        opacity={0.92}
+                        opacity={0.95}
                       />
                       <line
-                        x1={openingHoverPreview.position.x - dx - px * 0.55}
-                        y1={-(openingHoverPreview.position.y - dy - py * 0.55)}
-                        x2={openingHoverPreview.position.x - dx + px * 0.55}
-                        y2={-(openingHoverPreview.position.y - dy + py * 0.55)}
-                        stroke="#FFFFFF"
-                        strokeWidth={Math.max(0.35, vb.w * 0.004)}
+                        x1={p1x - nx * tickHalf}
+                        y1={p1y - ny * tickHalf}
+                        x2={p1x + nx * tickHalf}
+                        y2={p1y + ny * tickHalf}
+                        stroke={meta.colorHex}
+                        strokeWidth={sPx(1.8)}
+                        strokeLinecap="round"
                       />
                       <line
-                        x1={openingHoverPreview.position.x + dx - px * 0.55}
-                        y1={-(openingHoverPreview.position.y + dy - py * 0.55)}
-                        x2={openingHoverPreview.position.x + dx + px * 0.55}
-                        y2={-(openingHoverPreview.position.y + dy + py * 0.55)}
-                        stroke="#FFFFFF"
-                        strokeWidth={Math.max(0.35, vb.w * 0.004)}
+                        x1={p2x - nx * tickHalf}
+                        y1={p2y - ny * tickHalf}
+                        x2={p2x + nx * tickHalf}
+                        y2={p2y + ny * tickHalf}
+                        stroke={meta.colorHex}
+                        strokeWidth={sPx(1.8)}
+                        strokeLinecap="round"
                       />
                       <circle
                         cx={openingHoverPreview.position.x}
                         cy={-openingHoverPreview.position.y}
-                        r={Math.max(0.45, vb.w * 0.006)}
+                        r={sPx(3.0)}
                         fill={meta.colorHex}
                         stroke="#FFFFFF"
-                        strokeWidth={Math.max(0.18, vb.w * 0.0022)}
+                        strokeWidth={sPx(1.2)}
+                      />
+                      <rect
+                        x={lx - pillW / 2}
+                        y={ly - pillH / 2}
+                        width={pillW}
+                        height={pillH}
+                        rx={sPx(4)}
+                        fill={theme === 'dark' ? 'rgba(7, 12, 22, 0.92)' : 'rgba(255, 255, 255, 0.95)'}
+                        stroke={meta.colorHex}
+                        strokeWidth={sPx(1.1)}
                       />
                       <text
-                        x={openingHoverPreview.position.x + px * 1.1}
-                        y={-(openingHoverPreview.position.y + py * 1.1)}
-                        fontSize={Math.max(1.2, vb.w * 0.015)}
+                        x={lx}
+                        y={ly}
+                        fontSize={sPx(9.5)}
                         fontWeight={700}
                         textAnchor="middle"
                         dominantBaseline="central"
                         fill={meta.colorHex}
-                        stroke={theme === 'dark' ? '#070C16' : '#FFFFFF'}
-                        strokeWidth={Math.max(0.28, vb.w * 0.004)}
-                        paintOrder="stroke"
                         className="font-mono select-none"
                       >
-                        {`${openingPlacementPreset.widthMeters.toFixed(2)}m · ${openingHoverPreview.isSharedBoundary ? (lang === 'fr' ? 'paroi' : 'wall') : (lang === 'fr' ? 'façade' : 'facade')}`}
+                        {labelText}
                       </text>
                     </g>
                   );
@@ -2433,6 +2460,7 @@ export function PlanCanvas({
             {(project.openings ?? [])
               .filter((op) => op.levelId === activeLevelId)
               .map((op: Opening) => {
+                const sPx = (n: number) => strokeWorldForPx(n, pxPerMeter);
                 const liveMove = openingDrag && openingDrag.id === op.id ? openingDrag : null;
                 const liveResize = openingResizeDrag && openingResizeDrag.id === op.id ? openingResizeDrag : null;
                 const pos = liveMove ? liveMove.position : op.position;
@@ -2444,19 +2472,44 @@ export function PlanCanvas({
                 const sinA = Math.sin(angle);
                 const dx = cosA * half;
                 const dy = sinA * half;
-                const tick = Math.max(0.65, vb.w * 0.0085);
-                const px = -sinA * tick;
-                const py = cosA * tick;
+                // Unit tangent (along bay) and unit normal (toward door swing side) in SVG Y-down space
+                const tx = cosA;
+                const ty = -sinA;
+                const nx = -sinA;
+                const ny = -cosA;
+                const tickHalf = sPx(5.5);
                 const meta = OPENING_KIND_META[op.kind] ?? OPENING_KIND_META.UNKNOWN;
                 const isSelOp = selectedIds.has(`OPENING:${op.id}`) || !!liveMove || !!liveResize;
                 const baseStroke = isSelOp ? '#0284C7' : meta.colorHex;
                 const pmrWarn = hasDeclaredWidth && widthM < PMR_MIN_CLEAR_WIDTH_M;
-                const handleR = Math.max(0.55, vb.w * 0.0075);
 
-                const p1x = pos.x - dx;
-                const p1y = -(pos.y - dy);
-                const p2x = pos.x + dx;
-                const p2y = -(pos.y + dy);
+                const mx = pos.x;
+                const my = -pos.y;
+                const p1x = mx - dx;
+                const p1y = my + dy;
+                const p2x = mx + dx;
+                const p2y = my - dy;
+
+                // Resize grips sit cleanly OUTSIDE the jambs so they never cover the door/bay symbol
+                const handleOutset = sPx(12);
+                const h1x = p1x - tx * handleOutset;
+                const h1y = p1y - ty * handleOutset;
+                const h2x = p2x + tx * handleOutset;
+                const h2y = p2y + ty * handleOutset;
+                const gripR = sPx(3.6);
+
+                // Label badge sits strictly opposite the door swing arc so it never collides with arc or grips
+                const labelText = `${op.code} ${hasDeclaredWidth ? `${widthM.toFixed(2)}m` : '?'}`;
+                const labelDist = sPx(17) + Math.abs(sinA) * sPx(18);
+                const lx = mx - nx * labelDist;
+                const ly = my - ny * labelDist;
+                const pillW = Math.max(sPx(54), sPx(labelText.length * 6.0 + 12));
+                const pillH = sPx(15.5);
+
+                // Double-leaf door for wide openings (>= 1.60m), single-leaf quarter circle otherwise
+                const isDoubleDoor = widthM >= 1.6;
+                const leafR = isDoubleDoor ? half : half * 2;
+                const sasHalfDepth = sPx(5.5);
 
                 return (
                   <g
@@ -2478,117 +2531,216 @@ export function PlanCanvas({
                       setOpeningsPanelOpen(true);
                     }}
                   >
-                    {/* Large invisible hit strip */}
+                    {/* Generous invisible hit strip along the bay */}
                     <line
                       x1={p1x} y1={p1y} x2={p2x} y2={p2y}
                       stroke="transparent"
-                      strokeWidth={Math.max(1.8, vb.w * 0.025)}
+                      strokeWidth={sPx(18)}
                       pointerEvents="stroke"
                     />
-                    {/* Subtle wall break mask */}
+                    {/* Crisp wall break mask sized in screen pixels */}
                     <line
                       x1={p1x} y1={p1y} x2={p2x} y2={p2y}
                       stroke={theme === 'dark' ? '#070C16' : '#F8FAFC'}
-                      strokeWidth={Math.max(0.95, vb.w * 0.012)}
+                      strokeWidth={sPx(4.5)}
                       strokeLinecap="butt"
                       pointerEvents="none"
-                      opacity={0.9}
+                      opacity={0.95}
                     />
                     {/* Kind-specific architectural symbol */}
                     {op.kind === 'DOOR' && (
-                      <path
-                        d={`M ${p1x} ${p1y} L ${p1x - sinA * widthM * 0.72} ${p1y - cosA * widthM * 0.72} A ${widthM * 0.72} ${widthM * 0.72} 0 0 1 ${p2x} ${p2y}`}
-                        fill={baseStroke}
-                        fillOpacity={isSelOp ? 0.16 : 0.08}
-                        stroke={baseStroke}
-                        strokeWidth={Math.max(0.18, vb.w * 0.0024)}
-                        strokeDasharray={isSelOp ? undefined : `${Math.max(0.25, vb.w * 0.004)} ${Math.max(0.2, vb.w * 0.003)}`}
-                        pointerEvents="none"
-                      />
+                      isDoubleDoor ? (
+                        <g pointerEvents="none">
+                          {/* Soft swing sweep fill */}
+                          <path
+                            d={`M ${p1x} ${p1y} L ${p1x + nx * leafR} ${p1y + ny * leafR} A ${leafR} ${leafR} 0 0 1 ${mx} ${my} Z`}
+                            fill={baseStroke}
+                            fillOpacity={isSelOp ? 0.13 : 0.07}
+                            stroke="none"
+                          />
+                          <path
+                            d={`M ${p2x} ${p2y} L ${p2x + nx * leafR} ${p2y + ny * leafR} A ${leafR} ${leafR} 0 0 0 ${mx} ${my} Z`}
+                            fill={baseStroke}
+                            fillOpacity={isSelOp ? 0.13 : 0.07}
+                            stroke="none"
+                          />
+                          {/* Swing arcs */}
+                          <path
+                            d={`M ${p1x + nx * leafR} ${p1y + ny * leafR} A ${leafR} ${leafR} 0 0 1 ${mx} ${my}`}
+                            fill="none"
+                            stroke={baseStroke}
+                            strokeWidth={sPx(1.1)}
+                            strokeDasharray={isSelOp ? `${sPx(4)} ${sPx(2)}` : `${sPx(3)} ${sPx(2.5)}`}
+                          />
+                          <path
+                            d={`M ${p2x + nx * leafR} ${p2y + ny * leafR} A ${leafR} ${leafR} 0 0 0 ${mx} ${my}`}
+                            fill="none"
+                            stroke={baseStroke}
+                            strokeWidth={sPx(1.1)}
+                            strokeDasharray={isSelOp ? `${sPx(4)} ${sPx(2)}` : `${sPx(3)} ${sPx(2.5)}`}
+                          />
+                          {/* Crisp door leaves */}
+                          <line
+                            x1={p1x} y1={p1y}
+                            x2={p1x + nx * leafR} y2={p1y + ny * leafR}
+                            stroke={baseStroke}
+                            strokeWidth={sPx(1.8)}
+                            strokeLinecap="round"
+                          />
+                          <line
+                            x1={p2x} y1={p2y}
+                            x2={p2x + nx * leafR} y2={p2y + ny * leafR}
+                            stroke={baseStroke}
+                            strokeWidth={sPx(1.8)}
+                            strokeLinecap="round"
+                          />
+                        </g>
+                      ) : (
+                        <g pointerEvents="none">
+                          <path
+                            d={`M ${p1x} ${p1y} L ${p1x + nx * leafR} ${p1y + ny * leafR} A ${leafR} ${leafR} 0 0 1 ${p2x} ${p2y} Z`}
+                            fill={baseStroke}
+                            fillOpacity={isSelOp ? 0.13 : 0.07}
+                            stroke="none"
+                          />
+                          <path
+                            d={`M ${p1x + nx * leafR} ${p1y + ny * leafR} A ${leafR} ${leafR} 0 0 1 ${p2x} ${p2y}`}
+                            fill="none"
+                            stroke={baseStroke}
+                            strokeWidth={sPx(1.1)}
+                            strokeDasharray={isSelOp ? `${sPx(4)} ${sPx(2)}` : `${sPx(3)} ${sPx(2.5)}`}
+                          />
+                          <line
+                            x1={p1x} y1={p1y}
+                            x2={p1x + nx * leafR} y2={p1y + ny * leafR}
+                            stroke={baseStroke}
+                            strokeWidth={sPx(1.8)}
+                            strokeLinecap="round"
+                          />
+                        </g>
+                      )
                     )}
                     {op.kind === 'AIRLOCK_SAS' && (
                       <polygon
-                        points={`${p1x - px * 0.45},${p1y + py * 0.45} ${p2x - px * 0.45},${p2y + py * 0.45} ${p2x + px * 0.45},${p2y - py * 0.45} ${p1x + px * 0.45},${p1y - py * 0.45}`}
+                        points={`${p1x - nx * sasHalfDepth},${p1y - ny * sasHalfDepth} ${p2x - nx * sasHalfDepth},${p2y - ny * sasHalfDepth} ${p2x + nx * sasHalfDepth},${p2y + ny * sasHalfDepth} ${p1x + nx * sasHalfDepth},${p1y + ny * sasHalfDepth}`}
                         fill={baseStroke}
-                        fillOpacity={0.22}
+                        fillOpacity={isSelOp ? 0.22 : 0.16}
                         stroke={baseStroke}
-                        strokeWidth={Math.max(0.28, vb.w * 0.0035)}
+                        strokeWidth={sPx(1.5)}
                         pointerEvents="none"
                       />
                     )}
-                    {/* Main bay bar */}
+                    {/* Main bay threshold bar */}
                     <line
                       x1={p1x} y1={p1y} x2={p2x} y2={p2y}
                       stroke={baseStroke}
-                      strokeWidth={Math.max(0.55, vb.w * (isSelOp ? 0.0085 : 0.0068))}
+                      strokeWidth={sPx(isSelOp ? 2.4 : 1.9)}
                       strokeDasharray={
                         op.kind === 'PASSAGE'
-                          ? `${Math.max(0.45, vb.w * 0.008)} ${Math.max(0.3, vb.w * 0.005)}`
+                          ? `${sPx(5)} ${sPx(3)}`
                           : op.kind === 'BAGGAGE_PASS'
-                            ? `${Math.max(0.3, vb.w * 0.005)} ${Math.max(0.2, vb.w * 0.0035)}`
+                            ? `${sPx(3)} ${sPx(2)}`
                             : undefined
                       }
                       strokeLinecap="round"
                       pointerEvents="none"
                     />
-                    {/* Jamb ticks */}
+                    {/* Crisp jamb ticks */}
                     <line
-                      x1={p1x - px * 0.55} y1={p1y + py * 0.55}
-                      x2={p1x + px * 0.55} y2={p1y - py * 0.55}
+                      x1={p1x - nx * tickHalf} y1={p1y - ny * tickHalf}
+                      x2={p1x + nx * tickHalf} y2={p1y + ny * tickHalf}
                       stroke={baseStroke}
-                      strokeWidth={Math.max(0.36, vb.w * 0.0048)}
+                      strokeWidth={sPx(1.8)}
                       strokeLinecap="round"
                       pointerEvents="none"
                     />
                     <line
-                      x1={p2x - px * 0.55} y1={p2y + py * 0.55}
-                      x2={p2x + px * 0.55} y2={p2y - py * 0.55}
+                      x1={p2x - nx * tickHalf} y1={p2y - ny * tickHalf}
+                      x2={p2x + nx * tickHalf} y2={p2y + ny * tickHalf}
                       stroke={baseStroke}
-                      strokeWidth={Math.max(0.36, vb.w * 0.0048)}
+                      strokeWidth={sPx(1.8)}
                       strokeLinecap="round"
                       pointerEvents="none"
                     />
-                    {/* Security checkpoint center diamond */}
+                    {/* Security checkpoint center marker */}
                     {op.kind === 'SECURITY_CHECKPOINT' && (
                       <circle
-                        cx={pos.x}
-                        cy={-pos.y}
-                        r={Math.max(0.45, vb.w * 0.006)}
-                        fill="#FFFFFF"
+                        cx={mx}
+                        cy={my}
+                        r={sPx(3.6)}
+                        fill={theme === 'dark' ? '#070C16' : '#FFFFFF'}
                         stroke={baseStroke}
-                        strokeWidth={Math.max(0.28, vb.w * 0.0038)}
+                        strokeWidth={sPx(1.5)}
                         pointerEvents="none"
                       />
                     )}
-                    {/* Compact code + width label when selected, dragging, or panel open */}
+                    {/* Compact readable tag offset opposite the swing arc */}
                     {(isSelOp || openingsPanelOpen || !!liveResize) && (
-                      <text
-                        x={pos.x + px * 0.95}
-                        y={-(pos.y + py * 0.95)}
-                        fontSize={Math.max(1.05, vb.w * 0.0125)}
-                        fontWeight={700}
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        fill={pmrWarn ? '#E11D48' : baseStroke}
-                        stroke={theme === 'dark' ? '#070C16' : '#FFFFFF'}
-                        strokeWidth={Math.max(0.25, vb.w * 0.0036)}
-                        paintOrder="stroke"
-                        pointerEvents="none"
-                        className="font-mono select-none"
-                      >
-                        {`${op.code} ${hasDeclaredWidth ? `${widthM.toFixed(2)}m` : '?'}`}
-                      </text>
+                      <g pointerEvents="none">
+                        <rect
+                          x={lx - pillW / 2}
+                          y={ly - pillH / 2}
+                          width={pillW}
+                          height={pillH}
+                          rx={sPx(4)}
+                          fill={theme === 'dark' ? 'rgba(7, 12, 22, 0.90)' : 'rgba(255, 255, 255, 0.94)'}
+                          stroke={pmrWarn ? '#E11D48' : baseStroke}
+                          strokeWidth={sPx(1.1)}
+                          strokeOpacity={isSelOp ? 0.95 : 0.65}
+                        />
+                        <text
+                          x={lx}
+                          y={ly}
+                          fontSize={sPx(9.5)}
+                          fontWeight={700}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fill={pmrWarn ? '#E11D48' : theme === 'dark' ? '#E2E8F0' : '#0F172A'}
+                          className="font-mono select-none"
+                        >
+                          {labelText}
+                        </text>
+                      </g>
                     )}
-                    {/* Live draggable jamb resize handles when selected */}
+                    {/* Precision resize grips offset OUTSIDE the jambs when selected */}
                     {isSelOp && (onResizeOpening || onUpdateOpening) && (
                       <>
+                        {/* Subtle leader stems connecting grips to jambs */}
+                        <line
+                          x1={p1x} y1={p1y} x2={h1x} y2={h1y}
+                          stroke="#0284C7"
+                          strokeWidth={sPx(1.1)}
+                          strokeOpacity={0.75}
+                          pointerEvents="none"
+                        />
+                        <line
+                          x1={p2x} y1={p2y} x2={h2x} y2={h2y}
+                          stroke="#0284C7"
+                          strokeWidth={sPx(1.1)}
+                          strokeOpacity={0.75}
+                          pointerEvents="none"
+                        />
+                        {/* Visible slim grips */}
                         <circle
-                          cx={p1x}
-                          cy={p1y}
-                          r={handleR}
+                          cx={h1x} cy={h1y} r={gripR}
                           fill="#FFFFFF"
                           stroke="#0284C7"
-                          strokeWidth={Math.max(0.25, vb.w * 0.0035)}
+                          strokeWidth={sPx(1.6)}
+                          pointerEvents="none"
+                        />
+                        <circle cx={h1x} cy={h1y} r={sPx(1.2)} fill="#0284C7" pointerEvents="none" />
+                        <circle
+                          cx={h2x} cy={h2y} r={gripR}
+                          fill="#FFFFFF"
+                          stroke="#0284C7"
+                          strokeWidth={sPx(1.6)}
+                          pointerEvents="none"
+                        />
+                        <circle cx={h2x} cy={h2y} r={sPx(1.2)} fill="#0284C7" pointerEvents="none" />
+                        {/* Generous invisible hit targets */}
+                        <circle
+                          cx={h1x} cy={h1y} r={sPx(10)}
+                          fill="transparent"
                           className="cursor-ew-resize"
                           onPointerDown={(e) => {
                             if (e.button !== 0) return;
@@ -2598,12 +2750,8 @@ export function PlanCanvas({
                           }}
                         />
                         <circle
-                          cx={p2x}
-                          cy={p2y}
-                          r={handleR}
-                          fill="#FFFFFF"
-                          stroke="#0284C7"
-                          strokeWidth={Math.max(0.25, vb.w * 0.0035)}
+                          cx={h2x} cy={h2y} r={sPx(10)}
+                          fill="transparent"
                           className="cursor-ew-resize"
                           onPointerDown={(e) => {
                             if (e.button !== 0) return;
