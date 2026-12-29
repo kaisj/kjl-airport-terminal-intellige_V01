@@ -592,3 +592,60 @@ export function createManualOpening(project: AirportProject, input: ManualOpenin
     updatedAt: now,
   };
 }
+
+/**
+ * Projects a dragged position onto the closest point of the opening's shared
+ * boundary between zoneA and zoneB (or zoneA's outline when zoneB is null).
+ */
+export function snapOpeningToSharedBoundary(
+  opening: Pick<Opening, 'zoneAId' | 'zoneBId' | 'levelId' | 'position' | 'angleRad'>,
+  targetWcs: Point2D,
+  project: AirportProject,
+  topoReport?: TopoCoverageReport
+): { position: Point2D; angleRad: number; distanceM: number } {
+  let segments: Array<[Point2D, Point2D]> = [];
+
+  if (opening.zoneBId && topoReport) {
+    const pair = pairKey(opening.zoneAId, opening.zoneBId);
+    const match = topoReport.sharedBoundaries.find(
+      (b) => b.levelId === opening.levelId && pairKey(b.zoneAId, b.zoneBId) === pair
+    );
+    if (match) segments = match.segments;
+  }
+
+  if (segments.length === 0) {
+    const geomById = new Map(project.geometries.map((g) => [g.id, g]));
+    const factorByDrawing = new Map(project.drawings.map((d) => [d.id, d.unitToMetersFactor]));
+    const zoneA = project.zones.find((z) => z.id === opening.zoneAId);
+    const ringsA = zoneA ? buildZoneRings(zoneA, geomById, factorByDrawing) : [];
+    if (opening.zoneBId) {
+      const zoneB = project.zones.find((z) => z.id === opening.zoneBId);
+      const ringsB = zoneB ? buildZoneRings(zoneB, geomById, factorByDrawing) : [];
+      segments = ringsSharedBoundary(ringsA, ringsB).segments;
+    } else {
+      for (const ring of ringsA) {
+        for (let i = 0; i < ring.points.length; i++) {
+          const p1 = ring.points[i];
+          const p2 = ring.points[(i + 1) % ring.points.length];
+          if (Math.hypot(p2.x - p1.x, p2.y - p1.y) > 1e-6) segments.push([p1, p2]);
+        }
+      }
+    }
+  }
+
+  let best: { position: Point2D; angleRad: number; distanceM: number } | null = null;
+  for (const [s1, s2] of segments) {
+    const pt = closestPointOnSegment(targetWcs, s1, s2);
+    const dist = Math.hypot(targetWcs.x - pt.x, targetWcs.y - pt.y);
+    if (!best || dist < best.distanceM) {
+      best = {
+        position: pt,
+        angleRad: Math.atan2(s2.y - s1.y, s2.x - s1.x),
+        distanceM: dist,
+      };
+    }
+  }
+
+  return best ?? { position: opening.position, angleRad: opening.angleRad ?? 0, distanceM: 0 };
+}
+

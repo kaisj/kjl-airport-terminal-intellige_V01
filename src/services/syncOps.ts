@@ -99,6 +99,7 @@ export async function scanSyncOps(options: SyncOpsCallOptions = {}): Promise<Syn
     closed: e.closed === true,
     vertexCount: typeof e.vertexCount === 'number' ? e.vertexCount : 0,
     colorIndex: typeof e.colorIndex === 'number' ? e.colorIndex : 256,
+    entityKind: e.entityKind === 'OPENING' ? 'OPENING' : e.entityKind === 'ZONE' ? 'ZONE' : undefined,
   }));
   return { ok: true, entities };
 }

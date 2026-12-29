@@ -75,11 +75,13 @@ import {
 import {
   autoNameZonesFromGeometries,
   bulkUpdateZones,
+  resolveTopoSlivers,
   splitZoneWithLine,
   splitZoneWithPolyline,
   type BulkZonePatch,
   type CadTextRecord,
 } from './engines/zoneAuditEngine';
+import { applyIncrementalDiff, type IncrementalDiffReport } from './engines/incrementalImportEngine';
 import { createManualOpening, detectOpenings, findStoredOpeningNear, registerDetectedOpenings, type ManualOpeningInput } from './engines/openingEngine';
 import type { Opening } from './schema/types';
 import { DxfImportWizardModal } from './components/DxfImportWizardModal';
@@ -695,6 +697,57 @@ export default function App() {
       ...prev,
       openings: (prev.openings ?? []).map((op) => (op.id === id ? { ...op, ...patch, updatedAt: new Date().toISOString() } : op)),
     }));
+  };
+
+  const handleMoveOpening = (openingId: string, position: Point2D, angleRad: number) => {
+    commitProject((prev) => ({
+      ...prev,
+      openings: (prev.openings ?? []).map((op) =>
+        op.id === openingId ? { ...op, position, angleRad, updatedAt: new Date().toISOString() } : op
+      ),
+    }));
+    showToast(
+      ui.language === 'fr'
+        ? 'Ouverture repositionnée sur la frontière (Ctrl+Z pour annuler).'
+        : 'Opening repositioned along boundary (Ctrl+Z to undo).',
+      'info'
+    );
+  };
+
+  const handleFixSlivers = (levelId?: string) => {
+    const res = resolveTopoSlivers(projectRef.current, { levelId, onlyFlaggedSlivers: true });
+    if (res.resolvedCount === 0) {
+      showToast(
+        ui.language === 'fr'
+          ? 'Aucun micro-recouvrement (sliver) corrigé automatiquement.'
+          : 'No micro-overlaps (slivers) needed automatic repair.',
+        'info'
+      );
+      return;
+    }
+    commitProject((prev) => ({
+      ...prev,
+      zones: res.nextZones,
+      geometries: res.nextGeometries,
+      updatedAt: new Date().toISOString(),
+    }));
+    showToast(
+      ui.language === 'fr'
+        ? `${res.resolvedCount} micro-recouvrement(s) corrigé(s) (−${res.reducedOverlapM2.toFixed(2)} m²). Ctrl+Z pour annuler.`
+        : `${res.resolvedCount} sliver(s) fixed (−${res.reducedOverlapM2.toFixed(2)} m²). Ctrl+Z to undo.`,
+      'success'
+    );
+  };
+
+  const handleApplyIncrementalDiff = (report: IncrementalDiffReport, selectedIds: Set<string>) => {
+    const res = applyIncrementalDiff(projectRef.current, report, selectedIds);
+    commitProject(() => res.nextProject);
+    showToast(
+      ui.language === 'fr'
+        ? `Diff DXF appliqué : ${res.updatedCount} mise(s) à jour, ${res.addedCount} ajout(s), ${res.removedCount} retrait(s). Ctrl+Z pour annuler.`
+        : `DXF diff applied: ${res.updatedCount} updated, ${res.addedCount} added, ${res.removedCount} removed. Ctrl+Z to undo.`,
+      'success'
+    );
   };
 
   const handleDeleteOpening = (id: string) => {
@@ -1901,6 +1954,7 @@ export default function App() {
               onSelectMany={handleSelectManyTargets}
               mouseMoveEnabled={ui.mouseMoveEnabled}
               onCreateOpening={handleCreateOpening}
+              onMoveOpening={handleMoveOpening}
               snapSettings={ui.snap}
               onChangeSnapSettings={(next) => setUi((u) => ({ ...u, snap: next }))}
               onJumpToLevel={setActiveLevelId}
@@ -1975,6 +2029,7 @@ export default function App() {
               onFocusSession={handleFocusBridgeSession}
               onLaunchVersion={handleLaunchBridgeVersion}
               onSimulateCadToApp={handleSimulateCadToApp}
+              onApplyIncrementalDiff={handleApplyIncrementalDiff}
               lang={ui.language}
             />
           )}
@@ -2085,6 +2140,7 @@ export default function App() {
         }}
         onDeleteZones={handleDeleteZones}
         onAutoNameZones={handleAutoNameZones}
+        onFixSlivers={handleFixSlivers}
       />
 
       <ProjectManagerModal

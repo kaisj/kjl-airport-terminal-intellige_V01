@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Accessibility,
   ArrowUpDown,
   Check,
   ChevronDown,
@@ -81,7 +82,15 @@ import {
   type EditableZoneContour,
 } from '../engines/zoneEditor';
 import { analyzeTopoCoverage, closestPointOnSegment } from '../engines/topoTwinEngine';
-import { detectOpenings, openingCandidateMatchesStored, type ManualOpeningInput } from '../engines/openingEngine';
+import {
+  detectOpenings,
+  openingCandidateMatchesStored,
+  snapOpeningToSharedBoundary,
+  type ManualOpeningInput,
+} from '../engines/openingEngine';
+import { findPmrPath, PMR_EXTERIOR } from '../engines/pmrGraphEngine';
+import { evaluateHourlyPulse } from '../engines/pulseTimelineEngine';
+import { PmrPathPanel } from './canvas/PmrPathPanel';
 import { applyScenarioOverrides } from '../engines/scenarioEngine';
 import { analyzePassengerFlows } from '../engines/passengerFlowEngine';
 import { analyzeBhsSystem } from '../engines/bhsEngine';
@@ -219,6 +228,8 @@ interface PlanCanvasProps {
   showSelectedZoneRestrictions?: boolean;
   /** TopoTwin : création manuelle d'une ouverture au clic sur une frontière partagée. */
   onCreateOpening?: (input: ManualOpeningInput) => void;
+  /** TopoTwin : déplacement d'une ouverture enregistré (aimanté à la frontière partagée). */
+  onMoveOpening?: (openingId: string, position: Point2D, angleRad: number) => void;
   onMoveZone?: (zoneId: string, dx: number, dy: number) => void;
   onMoveNode?: (nodeId: string, pos: Point2D) => void;
   /** Case « Déplacer zones » (barre supérieure) : false = positions verrouillées, le glisser ne déplace plus rien. */
@@ -289,7 +300,7 @@ export function PlanCanvas({
   canUndo = false, canRedo = false, onUndo, onRedo,
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
   timelineMaxSec = 60, showTimelineBar, domainFilter = 'ALL', badgeTierFilter = 'ALL', showSelectedZoneRestrictions = true,
-  onMoveZone, onMoveNode, mouseMoveEnabled = true, onCreateOpening,
+  onMoveZone, onMoveNode, mouseMoveEnabled = true, onCreateOpening, onMoveOpening,
   snapSettings: snapSettingsProp, onChangeSnapSettings,
   onReplaceZoneGeometry, onMoveFlowLinePoint, onRemoveFlowLinePoint,
 }: PlanCanvasProps) {
@@ -376,6 +387,34 @@ export function PlanCanvas({
     dy: number;
   } | null>(null);
   const dragEntityMovedRef = useRef(false);
+
+  // Drag-and-drop d'une ouverture (porte/sas) aimanté à sa frontière partagée.
+  const [openingDrag, setOpeningDrag] = useState<{
+    id: string;
+    position: Point2D;
+    angleRad: number;
+  } | null>(null);
+  const openingDragMovedRef = useRef(false);
+
+  // Parcours PMR / évacuation interactif sur le plan.
+  const [pmrPanelOpen, setPmrPanelOpen] = useState(false);
+  const [pmrFromZoneId, setPmrFromZoneId] = useState('');
+  const [pmrToZoneId, setPmrToZoneId] = useState<string>(PMR_EXTERIOR);
+  const [pmrMinWidthM, setPmrMinWidthM] = useState(0.9);
+  const [pmrPickTarget, setPmrPickTarget] = useState<'from' | 'to' | null>(null);
+  const pmrPathResult = useMemo(() => {
+    if (!pmrPanelOpen || !pmrFromZoneId || !pmrToZoneId) return null;
+    return findPmrPath(project, pmrFromZoneId, pmrToZoneId, { minWidthM: pmrMinWidthM });
+  }, [pmrPanelOpen, project, pmrFromZoneId, pmrToZoneId, pmrMinWidthM]);
+
+  // Pulse horaire 24h (demande dynamique par tranche horaire).
+  const [pulseEnabled, setPulseEnabled] = useState(false);
+  const [pulseHour, setPulseHour] = useState(8.5);
+  const pulseState = useMemo(() => evaluateHourlyPulse(pulseHour), [pulseHour]);
+  const pulseEnabledRef = useRef(pulseEnabled);
+  pulseEnabledRef.current = pulseEnabled;
+  const pulseStateRef = useRef(pulseState);
+  pulseStateRef.current = pulseState;
 
   // Cyclage de sélection (Tab) : pile des objets superposés au dernier point
   // cliqué/survolé, du premier plan vers l'arrière-plan (voir selectionPick).
@@ -1102,11 +1141,12 @@ export function PlanCanvas({
       const dt = Math.min(0.1, (ts - lastTs) / 1000);
       lastTs = ts;
       const gSpeed = animSpeedRef.current;
+      const pMult = pulseEnabledRef.current ? pulseStateRef.current.multipliers : null;
       animTimeRef.current = (animTimeRef.current + dt * gSpeed) % timelineMaxSec;
-      phaseByKindRef.current.PASSENGER += dt * gSpeed * paxSpeedRef.current;
-      phaseByKindRef.current.BAGGAGE += dt * gSpeed * baggageSpeedRef.current;
-      phaseByKindRef.current.VEHICLE += dt * gSpeed * vehicleSpeedRef.current;
-      phaseByKindRef.current.PMR += dt * gSpeed * pmrSpeedRef.current;
+      phaseByKindRef.current.PASSENGER += dt * gSpeed * paxSpeedRef.current * (pMult ? pMult.PASSENGER : 1);
+      phaseByKindRef.current.BAGGAGE += dt * gSpeed * baggageSpeedRef.current * (pMult ? pMult.BAGGAGE : 1);
+      phaseByKindRef.current.VEHICLE += dt * gSpeed * vehicleSpeedRef.current * (pMult ? pMult.VEHICLE : 1);
+      phaseByKindRef.current.PMR += dt * gSpeed * pmrSpeedRef.current * (pMult ? pMult.PMR : 1);
       renderParticlesToDom(animTimeRef.current);
       if (++uiTick % 8 === 0) setTimelineSec(animTimeRef.current);
       raf = requestAnimationFrame(step);
@@ -1570,6 +1610,17 @@ export function PlanCanvas({
         setSnapState({ point: rawPt, kind: 'NONE' });
         setCursorWcs(rawPt);
       }
+      if (openingDrag) {
+        const op = (project.openings ?? []).find((o) => o.id === openingDrag.id);
+        if (op) {
+          const snapped = snapOpeningToSharedBoundary(op, rawPt, project, topoReport ?? undefined);
+          if (Math.hypot(snapped.position.x - op.position.x, snapped.position.y - op.position.y) > 0.05) {
+            openingDragMovedRef.current = true;
+          }
+          setOpeningDrag({ id: op.id, position: snapped.position, angleRad: snapped.angleRad });
+        }
+        return;
+      }
       if (dragEntity) {
         let nx = rawPt.x - dragEntity.startWcs.x;
         let ny = rawPt.y - dragEntity.startWcs.y;
@@ -1675,6 +1726,21 @@ export function PlanCanvas({
           onSelect(null);
           setPickStack(null);
         }
+      }
+      return;
+    }
+    if (openingDrag) {
+      const done = openingDrag;
+      setOpeningDrag(null);
+      if (openingDragMovedRef.current && onMoveOpening) {
+        onMoveOpening(
+          done.id,
+          { x: Number(done.position.x.toFixed(3)), y: Number(done.position.y.toFixed(3)) },
+          Number(done.angleRad.toFixed(4))
+        );
+      }
+      if (openingDragMovedRef.current) {
+        setTimeout(() => { openingDragMovedRef.current = false; }, 0);
       }
       return;
     }
@@ -1959,6 +2025,17 @@ export function PlanCanvas({
                     });
                   }}
                   onClick={(e) => {
+                    if (pmrPanelOpen && pmrPickTarget) {
+                      e.stopPropagation();
+                      if (pmrPickTarget === 'from') {
+                        setPmrFromZoneId(z.id);
+                        setPmrPickTarget('to');
+                      } else {
+                        setPmrToZoneId(z.id);
+                        setPmrPickTarget(null);
+                      }
+                      return;
+                    }
                     if (tool !== 'select') return;
                     e.stopPropagation();
                     if (dragEntityMovedRef.current) return;
@@ -2140,49 +2217,58 @@ export function PlanCanvas({
             {(project.openings ?? [])
               .filter((op) => op.levelId === activeLevelId)
               .map((op: Opening) => {
-                const angle = op.angleRad ?? 0;
+                const liveOp = openingDrag && openingDrag.id === op.id ? openingDrag : null;
+                const pos = liveOp ? liveOp.position : op.position;
+                const angle = liveOp ? liveOp.angleRad : (op.angleRad ?? 0);
                 const half = Math.max(0.3, (op.widthMeters?.value ?? 1.2) / 2);
                 const dx = Math.cos(angle) * half;
                 const dy = Math.sin(angle) * half;
                 const tick = Math.max(0.7, vb.w * 0.008);
                 const px = -Math.sin(angle) * tick;
                 const py = Math.cos(angle) * tick;
-                const isSelOp = selectedIds.has(`OPENING:${op.id}`);
+                const isSelOp = selectedIds.has(`OPENING:${op.id}`) || !!liveOp;
                 return (
                   <g
                     key={`topo-opening-${op.id}`}
-                    className="cursor-pointer"
+                    className={onMoveOpening ? (liveOp ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-pointer'}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 || !onMoveOpening) return;
+                      e.stopPropagation();
+                      openingDragMovedRef.current = false;
+                      setOpeningDrag({ id: op.id, position: op.position, angleRad: op.angleRad ?? 0 });
+                    }}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (openingDragMovedRef.current) return;
                       onSelect({ kind: 'OPENING', id: op.id });
                     }}
                   >
                     <line
-                      x1={op.position.x - dx} y1={-(op.position.y - dy)}
-                      x2={op.position.x + dx} y2={-(op.position.y + dy)}
+                      x1={pos.x - dx} y1={-(pos.y - dy)}
+                      x2={pos.x + dx} y2={-(pos.y + dy)}
                       stroke="transparent"
                       strokeWidth={Math.max(1.4, vb.w * 0.02)}
                       pointerEvents="stroke"
                     />
                     <line
-                      x1={op.position.x - dx} y1={-(op.position.y - dy)}
-                      x2={op.position.x + dx} y2={-(op.position.y + dy)}
+                      x1={pos.x - dx} y1={-(pos.y - dy)}
+                      x2={pos.x + dx} y2={-(pos.y + dy)}
                       stroke={isSelOp ? '#0284C7' : op.kind === 'SECURITY_CHECKPOINT' || op.kind === 'AIRLOCK_SAS' ? '#B91C1C' : '#0F766E'}
                       strokeWidth={Math.max(0.55, vb.w * 0.0075)}
                       strokeLinecap="round"
                       pointerEvents="none"
                     />
                     <line
-                      x1={op.position.x - dx - px / 2} y1={-(op.position.y - dy - py / 2)}
-                      x2={op.position.x - dx + px / 2} y2={-(op.position.y - dy + py / 2)}
+                      x1={pos.x - dx - px / 2} y1={-(pos.y - dy - py / 2)}
+                      x2={pos.x - dx + px / 2} y2={-(pos.y - dy + py / 2)}
                       stroke={isSelOp ? '#0284C7' : '#0F766E'}
                       strokeWidth={Math.max(0.4, vb.w * 0.005)}
                       strokeLinecap="round"
                       pointerEvents="none"
                     />
                     <line
-                      x1={op.position.x + dx - px / 2} y1={-(op.position.y + dy - py / 2)}
-                      x2={op.position.x + dx + px / 2} y2={-(op.position.y + dy + py / 2)}
+                      x1={pos.x + dx - px / 2} y1={-(pos.y + dy - py / 2)}
+                      x2={pos.x + dx + px / 2} y2={-(pos.y + dy + py / 2)}
                       stroke={isSelOp ? '#0284C7' : '#0F766E'}
                       strokeWidth={Math.max(0.4, vb.w * 0.005)}
                       strokeLinecap="round"
@@ -2244,6 +2330,54 @@ export function PlanCanvas({
               )}
           </g>
         )}
+
+        {/* Parcours PMR / évacuation calculé */}
+        {pmrPanelOpen && pmrPathResult && (() => {
+          const pts: Point2D[] = [];
+          const opById = new Map((project.openings ?? []).map((o) => [o.id, o]));
+          const zById = new Map(project.zones.map((z) => [z.id, z]));
+          const zCenter = (zid: string): Point2D | null => {
+            const z = zById.get(zid);
+            if (!z) return null;
+            const g = z.geometryRefs.map((r) => geomById.get(r)).find(Boolean);
+            return g ? g.centroid : null;
+          };
+          for (let i = 0; i < pmrPathResult.zonePath.length; i++) {
+            const zid = pmrPathResult.zonePath[i];
+            if (zid !== PMR_EXTERIOR) {
+              const c = zCenter(zid);
+              if (c) pts.push(c);
+            }
+            const opId = pmrPathResult.openingIds[i];
+            const op = opId ? opById.get(opId) : undefined;
+            if (op) pts.push(op.position);
+          }
+          if (pts.length < 2) return null;
+          return (
+            <g pointerEvents="none">
+              <polyline
+                points={pts.map((p) => `${p.x},${-p.y}`).join(' ')}
+                fill="none"
+                stroke="#7C3AED"
+                strokeWidth={Math.max(0.65, vb.w * 0.008)}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray={`${Math.max(1.2, vb.w * 0.014)} ${Math.max(0.7, vb.w * 0.008)}`}
+              />
+              {pts.map((p, idx) => (
+                <circle
+                  key={`pmr-wp-${idx}`}
+                  cx={p.x}
+                  cy={-p.y}
+                  r={Math.max(0.85, vb.w * 0.008)}
+                  fill={idx === 0 ? '#10B981' : idx === pts.length - 1 ? '#7C3AED' : '#FFFFFF'}
+                  stroke="#7C3AED"
+                  strokeWidth={Math.max(0.3, vb.w * 0.0035)}
+                />
+              ))}
+            </g>
+          );
+        })()}
 
         {/* BHS Conveyor Links */}
         {visibility.bhs && (
@@ -3179,6 +3313,27 @@ export function PlanCanvas({
 
         <button
           type="button"
+          title={lang === 'fr' ? 'Calculer un parcours PMR / évacuation entre zones' : 'Compute PMR / evacuation path between zones'}
+          onClick={() => {
+            setPmrPanelOpen((prev) => {
+              const next = !prev;
+              if (next && symbology !== 'TOPO_COVERAGE') onChangeSymbology('TOPO_COVERAGE');
+              setPmrPickTarget(next && !pmrFromZoneId ? 'from' : null);
+              return next;
+            });
+          }}
+          className={`inline-flex items-center gap-1 px-1.5 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+            pmrPanelOpen
+              ? 'bg-violet-600 text-white shadow-sm ring-2 ring-violet-400/50'
+              : 'studio-ink-2 hover:bg-violet-500/10 hover:text-violet-600'
+          }`}
+        >
+          <Accessibility className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline text-[10.5px] font-semibold leading-none">PMR</span>
+        </button>
+
+        <button
+          type="button"
           title={lang === 'fr' ? 'Zone de sécurité restreinte (vérif. auto accès Airside)' : 'Restricted Security Zone (auto Airside check)'}
           onClick={() => {
             if (tool === 'draw-security-zone') {
@@ -3530,7 +3685,35 @@ export function PlanCanvas({
         </div>
       )}
 
-      {/* Floating Real-Time Flow Speed Panel (Passagers / Bagages / Véhicules / PMR) */}
+      {/* Floating PMR / Evacuation Path Panel */}
+      {pmrPanelOpen && (
+        <PmrPathPanel
+          lang={lang}
+          project={project}
+          activeLevelId={activeLevelId}
+          fromZoneId={pmrFromZoneId}
+          toZoneId={pmrToZoneId}
+          minWidthM={pmrMinWidthM}
+          result={pmrPathResult}
+          pickTarget={pmrPickTarget}
+          onChangeFrom={setPmrFromZoneId}
+          onChangeTo={setPmrToZoneId}
+          onChangeMinWidth={setPmrMinWidthM}
+          onSetPickTarget={setPmrPickTarget}
+          onClear={() => {
+            setPmrFromZoneId('');
+            setPmrToZoneId(PMR_EXTERIOR);
+            setPmrMinWidthM(0.9);
+            setPmrPickTarget('from');
+          }}
+          onClose={() => {
+            setPmrPanelOpen(false);
+            setPmrPickTarget(null);
+          }}
+        />
+      )}
+
+      {/* Floating Real-Time Flow Speed Panel (Passagers / Bagages / Véhicules / PMR + Pulse 24h) */}
       {showTimelineBar && speedPanelOpen && (
         <FlowSpeedPanel
           lang={lang}
@@ -3546,12 +3729,17 @@ export function PlanCanvas({
           onChangeVehicleSpeed={(v) => onChangeVehicleSpeed?.(v)}
           pmrSpeed={pmrSpeed}
           onChangePmrSpeed={(v) => onChangePmrSpeed?.(v)}
+          pulseEnabled={pulseEnabled}
+          onTogglePulse={setPulseEnabled}
+          pulseHour={pulseHour}
+          onChangePulseHour={setPulseHour}
           onResetAll={() => {
             onChangeAnimSpeed(1);
             onChangePaxSpeed?.(1);
             onChangeBaggageSpeed?.(1);
             onChangeVehicleSpeed?.(1);
             onChangePmrSpeed?.(1);
+            setPulseEnabled(false);
           }}
           onClose={() => setSpeedPanelOpen(false)}
         />
@@ -3601,6 +3789,19 @@ export function PlanCanvas({
             className="w-28 sm:w-44 accent-sky-600 cursor-pointer"
           />
           <span className="font-mono text-[10px] studio-ink-muted w-9 text-right tabular-nums">{timelineSec.toFixed(0)}s</span>
+          {pulseEnabled && (
+            <span
+              className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold border whitespace-nowrap ${
+                pulseState.level === 'CRITIQUE'
+                  ? 'bg-rose-500/15 border-rose-500/35 text-rose-600 dark:text-rose-300'
+                  : pulseState.level === 'SOUTENU'
+                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300'
+                    : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {pulseState.label} · {pulseState.loadPct}%
+            </span>
+          )}
           <div className="inline-flex items-center gap-1 text-[10px] font-mono studio-ink-2 border-l studio-border pl-2">
             <FastForward className="w-3 h-3 studio-ink-muted" />
             <select value={animSpeed} onChange={(e) => onChangeAnimSpeed(Number(e.target.value))} className="bg-transparent focus:outline-none cursor-pointer">

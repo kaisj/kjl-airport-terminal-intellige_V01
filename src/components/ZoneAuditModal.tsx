@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { AirportProject, AppLanguage } from '../schema/types';
 import { auditZones } from '../engines/zoneAuditEngine';
+import { analyzeTopoCoverage } from '../engines/topoTwinEngine';
 
 interface ZoneAuditModalProps {
   open: boolean;
@@ -23,6 +24,7 @@ interface ZoneAuditModalProps {
   onSelectZones: (ids: string[]) => void;
   onDeleteZones: (ids: string[]) => void;
   onAutoNameZones: (ids?: string[], overwriteVerified?: boolean) => void;
+  onFixSlivers?: (levelId?: string) => void;
 }
 
 export function ZoneAuditModal({
@@ -34,6 +36,7 @@ export function ZoneAuditModal({
   onSelectZones,
   onDeleteZones,
   onAutoNameZones,
+  onFixSlivers,
 }: ZoneAuditModalProps) {
   const fr = lang === 'fr';
   const [scope, setScope] = useState<'level' | 'all'>('level');
@@ -47,6 +50,15 @@ export function ZoneAuditModal({
       levelId: scope === 'level' ? activeLevelId : undefined,
     });
   }, [open, project.zones, project.geometries, project.layers, minAreaM2, scope, activeLevelId]);
+
+  const sliverInfo = useMemo(() => {
+    if (!open) return null;
+    const topo = analyzeTopoCoverage(project, scope === 'level' ? { levelId: activeLevelId } : undefined);
+    const slivers = topo.overlaps.filter((ov) => ov.isSliver);
+    const zoneIds = [...new Set(slivers.flatMap((s) => [s.zoneAId, s.zoneBId]))];
+    const totalM2 = slivers.reduce((acc, s) => acc + s.overlapM2, 0);
+    return { count: slivers.length, totalM2, zoneIds };
+  }, [open, project, scope, activeLevelId]);
 
   if (!open || !report) return null;
 
@@ -280,6 +292,45 @@ export function ZoneAuditModal({
               </button>
             </div>
           </div>
+
+          {/* TopoTwin sliver auto-fix bar */}
+          {sliverInfo && onFixSlivers && (
+            <div className="p-3.5 rounded-xl border studio-border studio-surface-alt flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold studio-ink flex items-center gap-2">
+                  <Sparkles className={`w-4 h-4 shrink-0 ${sliverInfo.count > 0 ? 'text-teal-500' : 'text-emerald-500'}`} />
+                  {fr ? 'Micro-recouvrements TopoTwin (slivers)' : 'TopoTwin micro-overlaps (slivers)'}
+                </div>
+                <div className="text-[10.5px] studio-ink-muted mt-0.5">
+                  {sliverInfo.count > 0
+                    ? (fr
+                      ? `${sliverInfo.count} paire(s) détectée(s) · ${sliverInfo.totalM2.toFixed(2)} m² au total — recalage des sommets sans supprimer aucune zone.`
+                      : `${sliverInfo.count} pair(s) detected · ${sliverInfo.totalM2.toFixed(2)} m² total — snaps overlapping vertices with zero zone deletion.`)
+                    : (fr ? 'Aucun micro-recouvrement (sliver) détecté.' : 'No micro-overlaps (slivers) detected.')}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={sliverInfo.count === 0}
+                  onClick={() => { onSelectZones(sliverInfo.zoneIds); onClose(); }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border studio-border text-[11px] font-medium studio-ink hover:bg-slate-500/10 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                >
+                  <MousePointerClick className="w-3.5 h-3.5" />
+                  {fr ? 'Voir' : 'Select'}
+                </button>
+                <button
+                  type="button"
+                  disabled={sliverInfo.count === 0}
+                  onClick={() => onFixSlivers(scope === 'level' ? activeLevelId : undefined)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  {fr ? 'Corriger auto' : 'Auto-fix'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Duplicate group preview */}
           {report.duplicateGroups.length > 0 && (

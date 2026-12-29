@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
-  AlertTriangle, ArrowDown, ArrowUp, Building2, Check, Copy, ExternalLink,
-  FileText, FileUp, FolderKanban, Layers, Loader2, Play, PlugZap, Plus, Radio,
+  AlertTriangle, ArrowDown, ArrowUp, Building2, Check, Copy, Download, ExternalLink,
+  FileText, FileUp, FolderKanban, GitCompareArrows, Layers, Loader2, Play, PlugZap, Plus, Radio,
   RefreshCw, RotateCcw, ShieldCheck, Sparkles, Terminal, Trash2, Upload,
 } from 'lucide-react';
 import {
@@ -29,7 +29,9 @@ import {
 import type { AirportProject, AppLanguage, Level } from '../../schema/types';
 import {
   computeSyncPlan,
+  exportSyncPlanCsv,
   syncPlanOperations,
+  type SyncEntityKind,
   type SyncPlan,
 } from '../../engines/syncOpsEngine';
 import {
@@ -38,6 +40,11 @@ import {
   scanSyncOps,
   type SyncJournalEntry,
 } from '../../services/syncOps';
+import {
+  computeIncrementalDiff,
+  extractIncomingContoursFromDxf,
+  type IncrementalDiffReport,
+} from '../../engines/incrementalImportEngine';
 
 interface PlansManagerViewProps {
   project: AirportProject;
@@ -63,10 +70,12 @@ interface PlansManagerViewProps {
   onFocusSession: (session: LiveCadSession) => void;
   onLaunchVersion: (version: InstalledCadVersion) => void;
   onSimulateCadToApp: () => void;
+  /** Re-import incrémental DXF : applique les entrées validées en une seule étape Ctrl+Z. */
+  onApplyIncrementalDiff?: (report: IncrementalDiffReport, selectedIds: Set<string>) => void;
   lang: AppLanguage;
 }
 
-type StudioTab = 'hub' | 'tester' | 'deploy' | 'levels' | 'syncops';
+type StudioTab = 'hub' | 'tester' | 'deploy' | 'levels' | 'syncops' | 'diff';
 
 export function PlansManagerView({
   project, activeLevelId, onSelectLevel, onAddLevel, onUpdateLevel, onDeleteLevel,
@@ -74,7 +83,7 @@ export function PlansManagerView({
   bridgeSnapshot, wsConnected, latencyMs, scanning, launchingId,
   onScanBridge, onRunSequence, onToggleAutoScan, onToggleSimulation,
   onSwitchSession, onFocusSession, onLaunchVersion, onSimulateCadToApp,
-  lang,
+  onApplyIncrementalDiff, lang,
 }: PlansManagerViewProps) {
   const [tab, setTab] = useState<StudioTab>('hub');
   const [bridgeUrl, setBridgeUrl] = useState(`http://127.0.0.1:${DEFAULT_BRIDGE_PORT}`);
@@ -83,17 +92,32 @@ export function PlansManagerView({
   const [bridgeInfo, setBridgeInfo] = useState<BridgeHealthResponse | null>(null);
   const [probing, setProbing] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
-  // SyncOps — publication gouvernée des zones vers AutoCAD
+  // SyncOps — publication gouvernée des zones & ouvertures vers AutoCAD
   const [syncBusy, setSyncBusy] = useState<'scan' | 'apply' | 'rollback' | null>(null);
   const [syncPlan, setSyncPlan] = useState<SyncPlan | null>(null);
   const [syncJournal, setSyncJournal] = useState<SyncJournalEntry[] | null>(null);
   const [syncConfirmApply, setSyncConfirmApply] = useState(false);
+  const [syncIncludeOpenings, setSyncIncludeOpenings] = useState(true);
+  const [syncKindFilter, setSyncKindFilter] = useState<'ALL' | SyncEntityKind>('ALL');
+  const [syncLog, setSyncLog] = useState<Array<{ time: string; text: string }>>([]);
+  const [syncOfflinePreview, setSyncOfflinePreview] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const [syncErr, setSyncErr] = useState<string | null>(null);
+  // Re-import incrémental DXF (aperçu des différences)
+  const [diffReport, setDiffReport] = useState<IncrementalDiffReport | null>(null);
+  const [diffSelected, setDiffSelected] = useState<Set<string>>(new Set());
+  const [diffUnitScale, setDiffUnitScale] = useState<number>(1);
+  const [diffErr, setDiffErr] = useState<string | null>(null);
+  const [diffMsg, setDiffMsg] = useState<string | null>(null);
 
   const [newCode, setNewCode] = useState('');
   const [newName, setNewName] = useState('');
   const [newElev, setNewElev] = useState('12');
+
+  const appendSyncLog = (text: string) => {
+    const time = new Date().toLocaleTimeString(lang === 'fr' ? 'fr-FR' : 'en-US', { hour12: false });
+    setSyncLog((prev) => [{ time, text }, ...prev].slice(0, 12));
+  };
 
   const handleProbe = async () => {
     setProbing(true);
@@ -119,6 +143,7 @@ export function PlansManagerView({
     setSyncErr(null);
     setSyncMsg(null);
     setSyncConfirmApply(false);
+    setSyncOfflinePreview(false);
     setSyncBusy('scan');
     try {
       const scan = await scanSyncOps({ port: activeSession?.port });
@@ -126,13 +151,14 @@ export function PlansManagerView({
         setSyncErr(scan.error ?? (lang === 'fr' ? 'Scan SyncOps impossible.' : 'SyncOps scan failed.'));
         return;
       }
-      const plan = computeSyncPlan(project, scan.entities);
+      const plan = computeSyncPlan(project, scan.entities, { includeOpenings: syncIncludeOpenings });
       setSyncPlan(plan);
-      setSyncMsg(
+      const msg =
         lang === 'fr'
-          ? `Plan calculé sur ${scan.entities.length} entité(s) déjà publiée(s) : ${plan.counts.create} création(s), ${plan.counts.update} mise(s) à jour, ${plan.counts.retire} retrait(s), ${plan.counts.skip} inchangée(s). Relisez le plan, puis publiez.`
-          : `Plan computed against ${scan.entities.length} already-published entit(ies): ${plan.counts.create} create(s), ${plan.counts.update} update(s), ${plan.counts.retire} retire(s), ${plan.counts.skip} unchanged. Review the plan, then publish.`
-      );
+          ? `Plan calculé sur ${scan.entities.length} entité(s) publiée(s) : ${plan.counts.create} création(s), ${plan.counts.update} mise(s) à jour, ${plan.counts.retire} retrait(s), ${plan.counts.skip} inchangée(s).`
+          : `Plan computed against ${scan.entities.length} published entit(ies): ${plan.counts.create} create(s), ${plan.counts.update} update(s), ${plan.counts.retire} retire(s), ${plan.counts.skip} unchanged.`;
+      setSyncMsg(msg);
+      appendSyncLog(msg);
     } catch (err) {
       setSyncErr((err as Error).message);
     } finally {
@@ -140,8 +166,37 @@ export function PlansManagerView({
     }
   };
 
-  const handleSyncApply = async () => {
+  const handleSyncOfflinePreview = () => {
+    setSyncErr(null);
+    setSyncConfirmApply(false);
+    setSyncOfflinePreview(true);
+    const plan = computeSyncPlan(project, [], { includeOpenings: syncIncludeOpenings });
+    setSyncPlan(plan);
+    const zCount = plan.byKind?.ZONE.create ?? 0;
+    const oCount = plan.byKind?.OPENING.create ?? 0;
+    const msg =
+      lang === 'fr'
+        ? `Aperçu hors-ligne (sans écriture AutoCAD) : ${zCount} zone(s) et ${oCount} ouverture(s) prêtes à publier.`
+        : `Offline preview (no AutoCAD write): ${zCount} zone(s) and ${oCount} opening(s) ready to publish.`;
+    setSyncMsg(msg);
+    appendSyncLog(msg);
+  };
+
+  const handleExportSyncCsv = () => {
     if (!syncPlan) return;
+    const csv = exportSyncPlanCsv(syncPlan, lang);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `syncops-plan-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    appendSyncLog(lang === 'fr' ? 'Export CSV du plan SyncOps téléchargé.' : 'SyncOps plan CSV downloaded.');
+  };
+
+  const handleSyncApply = async () => {
+    if (!syncPlan || syncOfflinePreview) return;
     if (!syncConfirmApply) {
       setSyncConfirmApply(true);
       return;
@@ -159,11 +214,12 @@ export function PlansManagerView({
       setSyncJournal(res.journal);
       setSyncPlan(null);
       setSyncConfirmApply(false);
-      setSyncMsg(
+      const msg =
         lang === 'fr'
-          ? `Publication appliquée dans AutoCAD (${res.journal.length} opération(s), une transaction). Le journal est conservé : vous pouvez annuler exactement cette publication.`
-          : `Published to AutoCAD (${res.journal.length} operation(s), one transaction). The journal is kept: you can roll back exactly this publication.`
-      );
+          ? `Publication appliquée dans AutoCAD (${res.journal.length} opération(s), une transaction). Rollback disponible.`
+          : `Published to AutoCAD (${res.journal.length} operation(s), one transaction). Rollback available.`;
+      setSyncMsg(msg);
+      appendSyncLog(msg);
     } catch (err) {
       setSyncErr((err as Error).message);
       setSyncConfirmApply(false);
@@ -184,18 +240,38 @@ export function PlansManagerView({
         return;
       }
       const failed = res.results.filter((r) => !r.ok);
-      setSyncMsg(
+      const msg =
         failed.length === 0
           ? (lang === 'fr' ? 'Rollback terminé : la publication a été intégralement annulée.' : 'Rollback complete: the publication was fully undone.')
           : (lang === 'fr'
-            ? `Rollback partiel : ${res.results.length - failed.length}/${res.results.length} opéré(s) restauré(s). Détails : ${failed.map((f) => `${f.action} ${f.uuid.slice(0, 8)} (${f.note ?? 'échec'})`).join(' ; ')}`
-            : `Partial rollback: ${res.results.length - failed.length}/${res.results.length} restored. Details: ${failed.map((f) => `${f.action} ${f.uuid.slice(0, 8)} (${f.note ?? 'failed'})`).join('; ')}`)
-      );
+            ? `Rollback partiel : ${res.results.length - failed.length}/${res.results.length} opéré(s) restauré(s).`
+            : `Partial rollback: ${res.results.length - failed.length}/${res.results.length} restored.`);
+      setSyncMsg(msg);
+      appendSyncLog(msg);
       setSyncJournal(null);
     } catch (err) {
       setSyncErr((err as Error).message);
     } finally {
       setSyncBusy(null);
+    }
+  };
+
+  const handleLoadDiffDxf = async (file: File) => {
+    setDiffErr(null);
+    setDiffMsg(null);
+    try {
+      const text = await file.text();
+      const incoming = await extractIncomingContoursFromDxf(text, diffUnitScale);
+      const report = computeIncrementalDiff(project, activeLevelId, incoming, file.name);
+      setDiffReport(report);
+      setDiffSelected(new Set(report.items.filter((it) => it.defaultSelected).map((it) => it.id)));
+      setDiffMsg(
+        lang === 'fr'
+          ? `Diff calculé : ${report.counts.updated} modifiée(s), ${report.counts.added} nouvelle(s), ${report.counts.unchanged} inchangée(s), ${report.counts.removed} absente(s) (conservées par défaut).`
+          : `Diff computed: ${report.counts.updated} updated, ${report.counts.added} added, ${report.counts.unchanged} unchanged, ${report.counts.removed} missing (kept by default).`
+      );
+    } catch (err) {
+      setDiffErr((err as Error).message);
     }
   };
 
@@ -237,6 +313,7 @@ export function PlansManagerView({
     { id: 'deploy', label: lang === 'fr' ? 'Déploiement & Matrice' : 'Deploy & Matrix', icon: <Terminal className="w-3.5 h-3.5" /> },
     { id: 'levels', label: lang === 'fr' ? 'Niveaux & Plans' : 'Levels & Plans', icon: <Layers className="w-3.5 h-3.5" /> },
     { id: 'syncops', label: 'SyncOps', icon: <Upload className="w-3.5 h-3.5" /> },
+    { id: 'diff', label: lang === 'fr' ? 'Diff DXF' : 'DXF Diff', icon: <GitCompareArrows className="w-3.5 h-3.5" /> },
   ];
 
   const deployCommands = [
@@ -665,25 +742,38 @@ export function PlansManagerView({
           </div>
         )}
 
-        {/* TAB 4: Levels & Registered Drawings */}
+        {/* TAB 4: SyncOps (Zones + Ouvertures) */}
         {tab === 'syncops' && (
           <div className="rounded-xl border studio-border studio-surface p-5 space-y-4">
-            <div>
-              <div className="text-sm font-bold studio-ink flex items-center gap-2">
-                <Upload className="w-4 h-4 text-sky-500" />
-                SyncOps — {lang === 'fr' ? 'Publier les zones du projet dans AutoCAD' : 'Publish project zones to AutoCAD'}
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div>
+                <div className="text-sm font-bold studio-ink flex items-center gap-2">
+                  <Upload className="w-4 h-4 text-sky-500" />
+                  SyncOps — {lang === 'fr' ? 'Publier zones & ouvertures dans AutoCAD' : 'Publish zones & openings to AutoCAD'}
+                </div>
+                <p className="text-[11px] studio-ink-muted leading-relaxed mt-1">
+                  {lang === 'fr'
+                    ? 'Publication gouvernée : scan du DWG actif (XDATA KJL_ATI_SYNC), plan de diff par UUID/hash relu par vous, puis transaction AutoCAD atomique avec journal de rollback.'
+                    : 'Governed publication: scan active DWG (XDATA KJL_ATI_SYNC), UUID/hash diff plan for your review, then atomic AutoCAD transaction with rollback journal.'}
+                </p>
               </div>
-              <p className="text-[11px] studio-ink-muted leading-relaxed mt-1">
+              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border studio-border studio-surface-alt text-[11px] font-medium studio-ink cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncIncludeOpenings}
+                  onChange={(e) => setSyncIncludeOpenings(e.target.checked)}
+                  className="accent-sky-600 cursor-pointer"
+                />
                 {lang === 'fr'
-                  ? 'Publication gouvernée en trois temps : scan du DWG actif (seules les entités taguées KJL_ATI_SYNC sont lues), plan de diffusion calculé par UUID/hash et relu par vous, puis application en une seule transaction AutoCAD. Un journal permet d’annuler exactement la publication. Rien n’est écrit sans votre confirmation explicite.'
-                  : 'Governed publication in three steps: scan of the active DWG (only KJL_ATI_SYNC-tagged entities are read), a diff plan computed by UUID/hash for your review, then application in a single AutoCAD transaction. A journal allows rolling back exactly this publication. Nothing is written without your explicit confirmation.'}
-              </p>
+                  ? `Inclure les ouvertures (${(project.openings ?? []).length})`
+                  : `Include openings (${(project.openings ?? []).length})`}
+              </label>
             </div>
 
             {activeSession?.isSimulated && (
               <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{lang === 'fr' ? 'Session Bridge en DEMO SIMULATION : aucun scan/publication réel n’est possible dans ce mode. Ouvrez AutoCAD + le Bridge réel.' : 'Bridge session is in DEMO SIMULATION: no real scan/publish is possible. Open AutoCAD + the real Bridge.'}</span>
+                <span>{lang === 'fr' ? 'Session Bridge en DEMO SIMULATION : utilisez l’aperçu hors-ligne ou démarrez AutoCAD + Bridge réel.' : 'Bridge session is in DEMO SIMULATION: use offline preview or start AutoCAD + real Bridge.'}</span>
               </div>
             )}
             {syncErr && (
@@ -706,9 +796,28 @@ export function PlansManagerView({
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
               >
                 {syncBusy === 'scan' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                {lang === 'fr' ? 'Scanner le DWG actif & calculer le plan' : 'Scan active DWG & compute plan'}
+                {lang === 'fr' ? 'Scanner le DWG actif' : 'Scan active DWG'}
               </button>
-              {syncPlan && (syncPlan.counts.create + syncPlan.counts.update + syncPlan.counts.retire > 0) && (
+              <button
+                type="button"
+                onClick={handleSyncOfflinePreview}
+                disabled={syncBusy !== null}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border studio-border studio-surface studio-ink text-xs font-medium hover:border-sky-500/50 cursor-pointer"
+              >
+                <GitCompareArrows className="w-3.5 h-3.5 text-sky-500" />
+                {lang === 'fr' ? 'Aperçu hors-ligne' : 'Offline preview'}
+              </button>
+              {syncPlan && (
+                <button
+                  type="button"
+                  onClick={handleExportSyncCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border studio-border studio-surface studio-ink text-xs font-medium hover:border-sky-500/50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  CSV
+                </button>
+              )}
+              {syncPlan && !syncOfflinePreview && (syncPlan.counts.create + syncPlan.counts.update + syncPlan.counts.retire > 0) && (
                 <button
                   type="button"
                   onClick={handleSyncApply}
@@ -717,8 +826,8 @@ export function PlansManagerView({
                 >
                   {syncBusy === 'apply' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
                   {syncConfirmApply
-                    ? (lang === 'fr' ? 'Confirmer la publication dans AutoCAD' : 'Confirm publication to AutoCAD')
-                    : (lang === 'fr' ? `Publier (${syncPlan.counts.create + syncPlan.counts.update + syncPlan.counts.retire} opération(s))` : `Publish (${syncPlan.counts.create + syncPlan.counts.update + syncPlan.counts.retire} operation(s))`)}
+                    ? (lang === 'fr' ? 'Confirmer la publication' : 'Confirm publication')
+                    : (lang === 'fr' ? `Publier (${syncPlan.counts.create + syncPlan.counts.update + syncPlan.counts.retire} op.)` : `Publish (${syncPlan.counts.create + syncPlan.counts.update + syncPlan.counts.retire} ops)`)}
                 </button>
               )}
               {syncJournal && syncJournal.length > 0 && (
@@ -729,55 +838,250 @@ export function PlansManagerView({
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-red-500/50 text-red-700 dark:text-red-300 text-xs font-semibold hover:bg-red-500/10 disabled:opacity-40 cursor-pointer"
                 >
                   {syncBusy === 'rollback' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
-                  {lang === 'fr' ? `Annuler la publication (rollback, ${syncJournal.length})` : `Roll back publication (${syncJournal.length})`}
+                  {lang === 'fr' ? `Rollback (${syncJournal.length})` : `Rollback (${syncJournal.length})`}
                 </button>
-              )}
-              {!bridgeConnected && (
-                <span className="text-[11px] studio-ink-muted">{lang === 'fr' ? 'Bridge non connecté : démarrez AutoCAD + STARTDASHBOARD.' : 'Bridge not connected: start AutoCAD + STARTDASHBOARD.'}</span>
               )}
             </div>
 
-            {syncPlan && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-[11px]">
-                  <thead>
-                    <tr className="text-left studio-ink-muted border-b studio-border">
-                      <th className="py-1 pr-3 font-semibold">{lang === 'fr' ? 'Action' : 'Action'}</th>
-                      <th className="py-1 pr-3 font-semibold">{lang === 'fr' ? 'Zone' : 'Zone'}</th>
-                      <th className="py-1 pr-3 font-semibold">{lang === 'fr' ? 'Calque cible' : 'Target layer'}</th>
-                      <th className="py-1 pr-3 font-semibold">Handle</th>
-                      <th className="py-1 font-semibold">{lang === 'fr' ? 'Motif' : 'Reason'}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {syncPlan.items.slice(0, 150).map((item) => (
-                      <tr key={`${item.uuid}-${item.action}`} className="border-b studio-border/60">
-                        <td className="py-1 pr-3">
-                          <span className={`px-1.5 py-0.5 rounded font-semibold ${
-                            item.action === 'create' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : item.action === 'update' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                            : item.action === 'retire' ? 'bg-red-500/15 text-red-700 dark:text-red-300'
-                            : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
-                          }`}>{item.action}</span>
-                        </td>
-                        <td className="py-1 pr-3 font-mono font-semibold">{item.zoneCode}</td>
-                        <td className="py-1 pr-3 font-mono">{item.layer}</td>
-                        <td className="py-1 pr-3 font-mono">{item.existingHandle ?? '—'}</td>
-                        <td className="py-1 studio-ink-2">{lang === 'fr' ? item.reasonFr : item.reasonEn}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {syncPlan.items.length > 150 && (
-                  <p className="text-[11px] studio-ink-muted mt-1">+{syncPlan.items.length - 150} …</p>
-                )}
+            {syncPlan && (() => {
+              const filteredItems = syncPlan.items.filter((it) => syncKindFilter === 'ALL' || (it.entityKind ?? 'ZONE') === syncKindFilter);
+              return (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="inline-flex items-center gap-1 p-0.5 rounded-lg border studio-border studio-surface-alt text-[11px]">
+                      {(['ALL', 'ZONE', 'OPENING'] as const).map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setSyncKindFilter(k)}
+                          className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                            syncKindFilter === k ? 'bg-sky-600 text-white' : 'studio-ink-2 hover:bg-slate-500/10'
+                          }`}
+                        >
+                          {k === 'ALL'
+                            ? (lang === 'fr' ? `Tout (${syncPlan.items.length})` : `All (${syncPlan.items.length})`)
+                            : k === 'ZONE'
+                              ? `Zones (${syncPlan.items.filter((i) => (i.entityKind ?? 'ZONE') === 'ZONE').length})`
+                              : (lang === 'fr'
+                                ? `Ouvertures (${syncPlan.items.filter((i) => i.entityKind === 'OPENING').length})`
+                                : `Openings (${syncPlan.items.filter((i) => i.entityKind === 'OPENING').length})`)}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2 text-[10.5px] font-mono">
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">+{syncPlan.counts.create}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">~{syncPlan.counts.update}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-red-500/15 text-red-700 dark:text-red-300">−{syncPlan.counts.retire}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-500/15 text-slate-600 dark:text-slate-300">={syncPlan.counts.skip}</span>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto max-h-72 overflow-y-auto border studio-border rounded-lg">
+                    <table className="w-full text-[11px]">
+                      <thead className="sticky top-0 studio-surface-alt border-b studio-border">
+                        <tr className="text-left studio-ink-muted">
+                          <th className="py-1.5 px-2 font-semibold">{lang === 'fr' ? 'Type' : 'Type'}</th>
+                          <th className="py-1.5 px-2 font-semibold">Action</th>
+                          <th className="py-1.5 px-2 font-semibold">Code</th>
+                          <th className="py-1.5 px-2 font-semibold">{lang === 'fr' ? 'Calque cible' : 'Target layer'}</th>
+                          <th className="py-1.5 px-2 font-semibold">Handle</th>
+                          <th className="py-1.5 px-2 font-semibold">{lang === 'fr' ? 'Motif' : 'Reason'}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredItems.slice(0, 150).map((item) => (
+                          <tr key={`${item.uuid}-${item.action}`} className="border-b studio-border/60">
+                            <td className="py-1 px-2 font-mono text-[10px]">
+                              <span className={`px-1.5 py-0.5 rounded ${item.entityKind === 'OPENING' ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300' : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'}`}>
+                                {item.entityKind === 'OPENING' ? (lang === 'fr' ? 'OUV' : 'OPN') : 'ZONE'}
+                              </span>
+                            </td>
+                            <td className="py-1 px-2">
+                              <span className={`px-1.5 py-0.5 rounded font-semibold ${
+                                item.action === 'create' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : item.action === 'update' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                : item.action === 'retire' ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                                : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                              }`}>{item.action}</span>
+                            </td>
+                            <td className="py-1 px-2 font-mono font-semibold">{item.zoneCode}</td>
+                            <td className="py-1 px-2 font-mono text-[10px]">{item.layer}</td>
+                            <td className="py-1 px-2 font-mono text-[10px]">{item.existingHandle ?? '—'}</td>
+                            <td className="py-1 px-2 studio-ink-2">{lang === 'fr' ? item.reasonFr : item.reasonEn}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {syncLog.length > 0 && (
+              <div className="rounded-lg border studio-border studio-surface-alt p-3 space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-wider studio-ink-muted">
+                  {lang === 'fr' ? 'Journal des opérations SyncOps' : 'SyncOps action journal'}
+                </div>
+                <div className="space-y-0.5 max-h-28 overflow-y-auto text-[10.5px] font-mono">
+                  {syncLog.map((entry, idx) => (
+                    <div key={`${entry.time}-${idx}`} className="flex items-start gap-2 studio-ink-2">
+                      <span className="studio-ink-muted shrink-0">{entry.time}</span>
+                      <span>{entry.text}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
+
             <p className="text-[10px] studio-ink-muted leading-relaxed">
               {lang === 'fr'
-                ? 'Périmètre MVP : anneau extérieur des zones uniquement (trous ignorés, arcs aplatis), calques KJL_ZONE_<CODE> créés si absents, entités taguées par XDATA (regapp KJL_ATI_SYNC). Les zones sans contour exploitable sont ignorées (skip) et signalées dans le plan.'
-                : 'MVP scope: zone outer rings only (holes ignored, arcs flattened), KJL_ZONE_<CODE> layers auto-created, entities tagged via XDATA (regapp KJL_ATI_SYNC). Zones without usable outlines are skipped and flagged in the plan.'}
+                ? 'Zones : calques KJL_ZONE_<CODE>, polylignes fermées. Ouvertures : calques KJL_OPENING_<TYPE>, segments WCS portant largeur, direction et état dans les métadonnées XDATA KJL_ATI_SYNC.'
+                : 'Zones: KJL_ZONE_<CODE> closed polylines. Openings: KJL_OPENING_<TYPE> WCS segments carrying width, direction, and state in XDATA KJL_ATI_SYNC metadata.'}
             </p>
+          </div>
+        )}
+
+        {/* TAB 5: Re-import incrémental DXF (aperçu des différences) */}
+        {tab === 'diff' && (
+          <div className="rounded-xl border studio-border studio-surface p-5 space-y-4">
+            <div>
+              <div className="text-sm font-bold studio-ink flex items-center gap-2">
+                <GitCompareArrows className="w-4 h-4 text-indigo-500" />
+                {lang === 'fr' ? 'Re-import incrémental DXF (aperçu des différences)' : 'Incremental DXF Re-import (Diff preview)'}
+              </div>
+              <p className="text-[11px] studio-ink-muted leading-relaxed mt-1">
+                {lang === 'fr'
+                  ? 'Chargez une révision .dxf pour comparer ses contours avec le niveau actif. Les codes, noms, catégories, lots et ouvertures existants sont préservés ; rien n’est supprimé sans votre accord explicite (1 étape Ctrl+Z).'
+                  : 'Load a .dxf revision to compare outlines against the active level. Existing codes, names, categories, lots, and openings are preserved; nothing is deleted without explicit selection (1 Ctrl+Z step).'}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3 flex-wrap">
+              <label className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer">
+                <FileUp className="w-3.5 h-3.5" />
+                {lang === 'fr' ? 'Choisir une révision .dxf' : 'Choose .dxf revision'}
+                <input
+                  type="file"
+                  accept=".dxf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleLoadDiffDxf(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] studio-ink-2">
+                <span>{lang === 'fr' ? 'Échelle → m :' : 'Scale → m:'}</span>
+                <select
+                  value={diffUnitScale}
+                  onChange={(e) => setDiffUnitScale(Number(e.target.value))}
+                  className="studio-input px-2 py-1 text-[11px] font-mono"
+                >
+                  <option value={1}>1 (m)</option>
+                  <option value={0.01}>0.01 (cm)</option>
+                  <option value={0.001}>0.001 (mm)</option>
+                </select>
+              </label>
+            </div>
+
+            {diffErr && (
+              <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400">
+                {diffErr}
+              </div>
+            )}
+            {diffMsg && (
+              <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                {diffMsg}
+              </div>
+            )}
+
+            {diffReport && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 text-[10.5px] font-mono">
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                      ~{diffReport.counts.updated} {lang === 'fr' ? 'modifiées' : 'updated'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                      +{diffReport.counts.added} {lang === 'fr' ? 'ajoutées' : 'added'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-500/15 text-slate-600 dark:text-slate-300">
+                      ={diffReport.counts.unchanged} {lang === 'fr' ? 'inchangées' : 'unchanged'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                      −{diffReport.counts.removed} {lang === 'fr' ? 'absentes' : 'missing'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={diffSelected.size === 0 || !onApplyIncrementalDiff}
+                    onClick={() => {
+                      if (!onApplyIncrementalDiff) return;
+                      onApplyIncrementalDiff(diffReport, diffSelected);
+                      setDiffReport(null);
+                      setDiffSelected(new Set());
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {lang === 'fr' ? `Appliquer la sélection (${diffSelected.size})` : `Apply selected (${diffSelected.size})`}
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto max-h-72 overflow-y-auto border studio-border rounded-lg">
+                  <table className="w-full text-[11px]">
+                    <thead className="sticky top-0 studio-surface-alt border-b studio-border">
+                      <tr className="text-left studio-ink-muted">
+                        <th className="py-1.5 px-2 w-8"></th>
+                        <th className="py-1.5 px-2 font-semibold">{lang === 'fr' ? 'Statut' : 'Status'}</th>
+                        <th className="py-1.5 px-2 font-semibold">{lang === 'fr' ? 'Zone / Calque' : 'Zone / Layer'}</th>
+                        <th className="py-1.5 px-2 font-semibold text-right">{lang === 'fr' ? 'Surface' : 'Area'}</th>
+                        <th className="py-1.5 px-2 font-semibold">{lang === 'fr' ? 'Détail' : 'Detail'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {diffReport.items.slice(0, 200).map((it) => {
+                        const checked = diffSelected.has(it.id);
+                        const disabled = it.status === 'unchanged';
+                        return (
+                          <tr key={it.id} className="border-b studio-border/60">
+                            <td className="py-1 px-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={disabled}
+                                onChange={(e) => {
+                                  const next = new Set(diffSelected);
+                                  if (e.target.checked) next.add(it.id);
+                                  else next.delete(it.id);
+                                  setDiffSelected(next);
+                                }}
+                                className="accent-indigo-600 cursor-pointer disabled:opacity-30"
+                              />
+                            </td>
+                            <td className="py-1 px-2">
+                              <span className={`px-1.5 py-0.5 rounded font-semibold ${
+                                it.status === 'added' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : it.status === 'updated' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                : it.status === 'removed' ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                              }`}>{it.status}</span>
+                            </td>
+                            <td className="py-1 px-2 font-mono font-semibold">
+                              {it.existingCode ?? it.incoming?.layer ?? '—'}
+                            </td>
+                            <td className="py-1 px-2 font-mono text-right tabular-nums">
+                              {it.incoming ? `${it.incoming.areaM2.toFixed(1)} m²` : it.existingAreaM2 ? `${it.existingAreaM2.toFixed(1)} m²` : '—'}
+                            </td>
+                            <td className="py-1 px-2 studio-ink-2">{lang === 'fr' ? it.reasonFr : it.reasonEn}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

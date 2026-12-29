@@ -1,6 +1,7 @@
 import React from 'react';
-import { Accessibility, Briefcase, Car, FastForward, Pause, Play, RotateCcw, Users, X } from 'lucide-react';
+import { Accessibility, Activity, Briefcase, Car, Clock, FastForward, Pause, Play, RotateCcw, Users, X } from 'lucide-react';
 import type { AppLanguage } from '../../schema/types';
+import { evaluateHourlyPulse } from '../../engines/pulseTimelineEngine';
 
 interface FlowSpeedPanelProps {
   lang: AppLanguage;
@@ -16,6 +17,10 @@ interface FlowSpeedPanelProps {
   onChangeVehicleSpeed: (s: number) => void;
   pmrSpeed: number;
   onChangePmrSpeed: (s: number) => void;
+  pulseEnabled?: boolean;
+  onTogglePulse?: (enabled: boolean) => void;
+  pulseHour?: number;
+  onChangePulseHour?: (hour: number) => void;
   onResetAll: () => void;
   onClose: () => void;
 }
@@ -41,6 +46,10 @@ export function FlowSpeedPanel({
   onChangeVehicleSpeed,
   pmrSpeed,
   onChangePmrSpeed,
+  pulseEnabled = false,
+  onTogglePulse,
+  pulseHour = 8.5,
+  onChangePulseHour,
   onResetAll,
   onClose,
 }: FlowSpeedPanelProps) {
@@ -49,12 +58,14 @@ export function FlowSpeedPanel({
   const bagEff = globalSpeed * baggageSpeed;
   const vehEff = globalSpeed * vehicleSpeed;
   const pmrEff = globalSpeed * pmrSpeed;
+  const pulse = onChangePulseHour ? evaluateHourlyPulse(pulseHour) : null;
   const modified =
     globalSpeed !== 1 ||
     paxSpeed !== 1 ||
     baggageSpeed !== 1 ||
     vehicleSpeed !== 1 ||
-    pmrSpeed !== 1;
+    pmrSpeed !== 1 ||
+    pulseEnabled;
 
   return (
     <div
@@ -260,6 +271,60 @@ export function FlowSpeedPanel({
           })}
         </div>
       </div>
+
+      {/* Pulse horaire 24h (charges & goulots) */}
+      {pulse && onTogglePulse && onChangePulseHour && (
+        <div className="space-y-1.5 pt-2 border-t studio-border">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <label className="inline-flex items-center gap-1.5 font-medium studio-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={pulseEnabled}
+                onChange={(e) => onTogglePulse(e.target.checked)}
+                className="accent-indigo-600 cursor-pointer"
+              />
+              <Clock className="w-3.5 h-3.5 text-indigo-500" />
+              {fr ? 'Pulse horaire (00h–23h)' : 'Hourly pulse (00h–23h)'}
+            </label>
+            <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold">
+              <span className="studio-ink">{pulse.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[9.5px] ${
+                  pulse.level === 'CRITIQUE'
+                    ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                    : pulse.level === 'SOUTENU'
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                {pulse.loadPct}%
+              </span>
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={23.75}
+            step={0.25}
+            value={pulseHour}
+            onChange={(e) => {
+              onChangePulseHour(Number(e.target.value));
+              if (!pulseEnabled) onTogglePulse(true);
+            }}
+            aria-label={fr ? 'Heure de la journée' : 'Hour of day'}
+            className="w-full accent-indigo-500 cursor-pointer"
+          />
+          <div className="flex items-center justify-between text-[10px] studio-ink-muted">
+            <span className="inline-flex items-center gap-1 truncate">
+              <Activity className="w-3 h-3 shrink-0" />
+              {fr ? pulse.phaseFr : pulse.phaseEn}
+            </span>
+            <span className="font-mono shrink-0">
+              P×{pulse.multipliers.PASSENGER.toFixed(1)} · B×{pulse.multipliers.BAGGAGE.toFixed(1)}
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

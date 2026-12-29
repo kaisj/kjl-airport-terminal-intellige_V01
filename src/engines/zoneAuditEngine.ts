@@ -10,6 +10,7 @@
  */
 import type {
   AccessRestriction,
+  AirportProject,
   CadVertex,
   Category,
   ClassificationRule,
@@ -25,6 +26,12 @@ import {
   type DxfTextItem,
 } from './dxfParser';
 import { pointInRawGeometry, polylineLength } from './geometryEngine';
+import {
+  analyzeTopoCoverage,
+  buildZoneRings,
+  closestPointOnSegment,
+  pointInsideRings,
+} from './topoTwinEngine';
 import { getEditableZoneContour } from './zoneEditor';
 import { suggestCategoryId } from './zoneIntelligenceEngine';
 
@@ -1102,3 +1109,238 @@ export function splitZoneWithLine(
     perimeterB: Number(polylineLength(closedB).toFixed(3)),
   };
 }
+
+export interface SliverResolutionResult {
+  nextZones: Zone[];
+  nextGeometries: EntityGeometry[];
+  sliverPairsFound: number;
+  resolvedCount: number;
+  skippedCount: number;
+  reducedOverlapM2: number;
+  affectedZoneIds: string[];
+}
+
+/**
+ * Automatically resolves TopoTwin sliver overlaps on a project (or single level)
+ * by snapping vertices of the smaller zone that fall inside the larger zone back
+ * onto the larger zone's closest outer boundary edge (with zero deletion of zones).
+ */
+export function resolveTopoSlivers(
+  project: AirportProject,
+  options: { levelId?: string; maxSliverM2?: number; onlyFlaggedSlivers?: boolean } = {}
+): SliverResolutionResult {
+  const onlyFlagged = options.onlyFlaggedSlivers ?? true;
+  const maxSliverM2 = options.maxSliverM2 ?? 5.0;
+  const report = analyzeTopoCoverage(project, options.levelId ? { levelId: options.levelId } : undefined);
+
+  const candidates = report.overlaps.filter((ov) =>
+    onlyFlagged ? ov.isSliver : ov.isSliver || ov.overlapM2 <= maxSliverM2
+  );
+  if (candidates.length === 0) {
+    return {
+      nextZones: project.zones,
+      nextGeometries: project.geometries,
+      sliverPairsFound: 0,
+      resolvedCount: 0,
+      skippedCount: 0,
+      reducedOverlapM2: 0,
+      affectedZoneIds: [],
+    };
+  }
+
+  const nextGeometries = project.geometries.map((g) => g);
+  const geomIdxById = new Map(nextGeometries.map((g, i) => [g.id, i]));
+  const geomById = new Map(nextGeometries.map((g) => [g.id, g]));
+  const factorByDrawing = new Map(project.drawings.map((d) => [d.id, d.unitToMetersFactor]));
+  const zoneById = new Map(project.zones.map((z) => [z.id, z]));
+  const nextZones = project.zones.map((z) => z);
+  const zoneIdxById = new Map(nextZones.map((z, i) => [z.id, i]));
+
+  let resolvedCount = 0;
+  let skippedCount = 0;
+  let reducedOverlapM2 = 0;
+  const affected = new Set<string>();
+
+  for (const ov of candidates) {
+    const zA = zoneById.get(ov.zoneAId);
+    const zB = zoneById.get(ov.zoneBId);
+    if (!zA || !zB) {
+      skippedCount += 1;
+      continue;
+    }
+    const smaller = (zA.areaMeters2 ?? 0) <= (zB.areaMeters2 ?? 0) ? zA : zB;
+    const larger = smaller.id === zA.id ? zB : zA;
+    const editable = getEditableZoneContour(smaller, geomById);
+    if (!editable) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const largerRings = buildZoneRings(larger, geomById, factorByDrawing);
+    const outerRings = largerRings.filter((r) => r.sign === 1);
+    if (outerRings.length === 0) {
+      skippedCount += 1;
+      continue;
+    }
+
+    // Collect every vertex inside `larger` plus any vertex sitting inside a
+    // tiny overlap footprint (e.g. a rectangle edge running across a corner).
+    const overlapBBox = (() => {
+      const allPts = ov.polygons.flat();
+      if (allPts.length === 0) return null;
+      return {
+        minX: Math.min(...allPts.map((p) => p.x)) - 0.01,
+        maxX: Math.max(...allPts.map((p) => p.x)) + 0.01,
+        minY: Math.min(...allPts.map((p) => p.y)) - 0.01,
+        maxY: Math.max(...allPts.map((p) => p.y)) + 0.01,
+      };
+    })();
+
+    const distToLargerBoundary = (pt: Point2D): { cp: Point2D; dist: number; edgeAngle: number } => {
+      let bestPt = pt;
+      let bestDist = Infinity;
+      let edgeAngle = 0;
+      for (const ring of outerRings) {
+        for (let i = 0; i < ring.points.length; i++) {
+          const a = ring.points[i];
+          const b = ring.points[(i + 1) % ring.points.length];
+          const cp = closestPointOnSegment(pt, a, b);
+          const d = Math.hypot(pt.x - cp.x, pt.y - cp.y);
+          if (d < bestDist) {
+            bestDist = d;
+            bestPt = cp;
+            edgeAngle = Math.atan2(b.y - a.y, b.x - a.x);
+          }
+        }
+      }
+      return { cp: bestPt, dist: bestDist, edgeAngle };
+    };
+
+    let movedAny = false;
+    // First pass: snap strictly interior vertices to the closest outer edge of `larger`.
+    const movedFlags = editable.vertices.map(() => false);
+    const updatedVerts: CadVertex[] = editable.vertices.map((v, vi) => {
+      const p: Point2D = { x: v.x, y: v.y };
+      if (!pointInsideRings(p, largerRings)) return v;
+      const { cp, dist } = distToLargerBoundary(p);
+      if (dist < 1e-5) return v;
+      movedAny = true;
+      movedFlags[vi] = true;
+      return {
+        ...v,
+        x: Number(cp.x.toFixed(4)),
+        y: Number(cp.y.toFixed(4)),
+      };
+    });
+
+    // Second pass: if a vertex sits right on an edge of `larger` (e.g. (19.8, 0) on y=0)
+    // AND is inside the overlap bbox adjacent to a vertex that was snapped onto a shared edge,
+    // slide it along its own edge to align with the snapped neighbor so no residual triangle remains.
+    if (movedAny && overlapBBox) {
+      for (let i = 0; i < updatedVerts.length; i++) {
+        if (movedFlags[i]) continue;
+        const p: Point2D = { x: updatedVerts[i].x, y: updatedVerts[i].y };
+        const inOvBox =
+          p.x >= overlapBBox.minX && p.x <= overlapBBox.maxX &&
+          p.y >= overlapBBox.minY && p.y <= overlapBBox.maxY;
+        if (!inOvBox) continue;
+        const { dist } = distToLargerBoundary(p);
+        if (dist > 0.02) continue;
+        const prevIdx = (i - 1 + updatedVerts.length) % updatedVerts.length;
+        const nextIdx = (i + 1) % updatedVerts.length;
+        const partnerIdx = movedFlags[prevIdx] ? prevIdx : movedFlags[nextIdx] ? nextIdx : -1;
+        if (partnerIdx === -1) continue;
+        const partnerOrig = editable.vertices[partnerIdx];
+        const partnerNew = updatedVerts[partnerIdx];
+        const shiftX = partnerNew.x - partnerOrig.x;
+        const shiftY = partnerNew.y - partnerOrig.y;
+        const cand: Point2D = { x: p.x + shiftX, y: p.y + shiftY };
+        updatedVerts[i] = {
+          ...updatedVerts[i],
+          x: Number(cand.x.toFixed(4)),
+          y: Number(cand.y.toFixed(4)),
+        };
+      }
+    }
+
+    if (!movedAny) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const pts2d = updatedVerts.map((v) => ({ x: v.x, y: v.y }));
+    const newArea = Math.abs(signedArea(pts2d));
+    if (newArea < 0.05) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const gIdx = geomIdxById.get(editable.geometry.id);
+    if (gIdx === undefined) {
+      skippedCount += 1;
+      continue;
+    }
+    const oldGeom = nextGeometries[gIdx];
+    const minX = Math.min(...pts2d.map((p) => p.x));
+    const maxX = Math.max(...pts2d.map((p) => p.x));
+    const minY = Math.min(...pts2d.map((p) => p.y));
+    const maxY = Math.max(...pts2d.map((p) => p.y));
+    const cx = pts2d.reduce((s, p) => s + p.x, 0) / pts2d.length;
+    const cy = pts2d.reduce((s, p) => s + p.y, 0) / pts2d.length;
+    const newRaw: RawGeometry =
+      oldGeom.rawGeometry.kind === 'Contours'
+        ? {
+            kind: 'Contours',
+            contours: oldGeom.rawGeometry.contours.map((c, ci) =>
+              ci === 0 ? { ...c, vertices: updatedVerts } : c
+            ),
+          }
+        : { kind: 'Polyline', closed: true, vertices: updatedVerts };
+    const newSvgPath = pts2d.map((p, pi) => `${pi === 0 ? 'M' : 'L'}${p.x},${-p.y}`).join(' ') + ' Z';
+
+    const newPerim = polylineLength([...pts2d, pts2d[0]]);
+    const scaleFactor = oldGeom.nativeArea > 1e-6 && oldGeom.areaMeters2 > 1e-6
+      ? Math.sqrt(oldGeom.areaMeters2 / oldGeom.nativeArea)
+      : 1;
+    const newAreaM2 = newArea * scaleFactor * scaleFactor;
+    const newPerimM = newPerim * scaleFactor;
+
+    const updatedGeom: EntityGeometry = {
+      ...oldGeom,
+      svgPath: newSvgPath,
+      bbox: { minX, minY, maxX, maxY },
+      centroid: { x: cx, y: cy },
+      nativeArea: Number(newArea.toFixed(3)),
+      nativePerimeter: Number(newPerim.toFixed(3)),
+      areaMeters2: Number(newAreaM2.toFixed(3)),
+      perimeterMeters: Number(newPerimM.toFixed(3)),
+      rawGeometry: newRaw,
+    };
+    nextGeometries[gIdx] = updatedGeom;
+    geomById.set(updatedGeom.id, updatedGeom);
+
+    const zIdx = zoneIdxById.get(smaller.id);
+    if (zIdx !== undefined) {
+      nextZones[zIdx] = {
+        ...nextZones[zIdx],
+        areaMeters2: Number(newAreaM2.toFixed(2)),
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    resolvedCount += 1;
+    reducedOverlapM2 += ov.overlapM2;
+    affected.add(smaller.id);
+  }
+
+  return {
+    nextZones,
+    nextGeometries,
+    sliverPairsFound: candidates.length,
+    resolvedCount,
+    skippedCount,
+    reducedOverlapM2: Number(reducedOverlapM2.toFixed(2)),
+    affectedZoneIds: [...affected],
+  };
+}
+
