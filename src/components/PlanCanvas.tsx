@@ -20,18 +20,22 @@ import {
   Play,
   PlusCircle,
   RectangleHorizontal,
+  Redo2,
   RotateCcw,
   Ruler,
+  Scissors,
   ShieldAlert,
   SlidersHorizontal,
   Square,
   SquareDashed,
   Table2,
   Tag,
+  Undo2,
   Waypoints,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { splitZoneWithPolyline } from '../engines/zoneAuditEngine';
 import { BHS_EQUIPMENT_CATALOG } from '../schema/catalogs';
 import {
   bboxIsSubPixel,
@@ -66,7 +70,7 @@ import type {
 } from '../schema/types';
 import { buildRouteGeometry, getSegmentPolyline } from '../engines/circulationEngine';
 import { computeParticlesAtTime, type AnimatedTrack } from '../engines/animationEngine';
-import { contourToSvgPath, mergeBBoxes, wcsBBoxToSvgViewBox } from '../engines/geometryEngine';
+import { contourToSvgPath, mergeBBoxes, pointInRawGeometry, wcsBBoxToSvgViewBox } from '../engines/geometryEngine';
 import {
   buildEditedRawGeometry,
   getEditableZoneContour,
@@ -199,7 +203,11 @@ interface PlanCanvasProps {
   pmrSpeed?: number;
   onChangePmrSpeed?: (s: number) => void;
   splitZoneTrigger?: { zoneId: string; nonce: number } | null;
-  onCompleteSplitZoneLine?: (zoneId: string, p1: Point2D, p2: Point2D) => void;
+  onCompleteSplitZonePolyline?: (zoneId: string, points: Point2D[]) => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
   progressiveReveal: boolean;
   onToggleProgressiveReveal: () => void;
   densityFactor: number;
@@ -277,7 +285,8 @@ export function PlanCanvas({
   isPlaying, onTogglePlay, onStopAnim, animSpeed, onChangeAnimSpeed,
   paxSpeed = 1, onChangePaxSpeed, baggageSpeed = 1, onChangeBaggageSpeed,
   vehicleSpeed = 1, onChangeVehicleSpeed, pmrSpeed = 1, onChangePmrSpeed,
-  splitZoneTrigger, onCompleteSplitZoneLine,
+  splitZoneTrigger, onCompleteSplitZonePolyline,
+  canUndo = false, canRedo = false, onUndo, onRedo,
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
   timelineMaxSec = 60, showTimelineBar, domainFilter = 'ALL', badgeTierFilter = 'ALL', showSelectedZoneRestrictions = true,
   onMoveZone, onMoveNode, mouseMoveEnabled = true, onCreateOpening,
@@ -324,11 +333,13 @@ export function PlanCanvas({
   const [speedPanelOpen, setSpeedPanelOpen] = useState(false);
   const [tool, setTool] = useState<CanvasTool>('select');
   const [splitZoneId, setSplitZoneId] = useState<string | null>(null);
-  const [splitStartPt, setSplitStartPt] = useState<Point2D | null>(null);
+  const [splitPts, setSplitPts] = useState<Point2D[]>([]);
+  const [splitRedoPts, setSplitRedoPts] = useState<Point2D[]>([]);
   useEffect(() => {
     if (!splitZoneTrigger) return;
     setSplitZoneId(splitZoneTrigger.zoneId);
-    setSplitStartPt(null);
+    setSplitPts([]);
+    setSplitRedoPts([]);
     setTool('split-zone');
   }, [splitZoneTrigger]);
   const [presetsOpen, setPresetsOpen] = useState(false);
@@ -610,7 +621,8 @@ export function PlanCanvas({
     tool === 'draw-zone-poly' ||
     tool === 'draw-security-zone' ||
     tool === 'draw-flow-line' ||
-    tool === 'place-vertical';
+    tool === 'place-vertical' ||
+    tool === 'split-zone';
 
   const commitPolygonZone = useCallback((vertices: Point2D[]) => {
     if (vertices.length < 3) return;
@@ -680,16 +692,48 @@ export function PlanCanvas({
     setDraftPts([]);
   }, [flowDraft, project.drawnFlowLines, activeLevelId, lang, onCreateFlowLine]);
 
+  const undoSplitPoint = useCallback(() => {
+    setSplitPts((prev) => {
+      if (prev.length === 0) return prev;
+      const popped = prev[prev.length - 1];
+      setSplitRedoPts((r) => [...r, popped]);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const redoSplitPoint = useCallback(() => {
+    setSplitRedoPts((r) => {
+      if (r.length === 0) return r;
+      const restored = r[r.length - 1];
+      setSplitPts((prev) => [...prev, restored]);
+      return r.slice(0, -1);
+    });
+  }, []);
+
+  const commitSplitPolyline = useCallback(() => {
+    if (!splitZoneId || splitPts.length < 2) return;
+    onCompleteSplitZonePolyline?.(splitZoneId, splitPts);
+    setSplitPts([]);
+    setSplitRedoPts([]);
+    setSplitZoneId(null);
+    setTool('select');
+  }, [splitZoneId, splitPts, onCompleteSplitZonePolyline]);
+
   const handleFinishDraft = useCallback(() => {
     if (tool === 'draw-zone-poly' && draftPts.length >= 3) {
       commitPolygonZone(draftPts);
     } else if (tool === 'draw-flow-line' && draftPts.length >= 2) {
       commitFlowLine(draftPts);
+    } else if (tool === 'split-zone' && splitPts.length >= 2) {
+      commitSplitPolyline();
     }
-  }, [tool, draftPts, commitPolygonZone, commitFlowLine]);
+  }, [tool, draftPts, splitPts, commitPolygonZone, commitFlowLine, commitSplitPolyline]);
 
   const handleCancelDraft = useCallback(() => {
     setDraftPts([]);
+    setSplitPts([]);
+    setSplitRedoPts([]);
+    setSplitZoneId(null);
     setRectStart(null);
     rectDraggingRef.current = false;
     setMeasurePts([]);
@@ -707,9 +751,17 @@ export function PlanCanvas({
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
       if (e.key === 'Escape') {
         handleCancelDraft();
-      } else if (e.key === 'Enter' && (tool === 'draw-zone-poly' || tool === 'draw-flow-line')) {
+      } else if (e.key === 'Enter' && (tool === 'draw-zone-poly' || tool === 'draw-flow-line' || tool === 'split-zone')) {
         e.preventDefault();
         handleFinishDraft();
+      } else if (e.key === 'Backspace' && tool === 'split-zone') {
+        if (e.shiftKey && splitRedoPts.length > 0) {
+          e.preventDefault();
+          redoSplitPoint();
+        } else if (!e.shiftKey && splitPts.length > 0) {
+          e.preventDefault();
+          undoSplitPoint();
+        }
       } else if (e.key === 'Backspace' && draftPts.length > 0 && (tool === 'draw-zone-poly' || tool === 'draw-flow-line')) {
         e.preventDefault();
         setDraftPts((prev) => prev.slice(0, -1));
@@ -733,7 +785,7 @@ export function PlanCanvas({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [tool, draftPts.length, handleCancelDraft, handleFinishDraft]);
+  }, [tool, draftPts.length, splitPts.length, splitRedoPts.length, handleCancelDraft, handleFinishDraft, undoSplitPoint, redoSplitPoint]);
 
   const selectedIds = useMemo(() => new Set(selectedTargets.map((t) => `${t.kind}:${t.id}`)), [selectedTargets]);
 
@@ -1464,17 +1516,29 @@ export function PlanCanvas({
       return;
     }
 
-    if (tool === 'split-zone' && splitZoneId) {
-      if (!splitStartPt) {
-        setSplitStartPt(snapped);
-      } else {
-        if (Math.hypot(snapped.x - splitStartPt.x, snapped.y - splitStartPt.y) > 0.05) {
-          onCompleteSplitZoneLine?.(splitZoneId, splitStartPt, snapped);
+    if (tool === 'split-zone') {
+      if (!splitZoneId) {
+        // Pick the exact zone under the cursor if none was pre-selected
+        const hitZone = levelZones.find((z) => {
+          const g = geomById.get(z.geometryRefs[0]);
+          if (!g) return false;
+          if (rawPt.x < g.bbox.minX || rawPt.x > g.bbox.maxX || rawPt.y < g.bbox.minY || rawPt.y > g.bbox.maxY) return false;
+          return pointInRawGeometry(rawPt, g.rawGeometry);
+        });
+        if (hitZone) {
+          setSplitZoneId(hitZone.id);
+          setSplitPts([]);
+          setSplitRedoPts([]);
+          onSelect({ kind: 'ZONE', id: hitZone.id });
         }
-        setSplitStartPt(null);
-        setSplitZoneId(null);
-        setTool('select');
+        return;
       }
+      setSplitPts((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && Math.hypot(snapped.x - last.x, snapped.y - last.y) < 0.05) return prev;
+        setSplitRedoPts([]);
+        return [...prev, snapped];
+      });
       return;
     }
 
@@ -1764,6 +1828,7 @@ export function PlanCanvas({
         onDoubleClick={() => {
           if (tool === 'draw-zone-poly' && draftPts.length >= 3) commitPolygonZone(draftPts);
           else if (tool === 'draw-flow-line' && draftPts.length >= 2) commitFlowLine(draftPts);
+          else if (tool === 'split-zone' && splitPts.length >= 2) commitSplitPolyline();
         }}
       >
         <defs>
@@ -2832,40 +2897,172 @@ export function PlanCanvas({
           </g>
         )}
 
-        {/* Interactive Zone Split Cut Line Overlay */}
-        {tool === 'split-zone' && splitStartPt && cursorWcs && (
-          <g pointerEvents="none">
-            <line
-              x1={splitStartPt.x}
-              y1={-splitStartPt.y}
-              x2={cursorWcs.x}
-              y2={-cursorWcs.y}
-              stroke="#0EA5E9"
-              strokeWidth={Math.max(0.35, vb.w * 0.0022)}
-              strokeDasharray={`${Math.max(0.8, vb.w * 0.006)} ${Math.max(0.5, vb.w * 0.004)}`}
-            />
-            <circle cx={splitStartPt.x} cy={-splitStartPt.y} r={Math.max(0.6, vb.w * 0.004)} fill="#0EA5E9" />
-            <circle cx={cursorWcs.x} cy={-cursorWcs.y} r={Math.max(0.6, vb.w * 0.004)} fill="#F59E0B" />
-          </g>
-        )}
+        {/* Interactive Polygonal Zone Split Preview Overlay */}
+        {tool === 'split-zone' && splitZoneId && (() => {
+          const targetZone = project.zones.find((z) => z.id === splitZoneId);
+          const previewPts = cursorWcs
+            ? (splitPts.length > 0 && Math.hypot(cursorWcs.x - splitPts[splitPts.length - 1].x, cursorWcs.y - splitPts[splitPts.length - 1].y) >= 0.05
+                ? [...splitPts, cursorWcs]
+                : splitPts)
+            : splitPts;
+          const previewSplit = targetZone && previewPts.length >= 2
+            ? splitZoneWithPolyline(targetZone, geomById, previewPts)
+            : null;
+          const previewColors = ['#0EA5E9', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#06B6D4'];
+          const strokeW = Math.max(0.32, vb.w * 0.0022);
+          const dashA = Math.max(0.7, vb.w * 0.0055);
+          const dashB = Math.max(0.45, vb.w * 0.0038);
+          const ptR = Math.max(0.55, vb.w * 0.0042);
+          const fontSize = Math.max(1.2, vb.w * 0.011);
+          const pathD = splitPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${-p.y}`).join(' ');
+          return (
+            <g pointerEvents="none">
+              {previewSplit && previewSplit.pieces.map((pc, idx) => {
+                const col = previewColors[idx % previewColors.length];
+                const d = pc.vertices.map((v, i) => `${i === 0 ? 'M' : 'L'} ${v.x} ${-v.y}`).join(' ') + ' Z';
+                return (
+                  <g key={`spl-pv-${idx}`}>
+                    <path
+                      d={d}
+                      fill={col}
+                      fillOpacity={0.22}
+                      stroke={col}
+                      strokeWidth={strokeW * 0.85}
+                      strokeDasharray={`${dashA * 0.8} ${dashB * 0.8}`}
+                    />
+                    <text
+                      x={pc.centroid.x}
+                      y={-pc.centroid.y}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontSize={fontSize}
+                      fontWeight={700}
+                      fontFamily="var(--font-mono)"
+                      fill={theme === 'dark' ? '#FFFFFF' : '#0F172A'}
+                      stroke={theme === 'dark' ? 'rgba(15,23,42,0.75)' : 'rgba(255,255,255,0.85)'}
+                      strokeWidth={fontSize * 0.22}
+                      paintOrder="stroke"
+                    >
+                      {Math.round(pc.area)} m²
+                    </text>
+                  </g>
+                );
+              })}
+              {splitPts.length >= 2 && (
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke="#0EA5E9"
+                  strokeWidth={strokeW}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+              {splitPts.length > 0 && cursorWcs && (
+                <line
+                  x1={splitPts[splitPts.length - 1].x}
+                  y1={-splitPts[splitPts.length - 1].y}
+                  x2={cursorWcs.x}
+                  y2={-cursorWcs.y}
+                  stroke="#F59E0B"
+                  strokeWidth={strokeW * 0.9}
+                  strokeDasharray={`${dashA} ${dashB}`}
+                />
+              )}
+              {splitPts.map((p, idx) => (
+                <circle
+                  key={`spl-pt-${idx}`}
+                  cx={p.x}
+                  cy={-p.y}
+                  r={idx === 0 ? ptR * 1.15 : ptR}
+                  fill={idx === 0 ? '#10B981' : '#0EA5E9'}
+                  stroke="#FFFFFF"
+                  strokeWidth={strokeW * 0.45}
+                />
+              ))}
+              {cursorWcs && (
+                <circle
+                  cx={cursorWcs.x}
+                  cy={-cursorWcs.y}
+                  r={ptR * 0.85}
+                  fill="#F59E0B"
+                  fillOpacity={0.9}
+                />
+              )}
+            </g>
+          );
+        })()}
       </svg>
 
-      {tool === 'split-zone' && splitZoneId && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-xl border border-sky-500/40 studio-glass shadow-xl z-20 flex items-center gap-2.5 text-xs">
-          <span className="font-medium studio-ink">
-            {splitStartPt
-              ? (lang === 'fr' ? 'Cliquez le 2e point de la ligne de coupe' : 'Click the 2nd point of the cut line')
-              : (lang === 'fr' ? 'Cliquez le 1er point pour diviser la zone' : 'Click the 1st point to split the zone')}
-          </span>
-          <button
-            type="button"
-            onClick={() => { setSplitStartPt(null); setSplitZoneId(null); setTool('select'); }}
-            className="px-2 py-0.5 rounded-md border studio-border text-[10.5px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer"
-          >
-            {lang === 'fr' ? 'Annuler' : 'Cancel'}
-          </button>
-        </div>
-      )}
+      {tool === 'split-zone' && (() => {
+        const targetZone = splitZoneId ? project.zones.find((z) => z.id === splitZoneId) : null;
+        const activeSplit = targetZone && splitPts.length >= 2
+          ? splitZoneWithPolyline(targetZone, geomById, splitPts)
+          : null;
+        const pieceCount = activeSplit?.pieces.length ?? 0;
+        return (
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-xl border border-sky-500/40 studio-glass shadow-xl z-20 flex flex-wrap items-center gap-2 text-xs max-w-[92vw]">
+            <Scissors className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+            <span className="font-medium studio-ink">
+              {!splitZoneId
+                ? (lang === 'fr' ? 'Cliquez sur la zone à fractionner' : 'Click the zone to split')
+                : splitPts.length === 0
+                  ? (lang === 'fr' ? `Découpe polygonale (${targetZone?.code ?? ''}) · cliquez le 1er point` : `Polyline split (${targetZone?.code ?? ''}) · click 1st point`)
+                  : pieceCount >= 2
+                    ? (lang === 'fr'
+                        ? `${splitPts.length} pts → ${pieceCount} entités · Entrée ou double-clic`
+                        : `${splitPts.length} pts → ${pieceCount} parts · Enter or double-click`)
+                    : (lang === 'fr'
+                        ? `${splitPts.length} pt(s) · continuez la ligne à travers la zone`
+                        : `${splitPts.length} pt(s) · continue the line across the zone`)}
+            </span>
+            {(splitPts.length > 0 || splitRedoPts.length > 0) && (
+              <div className="inline-flex items-center rounded-md border studio-border overflow-hidden">
+                <button
+                  type="button"
+                  disabled={splitPts.length === 0}
+                  onClick={undoSplitPoint}
+                  title={lang === 'fr' ? 'Annuler le dernier point (Retour arrière)' : 'Undo last point (Backspace)'}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] studio-ink-2 hover:bg-slate-500/10 disabled:opacity-35 cursor-pointer disabled:cursor-default"
+                >
+                  <Undo2 className="w-3 h-3" />
+                  {lang === 'fr' ? 'Annuler pt' : 'Undo'}
+                </button>
+                <button
+                  type="button"
+                  disabled={splitRedoPts.length === 0}
+                  onClick={redoSplitPoint}
+                  title={lang === 'fr' ? 'Rétablir le point (Maj+Retour arrière)' : 'Redo point (Shift+Backspace)'}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] border-l studio-border studio-ink-2 hover:bg-slate-500/10 disabled:opacity-35 cursor-pointer disabled:cursor-default"
+                >
+                  <Redo2 className="w-3 h-3" />
+                  {lang === 'fr' ? 'Rétablir pt' : 'Redo'}
+                </button>
+              </div>
+            )}
+            {splitPts.length >= 2 && (
+              <button
+                type="button"
+                disabled={pieceCount < 2}
+                onClick={commitSplitPolyline}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-[10.5px] font-semibold cursor-pointer disabled:cursor-default"
+              >
+                <Check className="w-3 h-3" />
+                {pieceCount >= 2
+                  ? (lang === 'fr' ? `Découper (${pieceCount})` : `Split (${pieceCount})`)
+                  : (lang === 'fr' ? 'Découper' : 'Split')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => { setSplitPts([]); setSplitRedoPts([]); setSplitZoneId(null); setTool('select'); }}
+              className="px-2 py-0.5 rounded-md border studio-border text-[10.5px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer"
+            >
+              {lang === 'fr' ? 'Fermer' : 'Cancel'}
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Top-Left Floating CAD Tool Dock : outils scrollables + « Vues » épinglé à droite (menu jamais clippé) */}
       <div className="absolute top-3 left-3 flex items-stretch gap-1 z-10 max-w-[calc(100%-170px)]">
@@ -2922,6 +3119,63 @@ export function PlanCanvas({
             {bt.icon}
           </button>
         ))}
+
+        <button
+          type="button"
+          title={lang === 'fr' ? 'Découper une zone par ligne polygonale (multi-parties)' : 'Split zone with polygonal cut line (multi-part)'}
+          onClick={() => {
+            if (tool === 'split-zone') {
+              setSplitPts([]);
+              setSplitRedoPts([]);
+              setSplitZoneId(null);
+              setTool('select');
+            } else {
+              const selZone = selectedTargets.length === 1 && selectedTargets[0].kind === 'ZONE'
+                ? selectedTargets[0].id
+                : null;
+              setSplitZoneId(selZone);
+              setSplitPts([]);
+              setSplitRedoPts([]);
+              setTool('split-zone');
+              setDraftPts([]);
+              setRectStart(null);
+              setProcessPanelOpen(false);
+            }
+          }}
+          className={`inline-flex items-center gap-1 px-1.5 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+            tool === 'split-zone'
+              ? 'bg-sky-600 text-white shadow-sm ring-2 ring-sky-400/50'
+              : 'studio-ink-2 hover:bg-sky-500/10 hover:text-sky-600'
+          }`}
+        >
+          <Scissors className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline text-[10.5px] font-semibold leading-none">
+            {lang === 'fr' ? 'Découper' : 'Split'}
+          </span>
+        </button>
+
+        {(onUndo || onRedo) && (
+          <div className="inline-flex items-center border-l border-r studio-border mx-0.5 px-0.5 shrink-0">
+            <button
+              type="button"
+              disabled={!canUndo}
+              onClick={onUndo}
+              title={lang === 'fr' ? 'Annuler la dernière modification (Ctrl+Z)' : 'Undo last change (Ctrl+Z)'}
+              className="p-1.5 rounded-lg studio-ink-2 hover:bg-slate-500/10 disabled:opacity-30 cursor-pointer disabled:cursor-default"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!canRedo}
+              onClick={onRedo}
+              title={lang === 'fr' ? 'Rétablir (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
+              className="p-1.5 rounded-lg studio-ink-2 hover:bg-slate-500/10 disabled:opacity-30 cursor-pointer disabled:cursor-default"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         <button
           type="button"
@@ -3196,7 +3450,7 @@ export function PlanCanvas({
       )}
 
       {/* Contextual Drawing Studio Panel (Zone Rect/Poly, Animated Flow Line, Vertical Circulation) */}
-      {isDrawingTool && (
+      {isDrawingTool && tool !== 'split-zone' && (
         <DrawingStudioBar
           tool={tool}
           project={project}

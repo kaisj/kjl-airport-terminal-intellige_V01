@@ -608,6 +608,453 @@ function clipPolygonHalfPlane(poly: Point2D[], p1: Point2D, p2: Point2D, side: 1
   return cleaned;
 }
 
+export interface PolygonPiece {
+  vertices: CadVertex[];
+  rawGeometry: RawGeometry;
+  area: number;
+  perimeter: number;
+  centroid: Point2D;
+}
+
+export interface PolylineSplitResult {
+  pieces: PolygonPiece[];
+}
+
+const SPLIT_EPS = 1e-4;
+
+function polygonCentroid(pts: Point2D[]): Point2D {
+  const a = signedArea(pts);
+  if (Math.abs(a) < 1e-9) {
+    const sx = pts.reduce((s, p) => s + p.x, 0);
+    const sy = pts.reduce((s, p) => s + p.y, 0);
+    return { x: sx / pts.length, y: sy / pts.length };
+  }
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const q = pts[(i + 1) % pts.length];
+    const c = p.x * q.y - q.x * p.y;
+    cx += (p.x + q.x) * c;
+    cy += (p.y + q.y) * c;
+  }
+  return { x: cx / (6 * a), y: cy / (6 * a) };
+}
+
+function pointOnSegmentDist(p: Point2D, a: Point2D, b: Point2D): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-12) return Math.hypot(p.x - a.x, p.y - a.y);
+  let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+function pointOnPolygonBoundary(p: Point2D, ring: Point2D[], tol = SPLIT_EPS * 2): boolean {
+  for (let i = 0; i < ring.length; i++) {
+    if (pointOnSegmentDist(p, ring[i], ring[(i + 1) % ring.length]) <= tol) return true;
+  }
+  return false;
+}
+
+function pointInRing(p: Point2D, ring: Point2D[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i].x;
+    const yi = ring[i].y;
+    const xj = ring[j].x;
+    const yj = ring[j].y;
+    const intersect =
+      yi > p.y !== yj > p.y &&
+      p.x < ((xj - xi) * (p.y - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function cleanOpenPolyline(pts: Point2D[]): Point2D[] {
+  const out: Point2D[] = [];
+  for (const p of pts) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+    const prev = out[out.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > SPLIT_EPS) {
+      out.push({ x: p.x, y: p.y });
+    }
+  }
+  return out;
+}
+
+function cleanClosedRing(pts: Point2D[]): Point2D[] {
+  const out = cleanOpenPolyline(pts);
+  while (
+    out.length > 1 &&
+    Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= SPLIT_EPS
+  ) {
+    out.pop();
+  }
+  return out;
+}
+
+function getSegmentIntersections(
+  a: Point2D,
+  b: Point2D,
+  c: Point2D,
+  d: Point2D,
+): Array<{ tA: number; tB: number }> {
+  const rx = b.x - a.x;
+  const ry = b.y - a.y;
+  const sx = d.x - c.x;
+  const sy = d.y - c.y;
+  const lenR = Math.hypot(rx, ry);
+  const lenS = Math.hypot(sx, sy);
+  if (lenR < SPLIT_EPS || lenS < SPLIT_EPS) return [];
+
+  const denom = rx * sy - ry * sx;
+  const qpx = c.x - a.x;
+  const qpy = c.y - a.y;
+
+  // Non-parallel proper/endpoint intersection
+  if (Math.abs(denom) > 1e-10 * lenR * lenS) {
+    const tA = (qpx * sy - qpy * sx) / denom;
+    const tB = (qpx * ry - qpy * rx) / denom;
+    const epsA = SPLIT_EPS / lenR;
+    const epsB = SPLIT_EPS / lenS;
+    if (tA >= -epsA && tA <= 1 + epsA && tB >= -epsB && tB <= 1 + epsB) {
+      return [
+        {
+          tA: Math.max(0, Math.min(1, tA)),
+          tB: Math.max(0, Math.min(1, tB)),
+        },
+      ];
+    }
+    return [];
+  }
+
+  // Parallel / collinear overlap
+  const crossDist = Math.abs(qpx * ry - qpy * rx) / lenR;
+  if (crossDist > SPLIT_EPS * 2) return [];
+  const res: Array<{ tA: number; tB: number }> = [];
+  const projOnA = (p: Point2D) => ((p.x - a.x) * rx + (p.y - a.y) * ry) / (lenR * lenR);
+  const projOnB = (p: Point2D) => ((p.x - c.x) * sx + (p.y - c.y) * sy) / (lenS * lenS);
+  const tc0 = projOnA(c);
+  if (tc0 >= 0 && tc0 <= 1) res.push({ tA: tc0, tB: 0 });
+  const tc1 = projOnA(d);
+  if (tc1 >= 0 && tc1 <= 1) res.push({ tA: tc1, tB: 1 });
+  const ta0 = projOnB(a);
+  if (ta0 >= 0 && ta0 <= 1) res.push({ tA: 0, tB: ta0 });
+  const ta1 = projOnB(b);
+  if (ta1 >= 0 && ta1 <= 1) res.push({ tA: 1, tB: ta1 });
+  return res;
+}
+
+/**
+ * Extracts a clean outer contour from a zone for polygonal splitting.
+ * Supports closed Polylines and single-outer-contour `Contours` (even with complex concave shapes).
+ */
+function getZoneOuterContour(
+  zone: Pick<Zone, 'geometryRefs'>,
+  geomById: Map<string, EntityGeometry>,
+): Point2D[] | null {
+  const editable = getEditableZoneContour(zone, geomById);
+  if (editable) {
+    return cleanClosedRing(editable.vertices.map((v) => ({ x: v.x, y: v.y })));
+  }
+  if (zone.geometryRefs.length !== 1) return null;
+  const geom = geomById.get(zone.geometryRefs[0]);
+  if (!geom || geom.rawGeometry.kind !== 'Contours') return null;
+  const outers = geom.rawGeometry.contours.filter((c) => c.closed && !c.isHole && c.vertices.length >= 3);
+  if (outers.length !== 1) return null;
+  return cleanClosedRing(outers[0].vertices.map((v) => ({ x: v.x, y: v.y })));
+}
+
+/**
+ * Splits a simple polygon (convex OR concave) by an open polygonal cut line (`cutPoints`)
+ * into 2 or more distinct valid polygons using planar subdivision & half-edge face tracing.
+ *
+ * Handles:
+ * - Multi-segment zig-zag / L-shaped / curved polygonal cut lines
+ * - Concave polygons (L-shape, U-shape, terminal wings, corridors)
+ * - Multiple crossings producing 3, 4, or more separate zones in one operation
+ * - Cut endpoints snapped onto vertices/edges OR extending outside the zone
+ * - Self-intersecting cut polylines & dangling spurs (safely pruned)
+ */
+export function splitZoneWithPolyline(
+  zone: Pick<Zone, 'geometryRefs'>,
+  geomById: Map<string, EntityGeometry>,
+  cutPoints: Point2D[],
+): PolylineSplitResult | null {
+  const polyRaw = getZoneOuterContour(zone, geomById);
+  if (!polyRaw || polyRaw.length < 3) return null;
+  const cut = cleanOpenPolyline(cutPoints);
+  if (cut.length < 2) return null;
+
+  // Ensure polygon ring is CCW
+  const ring = signedArea(polyRaw) < 0 ? [...polyRaw].reverse() : [...polyRaw];
+  const nPoly = ring.length;
+
+  interface Seg {
+    a: Point2D;
+    b: Point2D;
+    isCut: boolean;
+    ts: number[];
+  }
+
+  const segs: Seg[] = [];
+  for (let i = 0; i < nPoly; i++) {
+    segs.push({ a: ring[i], b: ring[(i + 1) % nPoly], isCut: false, ts: [0, 1] });
+  }
+  const nCut = cut.length - 1;
+  for (let i = 0; i < nCut; i++) {
+    segs.push({ a: cut[i], b: cut[i + 1], isCut: true, ts: [0, 1] });
+  }
+
+  // 1. Collect all intersections between boundary<->cut and cut<->cut
+  for (let i = 0; i < segs.length; i++) {
+    for (let j = i + 1; j < segs.length; j++) {
+      if (!segs[i].isCut && !segs[j].isCut) continue; // assume simple boundary
+      if (segs[i].isCut && segs[j].isCut && j === i + 1) continue; // adjacent cut segments share vertex
+      const hits = getSegmentIntersections(segs[i].a, segs[i].b, segs[j].a, segs[j].b);
+      for (const h of hits) {
+        segs[i].ts.push(h.tA);
+        segs[j].ts.push(h.tB);
+      }
+    }
+  }
+
+  // 2. Canonical vertex table with spatial tolerance snapping
+  const verts: Point2D[] = [];
+  const snapCell = Math.max(SPLIT_EPS * 5, 1e-3);
+  const vGrid = new Map<string, number[]>();
+  const getOrAddVertex = (p: Point2D): number => {
+    const gx = Math.floor(p.x / snapCell);
+    const gy = Math.floor(p.y / snapCell);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const list = vGrid.get(`${gx + dx},${gy + dy}`);
+        if (!list) continue;
+        for (const id of list) {
+          if (Math.hypot(verts[id].x - p.x, verts[id].y - p.y) <= SPLIT_EPS * 2) return id;
+        }
+      }
+    }
+    const id = verts.length;
+    verts.push({ x: p.x, y: p.y });
+    const key = `${gx},${gy}`;
+    let list = vGrid.get(key);
+    if (!list) { list = []; vGrid.set(key, list); }
+    list.push(id);
+    return id;
+  };
+
+  // Seed polygon vertices first so boundary coordinates stay exact
+  for (const p of ring) getOrAddVertex(p);
+
+  // 3. Build undirected planar graph keeping boundary edges + strictly interior cut sub-edges
+  interface UEdge {
+    u: number;
+    v: number;
+    isCut: boolean;
+    alive: boolean;
+  }
+  const edges: UEdge[] = [];
+  const edgeKeys = new Set<string>();
+  const addEdge = (u: number, v: number, isCut: boolean) => {
+    if (u === v) return;
+    const key = u < v ? `${u}:${v}` : `${v}:${u}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    edges.push({ u, v, isCut, alive: true });
+  };
+
+  let hasInteriorCut = false;
+  for (const seg of segs) {
+    seg.ts.sort((x, y) => x - y);
+    const uniqueTs: number[] = [];
+    for (const t of seg.ts) {
+      if (uniqueTs.length === 0 || t - uniqueTs[uniqueTs.length - 1] > 1e-6) {
+        uniqueTs.push(t);
+      }
+    }
+    for (let k = 0; k < uniqueTs.length - 1; k++) {
+      const t0 = uniqueTs[k];
+      const t1 = uniqueTs[k + 1];
+      const p0 = { x: seg.a.x + t0 * (seg.b.x - seg.a.x), y: seg.a.y + t0 * (seg.b.y - seg.a.y) };
+      const p1 = { x: seg.a.x + t1 * (seg.b.x - seg.a.x), y: seg.a.y + t1 * (seg.b.y - seg.a.y) };
+      if (Math.hypot(p1.x - p0.x, p1.y - p0.y) <= SPLIT_EPS * 2) continue;
+      if (seg.isCut) {
+        const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+        if (pointOnPolygonBoundary(mid, ring, SPLIT_EPS * 2)) continue;
+        if (!pointInRing(mid, ring)) continue;
+        hasInteriorCut = true;
+      }
+      addEdge(getOrAddVertex(p0), getOrAddVertex(p1), seg.isCut);
+    }
+  }
+
+  if (!hasInteriorCut) return null;
+
+  // 4. Iteratively prune dangling degree-1 vertices (spurs that don't close any cut)
+  const degree = new Array<number>(verts.length).fill(0);
+  const inc: number[][] = Array.from({ length: verts.length }, () => []);
+  for (let ei = 0; ei < edges.length; ei++) {
+    const e = edges[ei];
+    degree[e.u] += 1;
+    degree[e.v] += 1;
+    inc[e.u].push(ei);
+    inc[e.v].push(ei);
+  }
+  const queue: number[] = [];
+  for (let vi = 0; vi < verts.length; vi++) {
+    if (degree[vi] === 1) queue.push(vi);
+  }
+  while (queue.length > 0) {
+    const vi = queue.pop()!;
+    if (degree[vi] !== 1) continue;
+    for (const ei of inc[vi]) {
+      const e = edges[ei];
+      if (!e.alive) continue;
+      e.alive = false;
+      const other = e.u === vi ? e.v : e.u;
+      degree[vi] -= 1;
+      degree[other] -= 1;
+      if (degree[other] === 1) queue.push(other);
+      break;
+    }
+  }
+
+  const aliveCutCount = edges.filter((e) => e.alive && e.isCut).length;
+  if (aliveCutCount === 0) return null;
+
+  // 5. Build directed half-edges & sort outgoing edges CCW by angle at each vertex
+  interface HalfEdge {
+    u: number;
+    v: number;
+    ang: number;
+    visited: boolean;
+  }
+  const halfEdges: HalfEdge[] = [];
+  const outgoing: number[][] = Array.from({ length: verts.length }, () => []);
+  for (const e of edges) {
+    if (!e.alive) continue;
+    const pu = verts[e.u];
+    const pv = verts[e.v];
+    const he1 = halfEdges.length;
+    halfEdges.push({ u: e.u, v: e.v, ang: Math.atan2(pv.y - pu.y, pv.x - pu.x), visited: false });
+    outgoing[e.u].push(he1);
+    const he2 = halfEdges.length;
+    halfEdges.push({ u: e.v, v: e.u, ang: Math.atan2(pu.y - pv.y, pu.x - pv.x), visited: false });
+    outgoing[e.v].push(he2);
+  }
+  for (const list of outgoing) {
+    list.sort((a, b) => halfEdges[a].ang - halfEdges[b].ang);
+  }
+
+  const TWO_PI = Math.PI * 2;
+  const pickNextHalfEdge = (he: HalfEdge): number => {
+    const out = outgoing[he.v];
+    if (out.length === 0) return -1;
+    // Incoming direction reversed points from he.v back to he.u
+    const angBack = Math.atan2(verts[he.u].y - verts[he.v].y, verts[he.u].x - verts[he.v].x);
+    let bestIdx = -1;
+    let bestTurn = Infinity;
+    for (const candIdx of out) {
+      const cand = halfEdges[candIdx];
+      let turn = angBack - cand.ang;
+      while (turn <= 1e-12) turn += TWO_PI;
+      if (cand.v === he.u && out.length > 1) turn = TWO_PI;
+      if (turn < bestTurn) {
+        bestTurn = turn;
+        bestIdx = candIdx;
+      }
+    }
+    return bestIdx;
+  };
+
+  // 6. Trace all minimal CCW interior faces (outer unbounded face has negative area & is skipped)
+  const pieces: PolygonPiece[] = [];
+  const maxSteps = halfEdges.length + 5;
+  for (let start = 0; start < halfEdges.length; start++) {
+    if (halfEdges[start].visited) continue;
+    const loopPts: Point2D[] = [];
+    let cur = start;
+    let steps = 0;
+    let closed = false;
+    while (cur >= 0 && steps < maxSteps) {
+      const he = halfEdges[cur];
+      if (he.visited) {
+        closed = cur === start;
+        break;
+      }
+      he.visited = true;
+      loopPts.push(verts[he.u]);
+      cur = pickNextHalfEdge(he);
+      steps += 1;
+    }
+    if (!closed || loopPts.length < 3) continue;
+
+    // Simplify consecutive collinear vertices along the traced face
+    const simplified: Point2D[] = [];
+    for (let i = 0; i < loopPts.length; i++) {
+      const prev = loopPts[(i - 1 + loopPts.length) % loopPts.length];
+      const curr = loopPts[i];
+      const next = loopPts[(i + 1) % loopPts.length];
+      const ax = curr.x - prev.x;
+      const ay = curr.y - prev.y;
+      const bx = next.x - curr.x;
+      const by = next.y - curr.y;
+      const la = Math.hypot(ax, ay);
+      const lb = Math.hypot(bx, by);
+      if (la <= SPLIT_EPS || lb <= SPLIT_EPS) continue;
+      const cross = Math.abs(ax * by - ay * bx) / (la * lb);
+      const dot = ax * bx + ay * by;
+      if (cross < 1e-6 && dot > 0) continue;
+      simplified.push(curr);
+    }
+    if (simplified.length < 3) continue;
+
+    const area = signedArea(simplified);
+    if (area < 0.05) continue; // discards negative-area unbounded exterior face & slivers
+
+    const centroid = polygonCentroid(simplified);
+    // Double-check the extracted face lies inside the original polygon
+    if (!pointInRing(centroid, ring)) {
+      // For sharply concave faces whose centroid falls in a notch, test first edge slightly inset
+      const p0 = simplified[0];
+      const p1 = simplified[1];
+      const dx = p1.x - p0.x;
+      const dy = p1.y - p0.y;
+      const l = Math.hypot(dx, dy);
+      const probe = { x: (p0.x + p1.x) / 2 - (dy / l) * 0.01, y: (p0.y + p1.y) / 2 + (dx / l) * 0.01 };
+      if (!pointInRing(probe, ring)) continue;
+    }
+
+    const rounded: CadVertex[] = simplified.map((p) => ({
+      x: Number(p.x.toFixed(4)),
+      y: Number(p.y.toFixed(4)),
+    }));
+    const closedLoop = [...simplified, simplified[0]];
+    pieces.push({
+      vertices: rounded,
+      rawGeometry: { kind: 'Polyline', closed: true, vertices: rounded },
+      area: Number(area.toFixed(3)),
+      perimeter: Number(polylineLength(closedLoop).toFixed(3)),
+      centroid,
+    });
+  }
+
+  if (pieces.length < 2) return null;
+
+  // Sort deterministically left-to-right, then top-to-bottom (matching Y-up WCS)
+  pieces.sort((a, b) => {
+    const dx = a.centroid.x - b.centroid.x;
+    if (Math.abs(dx) > 0.5) return dx;
+    return b.centroid.y - a.centroid.y;
+  });
+
+  return { pieces };
+}
+
 export interface PolygonSplitResult {
   polyA: CadVertex[];
   polyB: CadVertex[];

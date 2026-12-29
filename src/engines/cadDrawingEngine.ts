@@ -463,7 +463,9 @@ function buildRoundedSvgPath(points: Point2D[], radius: number): string {
   return d;
 }
 
-/** Creates Layer 1 EntityGeometry + Layer 2 Zone for a drawn rectangle or polygon. */
+let webZoneSeq = 0;
+
+/** Creates Layer 1 EntityGeometry + Layer 2 Zone for a drawn rectangle, polygon, or split piece. */
 export function buildZoneFromPolygon(input: {
   vertices: Point2D[];
   levelId: string;
@@ -474,8 +476,13 @@ export function buildZoneFromPolygon(input: {
   categoryId: string;
   accessRestriction: AccessRestriction;
   colorOverride?: string;
+  idSuffix?: string;
 }): { geometry: EntityGeometry; zone: Zone } {
-  const stamp = Date.now().toString(36).toUpperCase();
+  webZoneSeq += 1;
+  const suffix = input.idSuffix
+    ? `${webZoneSeq.toString(36).toUpperCase()}-${input.idSuffix.toUpperCase()}`
+    : webZoneSeq.toString(36).toUpperCase();
+  const stamp = `${Date.now().toString(36).toUpperCase()}-${suffix}`;
   const handle = `WEB-${stamp}`;
   const geom = createEntityGeometry({
     dwgHandle: handle,
@@ -486,7 +493,10 @@ export function buildZoneFromPolygon(input: {
     rawGeometry: {
       kind: 'Polyline',
       closed: true,
-      vertices: input.vertices.map((v) => ({ x: round2(v.x), y: round2(v.y) })),
+      vertices: input.vertices.map((v) => ({
+        x: Math.round(v.x * 10000) / 10000,
+        y: Math.round(v.y * 10000) / 10000,
+      })),
     },
     trueColorHex: input.colorOverride ?? '#0284C7',
     syncStatus: 'APP_LOGICAL',

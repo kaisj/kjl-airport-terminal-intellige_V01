@@ -76,6 +76,7 @@ import {
   autoNameZonesFromGeometries,
   bulkUpdateZones,
   splitZoneWithLine,
+  splitZoneWithPolyline,
   type BulkZonePatch,
   type CadTextRecord,
 } from './engines/zoneAuditEngine';
@@ -479,32 +480,64 @@ export default function App() {
     }
   }, [project.levels, project.scenarios, activeLevelId, activeScenarioId]);
 
-  // Commit helper with Undo history + live validation refresh
+  // Commit helper with clean Undo/Redo history (no nested setState inside updater) + live validation refresh
   const commitProject = useCallback((updater: (prev: AirportProject) => AirportProject, scenarioIdOverride?: string) => {
-    setProject((prev) => {
-      setUndoStack((u) => [...u.slice(-19), prev]);
-      setRedoStack([]);
-      const next = updater(prev);
-      const stamped: AirportProject = { ...next, updatedAt: new Date().toISOString() };
-      stamped.validationIssues = runProjectValidation(stamped, scenarioIdOverride ?? activeScenarioId);
-      return stamped;
-    });
+    const prev = projectRef.current;
+    const next = updater(prev);
+    if (next === prev) return;
+    const stamped: AirportProject = { ...next, updatedAt: new Date().toISOString() };
+    stamped.validationIssues = runProjectValidation(stamped, scenarioIdOverride ?? activeScenarioId);
+    projectRef.current = stamped;
+    setUndoStack((u) => [...u.slice(-29), prev]);
+    setRedoStack([]);
+    setProject(stamped);
   }, [activeScenarioId]);
 
-  const handleUndo = () => {
+  const pruneSelectionForProject = useCallback((proj: AirportProject) => {
+    const zoneIds = new Set(proj.zones.map((z) => z.id));
+    const nodeIds = new Set(proj.nodes.map((n) => n.id));
+    const segIds = new Set(proj.segments.map((s) => s.id));
+    const eqIds = new Set(proj.equipment.map((e) => e.id));
+    const flIds = new Set((proj.drawnFlowLines ?? []).map((f) => f.id));
+    const opIds = new Set((proj.openings ?? []).map((o) => o.id));
+    const gIds = new Set(proj.geometries.map((g) => g.id));
+    setSelectedTargets((cur) => cur.filter((t) => {
+      switch (t.kind) {
+        case 'ZONE': return zoneIds.has(t.id);
+        case 'NODE': return nodeIds.has(t.id);
+        case 'SEGMENT': return segIds.has(t.id);
+        case 'EQUIPMENT': return eqIds.has(t.id);
+        case 'FLOW_LINE': return flIds.has(t.id);
+        case 'OPENING': return opIds.has(t.id);
+        case 'GEOMETRY': return gIds.has(t.id);
+        default: return true;
+      }
+    }));
+  }, []);
+
+  const handleUndo = useCallback(() => {
     if (undoStack.length === 0) return;
     const prev = undoStack[undoStack.length - 1];
-    setRedoStack((r) => [...r, project]);
+    const current = projectRef.current;
+    setRedoStack((r) => [...r, current]);
     setUndoStack((u) => u.slice(0, -1));
+    projectRef.current = prev;
     setProject(prev);
-  };
-  const handleRedo = () => {
+    pruneSelectionForProject(prev);
+    showToast('Action annulée (Ctrl+Y pour rétablir).', 'info');
+  }, [undoStack, pruneSelectionForProject, showToast]);
+
+  const handleRedo = useCallback(() => {
     if (redoStack.length === 0) return;
     const next = redoStack[redoStack.length - 1];
-    setUndoStack((u) => [...u, project]);
+    const current = projectRef.current;
+    setUndoStack((u) => [...u, current]);
     setRedoStack((r) => r.slice(0, -1));
+    projectRef.current = next;
     setProject(next);
-  };
+    pruneSelectionForProject(next);
+    showToast('Action rétablie.', 'info');
+  }, [redoStack, pruneSelectionForProject, showToast]);
 
   // Raccourcis standard Ctrl+Z (annuler) / Ctrl+Y ou Ctrl+Maj+Z (rétablir),
   // valables dans tous les modules — jamais dans un champ de saisie, où
@@ -1015,91 +1048,79 @@ export default function App() {
     showToast(`${toMerge.length} zones fusionnées (${Math.round(merged.areaMeters2)} m²). (Ctrl+Z pour annuler)`, 'success');
   }, [project.zones, commitProject, showToast]);
 
-  const applyPolygonSplit = useCallback((zoneId: string, p1: Point2D, p2: Point2D) => {
-    let created: [string, string] | null = null;
+  const splitSuffix = (index: number): string => {
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    if (index < letters.length) return letters[index];
+    return `${letters[Math.floor(index / letters.length) - 1]}${letters[index % letters.length]}`;
+  };
+
+  const applyPolylineSplit = useCallback((zoneId: string, cutPoints: Point2D[]) => {
+    let createdIds: string[] = [];
+    let areaSummary = '';
     commitProject((prev) => {
       const zone = prev.zones.find((z) => z.id === zoneId);
       if (!zone) return prev;
       const geomById = new Map(prev.geometries.map((g) => [g.id, g]));
-      const split = splitZoneWithLine(zone, geomById, p1, p2);
-      const now = new Date().toISOString();
-      if (!split) return prev;
+      const result = splitZoneWithPolyline(zone, geomById, cutPoints);
+      if (!result || result.pieces.length < 2) return prev;
 
+      const now = new Date().toISOString();
       const srcGeom = geomById.get(zone.geometryRefs[0]);
       const baseLayerId = srcGeom?.layerId ?? prev.layers[0]?.id ?? 'layer-drawn';
       const baseDrawingId = srcGeom?.drawingId ?? prev.drawings[0]?.id ?? 'dwg-local';
-      const builtA = buildZoneFromPolygon({
-        vertices: split.polyA.map((v) => ({ x: v.x, y: v.y })),
-        code: `${zone.code}-A`,
-        name: `${zone.name} — A`,
-        categoryId: zone.categoryId,
-        accessRestriction: zone.accessRestriction,
-        colorOverride: zone.colorOverride,
-        levelId: zone.levelId,
-        drawingId: baseDrawingId,
-        layerId: baseLayerId,
+
+      const newGeoms: EntityGeometry[] = [];
+      const newZones: Zone[] = [];
+      result.pieces.forEach((pc, idx) => {
+        const suf = splitSuffix(idx);
+        const built = buildZoneFromPolygon({
+          vertices: pc.vertices.map((v) => ({ x: v.x, y: v.y })),
+          code: `${zone.code}-${suf}`,
+          name: `${zone.name} — ${suf}`,
+          categoryId: zone.categoryId,
+          accessRestriction: zone.accessRestriction,
+          colorOverride: zone.colorOverride,
+          levelId: zone.levelId,
+          drawingId: baseDrawingId,
+          layerId: baseLayerId,
+          idSuffix: suf,
+        });
+        const geom: EntityGeometry = { ...built.geometry, syncStatus: 'APP_LOGICAL' };
+        newGeoms.push(geom);
+        newZones.push({
+          ...zone,
+          id: built.zone.id,
+          code: `${zone.code}-${suf}`,
+          name: `${zone.name} — ${suf}`,
+          geometryRefs: [geom.id],
+          areaMeters2: pc.area,
+          perimeterMeters: pc.perimeter,
+          isLogicalSplit: true,
+          parentZoneIds: [zone.id],
+          syncState: 'APP_ONLY',
+          updatedAt: now,
+        });
       });
-      const builtB = buildZoneFromPolygon({
-        vertices: split.polyB.map((v) => ({ x: v.x, y: v.y })),
-        code: `${zone.code}-B`,
-        name: `${zone.name} — B`,
-        categoryId: zone.categoryId,
-        accessRestriction: zone.accessRestriction,
-        colorOverride: zone.colorOverride,
-        levelId: zone.levelId,
-        drawingId: baseDrawingId,
-        layerId: baseLayerId,
-      });
-      const geomA: EntityGeometry = { ...builtA.geometry, syncStatus: 'APP_LOGICAL' };
-      const geomB: EntityGeometry = { ...builtB.geometry, syncStatus: 'APP_LOGICAL' };
-      const zA: Zone = {
-        ...zone,
-        id: builtA.zone.id,
-        code: `${zone.code}-A`,
-        name: `${zone.name} — A`,
-        geometryRefs: [geomA.id],
-        areaMeters2: split.areaA,
-        perimeterMeters: split.perimeterA,
-        isLogicalSplit: true,
-        parentZoneIds: [zone.id],
-        syncState: 'APP_ONLY',
-        updatedAt: now,
-      };
-      const zB: Zone = {
-        ...zone,
-        id: builtB.zone.id,
-        code: `${zone.code}-B`,
-        name: `${zone.name} — B`,
-        geometryRefs: [geomB.id],
-        areaMeters2: split.areaB,
-        perimeterMeters: split.perimeterB,
-        isLogicalSplit: true,
-        parentZoneIds: [zone.id],
-        syncState: 'APP_ONLY',
-        updatedAt: now,
-      };
-      created = [zA.id, zB.id];
+      createdIds = newZones.map((z) => z.id);
+      areaSummary = newZones.map((z) => `${Math.round(z.areaMeters2)} m²`).join(' + ');
       return {
         ...prev,
-        geometries: [...prev.geometries, geomA, geomB],
-        zones: [...prev.zones.filter((z) => z.id !== zoneId), zA, zB],
+        geometries: [...prev.geometries, ...newGeoms],
+        zones: [...prev.zones.filter((z) => z.id !== zoneId), ...newZones],
       };
     });
-    if (created) {
-      setSelectedTargets([
-        { kind: 'ZONE', id: created[0] },
-        { kind: 'ZONE', id: created[1], multi: true },
-      ]);
-      showToast('Zone divisée en 2 parties. (Ctrl+Z pour annuler)', 'success');
+    if (createdIds.length >= 2) {
+      setSelectedTargets(createdIds.map((id, i) => ({ kind: 'ZONE', id, multi: i > 0 })));
+      showToast(`Zone divisée en ${createdIds.length} entités (${areaSummary}). Ctrl+Z pour annuler.`, 'success');
     } else {
-      showToast('La ligne de coupe ne traverse pas un contour simple fermé.', 'warning');
+      showToast('La ligne polygonale doit traverser la zone pour former au moins 2 entités.', 'warning');
     }
   }, [commitProject, showToast]);
 
   const handleSplitZone = useCallback((zoneId: string, mode: 'horizontal' | 'vertical' | 'canvas') => {
     if (mode === 'canvas') {
       setSplitZoneTrigger({ zoneId, nonce: Date.now() });
-      showToast('Cliquez 2 points sur le plan pour tracer la ligne de coupe.', 'info');
+      showToast('Tracez la ligne polygonale (2+ points, Entrée ou double-clic pour fractionner).', 'info');
       return;
     }
     const zone = project.zones.find((z) => z.id === zoneId);
@@ -1112,8 +1133,8 @@ export default function App() {
     const p1 = mode === 'horizontal' ? { x: cx - span, y: cy } : { x: cx, y: cy - span };
     const p2 = mode === 'horizontal' ? { x: cx + span, y: cy } : { x: cx, y: cy + span };
     const geomById = new Map(project.geometries.map((g) => [g.id, g]));
-    if (splitZoneWithLine(zone, geomById, p1, p2)) {
-      applyPolygonSplit(zoneId, p1, p2);
+    if (splitZoneWithPolyline(zone, geomById, [p1, p2]) || splitZoneWithLine(zone, geomById, p1, p2)) {
+      applyPolylineSplit(zoneId, [p1, p2]);
     } else {
       // Fallback: logical split if geometry is multi-part or non-polyline
       const [zA, zB] = logicalSplitZone(zone, 0.5);
@@ -1127,7 +1148,7 @@ export default function App() {
       ]);
       showToast('Zone séparée logiquement en 2 parties (contour complexe).', 'info');
     }
-  }, [project.zones, project.geometries, applyPolygonSplit, commitProject, showToast]);
+  }, [project.zones, project.geometries, applyPolylineSplit, commitProject, showToast]);
 
   const handleAutoNameZones = useCallback((ids?: string[], overwriteVerified = false) => {
     let renamed = 0;
@@ -1909,7 +1930,11 @@ export default function App() {
               pmrSpeed={pmrSpeed}
               onChangePmrSpeed={setPmrSpeed}
               splitZoneTrigger={splitZoneTrigger}
-              onCompleteSplitZoneLine={applyPolygonSplit}
+              onCompleteSplitZonePolyline={applyPolylineSplit}
+              canUndo={undoStack.length > 0}
+              canRedo={redoStack.length > 0}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
               progressiveReveal={progressiveReveal}
               onToggleProgressiveReveal={() => setProgressiveReveal((v) => !v)}
               densityFactor={densityFactor}

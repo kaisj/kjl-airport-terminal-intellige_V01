@@ -845,11 +845,11 @@ export function RightInspectorDrawer({
                   <button
                     type="button"
                     onClick={() => onSplitZone(zone.id, 'canvas')}
-                    title={lang === 'fr' ? 'Tracer une ligne de coupe libre sur le plan' : 'Draw a free cut line on the canvas'}
+                    title={lang === 'fr' ? 'Tracer une ligne polygonale de découpe (2+ points, double-clic ou Entrée pour fractionner en plusieurs entités)' : 'Draw a polygonal cut line (2+ points, double-click or Enter to split into multiple entities)'}
                     className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-[10px] font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
                   >
                     <Crosshair className="w-3 h-3" />
-                    {lang === 'fr' ? 'Libre' : 'Line'}
+                    {lang === 'fr' ? 'Polyligne' : 'Polyline'}
                   </button>
                 </div>
               )}
