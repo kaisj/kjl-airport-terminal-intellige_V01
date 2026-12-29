@@ -8,3 +8,4 @@ coverage/
 !.env.example
 
 .kjl_cache/
+.public/assets/aistudio/
