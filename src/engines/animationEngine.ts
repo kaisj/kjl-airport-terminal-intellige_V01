@@ -8,7 +8,7 @@ import { polylineLength, samplePointAlongPolyline } from './geometryEngine';
 
 export interface AnimatedTrack {
   id: string;
-  kind: 'PASSENGER' | 'BAGGAGE' | 'VEHICLE';
+  kind: 'PASSENGER' | 'BAGGAGE' | 'VEHICLE' | 'PMR';
   colorHex: string;
   points: Point2D[];
   lengthMeters: number;

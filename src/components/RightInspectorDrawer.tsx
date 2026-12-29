@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertTriangle, ArrowUpDown, BadgeCheck, Car, CheckCircle2, Crosshair, Eye, EyeOff, Layers, PlaneTakeoff, Shield, ShieldAlert, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { AlertTriangle, ArrowUpDown, BadgeCheck, Car, CheckCircle2, Combine, Crosshair, Eye, EyeOff, Layers, PlaneTakeoff, Scissors, Shield, ShieldAlert, ShieldCheck, Sparkles, Trash2, Wand2, X } from 'lucide-react';
 import type {
   AccessRestriction,
   AirportProject,
@@ -47,7 +47,13 @@ interface RightInspectorDrawerProps {
   selectedTargets: SelectionTarget[];
   onClose: () => void;
   onUpdateZone: (id: string, patch: Partial<Zone>) => void;
+  onBulkUpdateZones?: (ids: string[], patch: { categoryId?: string; lotId?: string; accessRestriction?: AccessRestriction; verifiedByUser?: boolean }) => void;
+  onMergeZones?: (ids: string[]) => void;
+  onSplitZone?: (id: string, mode: 'horizontal' | 'vertical' | 'canvas') => void;
+  onAutoNameZones?: (ids?: string[], overwriteVerified?: boolean) => void;
+  onOpenZoneAudit?: () => void;
   onDeleteZone?: (id: string) => void;
+  onDeleteZones?: (ids: string[]) => void;
   onUpdateProgress: (zoneId: string, patch: Partial<ProgressRecord>) => void;
   onUpdateNode: (id: string, patch: Partial<CirculationNode>) => void;
   onUpdateSegment: (id: string, patch: Partial<CirculationSegment>) => void;
@@ -218,12 +224,16 @@ function MandatorySecurityBadgeCard({
 }
 
 export function RightInspectorDrawer({
-  project, selectedTargets, onClose, onUpdateZone, onDeleteZone, onUpdateProgress,
+  project, selectedTargets, onClose, onUpdateZone, onBulkUpdateZones, onMergeZones,
+  onSplitZone, onAutoNameZones, onOpenZoneAudit, onDeleteZone, onDeleteZones, onUpdateProgress,
   onUpdateNode, onUpdateSegment, onUpdateEquipment, onDeleteEquipment,
   onUpdateFlowLine, onDeleteFlowLine, onUpdateOpening, onDeleteOpening, onJumpToLevel,
   domainFilter = 'ALL', onSetDomainFilter, showZoneRestrictions = true, onToggleZoneRestrictions,
   lang,
 }: RightInspectorDrawerProps) {
+  const [bulkCatId, setBulkCatId] = useState('');
+  const [bulkLotId, setBulkLotId] = useState('');
+  const [bulkAccess, setBulkAccess] = useState('');
   const primary = selectedTargets[0];
 
   if (!primary) {
@@ -236,6 +246,16 @@ export function RightInspectorDrawer({
             ? 'Cliquez sur une zone, un nœud, un segment ou un équipement BHS pour afficher et éditer ses propriétés. Plusieurs objets superposés au même endroit ? Tab (Maj+Tab) bascule la sélection entre eux.'
             : 'Click any zone, node, segment, or BHS equipment to inspect and edit its properties. Several objects stacked at the same spot? Tab (Shift+Tab) cycles the selection between them.'}
         </p>
+        {onOpenZoneAudit && (
+          <button
+            type="button"
+            onClick={onOpenZoneAudit}
+            className="mt-4 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border studio-border studio-surface-alt hover:border-amber-500/50 text-[11px] font-medium studio-ink cursor-pointer"
+          >
+            <Wand2 className="w-3.5 h-3.5 text-amber-500" />
+            {lang === 'fr' ? 'Audit & nettoyage zones' : 'Zone audit & cleanup'}
+          </button>
+        )}
       </aside>
     );
   }
@@ -301,7 +321,107 @@ export function RightInspectorDrawer({
             </div>
           </div>
         )}
-        <div className="p-3 overflow-y-auto space-y-1.5">
+        {/* Édition en lot & actions rapides */}
+        <div className="px-3 pt-2.5 pb-2 border-b studio-border space-y-2">
+          <div className="text-[10px] font-bold tracking-wider uppercase studio-ink-muted">
+            {lang === 'fr' ? 'Édition en lot' : 'Bulk edit'}
+          </div>
+          {onBulkUpdateZones && (
+            <div className="space-y-1.5">
+              <select
+                value={bulkCatId}
+                onChange={(e) => setBulkCatId(e.target.value)}
+                aria-label={lang === 'fr' ? 'Catégorie en lot' : 'Bulk category'}
+                className="studio-input w-full px-2 py-1 text-[11px]"
+              >
+                <option value="">{lang === 'fr' ? '— Catégorie (inchangée) —' : '— Category (unchanged) —'}</option>
+                {project.categories.map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
+              </select>
+              <select
+                value={bulkLotId}
+                onChange={(e) => setBulkLotId(e.target.value)}
+                aria-label={lang === 'fr' ? 'Lot en lot' : 'Bulk lot'}
+                className="studio-input w-full px-2 py-1 text-[11px]"
+              >
+                <option value="">{lang === 'fr' ? '— Lot (inchangé) —' : '— Lot (unchanged) —'}</option>
+                {project.lots.map((l) => <option key={l.id} value={l.id}>{l.code} · {l.name}</option>)}
+              </select>
+              <select
+                value={bulkAccess}
+                onChange={(e) => setBulkAccess(e.target.value)}
+                aria-label={lang === 'fr' ? 'Accès en lot' : 'Bulk access'}
+                className="studio-input w-full px-2 py-1 text-[11px]"
+              >
+                <option value="">{lang === 'fr' ? '— Accès (inchangé) —' : '— Access (unchanged) —'}</option>
+                {Object.entries(ACCESS_LABELS).map(([k, v]) => <option key={k} value={k}>{lang === 'fr' ? v.fr : v.en}</option>)}
+              </select>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={!bulkCatId && !bulkLotId && !bulkAccess}
+                  onClick={() => {
+                    onBulkUpdateZones(zones.map((z) => z.id), {
+                      ...(bulkCatId ? { categoryId: bulkCatId } : {}),
+                      ...(bulkLotId ? { lotId: bulkLotId } : {}),
+                      ...(bulkAccess ? { accessRestriction: bulkAccess as AccessRestriction } : {}),
+                    });
+                    setBulkCatId('');
+                    setBulkLotId('');
+                    setBulkAccess('');
+                  }}
+                  className="px-2 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-[10.5px] font-semibold cursor-pointer disabled:cursor-default"
+                >
+                  {lang === 'fr' ? `Appliquer (${zones.length})` : `Apply (${zones.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onBulkUpdateZones(zones.map((z) => z.id), { verifiedByUser: true })}
+                  className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border studio-border studio-surface-alt hover:border-emerald-500/50 text-[10.5px] font-medium studio-ink cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                  {lang === 'fr' ? 'Vérifiées' : 'Verify'}
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+            {onMergeZones && (
+              <button
+                type="button"
+                onClick={() => onMergeZones(zones.map((z) => z.id))}
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-indigo-500/35 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[10.5px] font-semibold cursor-pointer"
+              >
+                <Combine className="w-3 h-3" />
+                {lang === 'fr' ? 'Fusionner' : 'Merge'}
+              </button>
+            )}
+            {onAutoNameZones && (
+              <button
+                type="button"
+                onClick={() => onAutoNameZones(zones.map((z) => z.id), true)}
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 text-[10.5px] font-semibold cursor-pointer"
+              >
+                <Sparkles className="w-3 h-3" />
+                {lang === 'fr' ? 'Auto-nommer' : 'Auto-name'}
+              </button>
+            )}
+          </div>
+          {(onDeleteZones || onDeleteZone) && (
+            <button
+              type="button"
+              onClick={() => {
+                const ids = zones.map((z) => z.id);
+                if (onDeleteZones) onDeleteZones(ids);
+                else if (onDeleteZone) ids.forEach((id) => onDeleteZone(id));
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-[10.5px] font-medium cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+              {lang === 'fr' ? `Supprimer les ${zones.length} zones` : `Delete ${zones.length} zones`}
+            </button>
+          )}
+        </div>
+        <div className="p-3 overflow-y-auto space-y-1.5 flex-1">
           {zones.map((z) => {
             const isAir = isAirsideZone(z, catById);
             return (
@@ -696,14 +816,76 @@ export function RightInspectorDrawer({
             <input value={prog?.contractor ?? ''} onChange={(e) => onUpdateProgress(zone.id, { contractor: e.target.value })} placeholder={lang === 'fr' ? 'Entreprise' : 'Contractor'} className="studio-input w-full px-2.5 py-1.5" />
           </div>
 
-          {zone.syncState === 'APP_ONLY' && onDeleteZone && (
+          {/* Outils de découpe, auto-nommage & audit */}
+          {(onSplitZone || onAutoNameZones || onOpenZoneAudit) && (
+            <div className="border-t studio-border pt-3 space-y-1.5">
+              <div className="text-[10px] font-bold tracking-wider uppercase studio-ink-muted">
+                {lang === 'fr' ? 'Outils de zone' : 'Zone tools'}
+              </div>
+              {onSplitZone && (
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onSplitZone(zone.id, 'horizontal')}
+                    title={lang === 'fr' ? 'Diviser horizontalement au centre' : 'Split horizontally at center'}
+                    className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg border studio-border studio-surface-alt hover:border-sky-500/50 text-[10px] font-medium studio-ink cursor-pointer"
+                  >
+                    <Scissors className="w-3 h-3 text-sky-500" />
+                    {lang === 'fr' ? 'Coupe H' : 'Split H'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSplitZone(zone.id, 'vertical')}
+                    title={lang === 'fr' ? 'Diviser verticalement au centre' : 'Split vertically at center'}
+                    className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg border studio-border studio-surface-alt hover:border-sky-500/50 text-[10px] font-medium studio-ink cursor-pointer"
+                  >
+                    <Scissors className="w-3 h-3 text-sky-500 rotate-90" />
+                    {lang === 'fr' ? 'Coupe V' : 'Split V'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSplitZone(zone.id, 'canvas')}
+                    title={lang === 'fr' ? 'Tracer une ligne de coupe libre sur le plan' : 'Draw a free cut line on the canvas'}
+                    className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-[10px] font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+                  >
+                    <Crosshair className="w-3 h-3" />
+                    {lang === 'fr' ? 'Libre' : 'Line'}
+                  </button>
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-1.5">
+                {onAutoNameZones && (
+                  <button
+                    type="button"
+                    onClick={() => onAutoNameZones([zone.id], true)}
+                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border studio-border studio-surface-alt hover:border-violet-500/50 text-[10.5px] font-medium studio-ink cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3 text-violet-500" />
+                    {lang === 'fr' ? 'Auto-nommer' : 'Auto-name'}
+                  </button>
+                )}
+                {onOpenZoneAudit && (
+                  <button
+                    type="button"
+                    onClick={onOpenZoneAudit}
+                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border studio-border studio-surface-alt hover:border-amber-500/50 text-[10.5px] font-medium studio-ink cursor-pointer"
+                  >
+                    <Wand2 className="w-3 h-3 text-amber-500" />
+                    {lang === 'fr' ? 'Audit zones' : 'Zone audit'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {onDeleteZone && (
             <button
               type="button"
               onClick={() => onDeleteZone(zone.id)}
               className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-xs font-medium cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              {lang === 'fr' ? 'Supprimer cette zone tracée' : 'Delete drawn zone'}
+              {lang === 'fr' ? 'Supprimer cette zone' : 'Delete this zone'}
             </button>
           )}
 

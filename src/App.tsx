@@ -72,11 +72,19 @@ import {
   logicalSplitZone,
   suggestCategoryId,
 } from './engines/zoneIntelligenceEngine';
+import {
+  autoNameZonesFromGeometries,
+  bulkUpdateZones,
+  splitZoneWithLine,
+  type BulkZonePatch,
+  type CadTextRecord,
+} from './engines/zoneAuditEngine';
 import { createManualOpening, detectOpenings, findStoredOpeningNear, registerDetectedOpenings, type ManualOpeningInput } from './engines/openingEngine';
 import type { Opening } from './schema/types';
 import { DxfImportWizardModal } from './components/DxfImportWizardModal';
 import { ImportDrawingModal, type PrefilledDrawingFile } from './components/ImportDrawingModal';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
+import { ZoneAuditModal } from './components/ZoneAuditModal';
 import { GuidedTour } from './components/GuidedTour';
 import { HelpCenter } from './components/HelpCenter';
 import { LeftContextDrawer } from './components/LeftContextDrawer';
@@ -180,6 +188,10 @@ export default function App() {
   const [animSpeed, setAnimSpeed] = useState(1);
   const [paxSpeed, setPaxSpeed] = useState(1);
   const [baggageSpeed, setBaggageSpeed] = useState(1);
+  const [vehicleSpeed, setVehicleSpeed] = useState(1);
+  const [pmrSpeed, setPmrSpeed] = useState(1);
+  const [zoneAuditOpen, setZoneAuditOpen] = useState(false);
+  const [splitZoneTrigger, setSplitZoneTrigger] = useState<{ zoneId: string; nonce: number } | null>(null);
   const [progressiveReveal, setProgressiveReveal] = useState(false);
   const [densityFactor, setDensityFactor] = useState(1.0);
 
@@ -972,12 +984,181 @@ export default function App() {
 
   const handleDeleteZone = (id: string) => handleDeleteZones([id]);
 
+  const handleBulkUpdateZones = useCallback((ids: string[], patch: BulkZonePatch) => {
+    let count = 0;
+    commitProject((prev) => {
+      const res = bulkUpdateZones(prev.zones, ids, patch);
+      count = res.updatedCount;
+      return { ...prev, zones: res.zones };
+    });
+    if (count > 0) {
+      showToast(`${count} zone(s) mise(s) à jour en lot.`, 'success');
+    }
+  }, [commitProject, showToast]);
+
+  const handleMergeZones = useCallback((ids: string[]) => {
+    const idSet = new Set(ids);
+    const toMerge = project.zones.filter((z) => idSet.has(z.id));
+    if (toMerge.length < 2) return;
+    const first = toMerge[0];
+    const merged = logicalMergeZones(
+      toMerge,
+      `${first.name} (+${toMerge.length - 1})`,
+      `${first.code}+`,
+    );
+    if (!merged) return;
+    commitProject((prev) => ({
+      ...prev,
+      zones: [...prev.zones.filter((z) => !idSet.has(z.id)), merged],
+    }));
+    setSelectedTargets([{ kind: 'ZONE', id: merged.id }]);
+    showToast(`${toMerge.length} zones fusionnées (${Math.round(merged.areaMeters2)} m²). (Ctrl+Z pour annuler)`, 'success');
+  }, [project.zones, commitProject, showToast]);
+
+  const applyPolygonSplit = useCallback((zoneId: string, p1: Point2D, p2: Point2D) => {
+    let created: [string, string] | null = null;
+    commitProject((prev) => {
+      const zone = prev.zones.find((z) => z.id === zoneId);
+      if (!zone) return prev;
+      const geomById = new Map(prev.geometries.map((g) => [g.id, g]));
+      const split = splitZoneWithLine(zone, geomById, p1, p2);
+      const now = new Date().toISOString();
+      if (!split) return prev;
+
+      const srcGeom = geomById.get(zone.geometryRefs[0]);
+      const baseLayerId = srcGeom?.layerId ?? prev.layers[0]?.id ?? 'layer-drawn';
+      const baseDrawingId = srcGeom?.drawingId ?? prev.drawings[0]?.id ?? 'dwg-local';
+      const builtA = buildZoneFromPolygon({
+        vertices: split.polyA.map((v) => ({ x: v.x, y: v.y })),
+        code: `${zone.code}-A`,
+        name: `${zone.name} — A`,
+        categoryId: zone.categoryId,
+        accessRestriction: zone.accessRestriction,
+        colorOverride: zone.colorOverride,
+        levelId: zone.levelId,
+        drawingId: baseDrawingId,
+        layerId: baseLayerId,
+      });
+      const builtB = buildZoneFromPolygon({
+        vertices: split.polyB.map((v) => ({ x: v.x, y: v.y })),
+        code: `${zone.code}-B`,
+        name: `${zone.name} — B`,
+        categoryId: zone.categoryId,
+        accessRestriction: zone.accessRestriction,
+        colorOverride: zone.colorOverride,
+        levelId: zone.levelId,
+        drawingId: baseDrawingId,
+        layerId: baseLayerId,
+      });
+      const geomA: EntityGeometry = { ...builtA.geometry, syncStatus: 'APP_LOGICAL' };
+      const geomB: EntityGeometry = { ...builtB.geometry, syncStatus: 'APP_LOGICAL' };
+      const zA: Zone = {
+        ...zone,
+        id: builtA.zone.id,
+        code: `${zone.code}-A`,
+        name: `${zone.name} — A`,
+        geometryRefs: [geomA.id],
+        areaMeters2: split.areaA,
+        perimeterMeters: split.perimeterA,
+        isLogicalSplit: true,
+        parentZoneIds: [zone.id],
+        syncState: 'APP_ONLY',
+        updatedAt: now,
+      };
+      const zB: Zone = {
+        ...zone,
+        id: builtB.zone.id,
+        code: `${zone.code}-B`,
+        name: `${zone.name} — B`,
+        geometryRefs: [geomB.id],
+        areaMeters2: split.areaB,
+        perimeterMeters: split.perimeterB,
+        isLogicalSplit: true,
+        parentZoneIds: [zone.id],
+        syncState: 'APP_ONLY',
+        updatedAt: now,
+      };
+      created = [zA.id, zB.id];
+      return {
+        ...prev,
+        geometries: [...prev.geometries, geomA, geomB],
+        zones: [...prev.zones.filter((z) => z.id !== zoneId), zA, zB],
+      };
+    });
+    if (created) {
+      setSelectedTargets([
+        { kind: 'ZONE', id: created[0] },
+        { kind: 'ZONE', id: created[1], multi: true },
+      ]);
+      showToast('Zone divisée en 2 parties. (Ctrl+Z pour annuler)', 'success');
+    } else {
+      showToast('La ligne de coupe ne traverse pas un contour simple fermé.', 'warning');
+    }
+  }, [commitProject, showToast]);
+
+  const handleSplitZone = useCallback((zoneId: string, mode: 'horizontal' | 'vertical' | 'canvas') => {
+    if (mode === 'canvas') {
+      setSplitZoneTrigger({ zoneId, nonce: Date.now() });
+      showToast('Cliquez 2 points sur le plan pour tracer la ligne de coupe.', 'info');
+      return;
+    }
+    const zone = project.zones.find((z) => z.id === zoneId);
+    if (!zone) return;
+    const geom = project.geometries.find((g) => g.id === zone.geometryRefs[0]);
+    if (!geom) return;
+    const cx = (geom.bbox.minX + geom.bbox.maxX) / 2;
+    const cy = (geom.bbox.minY + geom.bbox.maxY) / 2;
+    const span = Math.max(geom.bbox.maxX - geom.bbox.minX, geom.bbox.maxY - geom.bbox.minY, 10) * 2;
+    const p1 = mode === 'horizontal' ? { x: cx - span, y: cy } : { x: cx, y: cy - span };
+    const p2 = mode === 'horizontal' ? { x: cx + span, y: cy } : { x: cx, y: cy + span };
+    const geomById = new Map(project.geometries.map((g) => [g.id, g]));
+    if (splitZoneWithLine(zone, geomById, p1, p2)) {
+      applyPolygonSplit(zoneId, p1, p2);
+    } else {
+      // Fallback: logical split if geometry is multi-part or non-polyline
+      const [zA, zB] = logicalSplitZone(zone, 0.5);
+      commitProject((prev) => ({
+        ...prev,
+        zones: [...prev.zones.filter((z) => z.id !== zoneId), zA, zB],
+      }));
+      setSelectedTargets([
+        { kind: 'ZONE', id: zA.id },
+        { kind: 'ZONE', id: zB.id, multi: true },
+      ]);
+      showToast('Zone séparée logiquement en 2 parties (contour complexe).', 'info');
+    }
+  }, [project.zones, project.geometries, applyPolygonSplit, commitProject, showToast]);
+
+  const handleAutoNameZones = useCallback((ids?: string[], overwriteVerified = false) => {
+    let renamed = 0;
+    let reclass = 0;
+    commitProject((prev) => {
+      const res = autoNameZonesFromGeometries(
+        prev.zones,
+        prev.geometries,
+        prev.layers,
+        prev.cadTexts ?? [],
+        prev.classificationRules,
+        prev.categories,
+        { targetIds: ids, overwriteVerified },
+      );
+      renamed = res.renamedCount;
+      reclass = res.reclassifiedCount;
+      return { ...prev, zones: res.zones };
+    });
+    if (renamed === 0 && reclass === 0) {
+      showToast('Aucun texte ou convention CAD supplémentaire trouvé pour renommer.', 'info');
+    } else {
+      showToast(`${renamed} zone(s) renommée(s), ${reclass} reclassée(s) depuis les textes/calques CAD.`, 'success');
+    }
+  }, [commitProject, showToast]);
+
   // Touche Suppr (Delete) : supprime toutes les zones sélectionnées (Ctrl+Z pour annuler).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Delete' && e.key !== 'Del') return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-      if (validationOpen || helpOpen || tourOpen || dxfWizardOpen || importDrawingOpen || projectManagerOpen) return;
+      if (validationOpen || helpOpen || tourOpen || dxfWizardOpen || importDrawingOpen || projectManagerOpen || zoneAuditOpen) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
@@ -996,6 +1177,7 @@ export default function App() {
     dxfWizardOpen,
     importDrawingOpen,
     projectManagerOpen,
+    zoneAuditOpen,
     handleDeleteZones,
   ]);
 
@@ -1206,6 +1388,14 @@ export default function App() {
         const adj = computeZoneAdjacencies(mergedZones, allGeoms, 2.0);
         for (const z of mergedZones) z.adjacentZoneIds = adj[z.id] ?? [];
       }
+      const newCadTexts: CadTextRecord[] = result.texts.map((t) => ({
+        handle: t.handle,
+        text: t.text,
+        position: t.position,
+        layer: t.layer,
+        levelId: importedLevelId,
+      }));
+      const mergedCadTexts = [...(prev.cadTexts ?? []), ...newCadTexts].slice(-15000);
       return {
         ...prev,
         isDemoData: false,
@@ -1213,6 +1403,7 @@ export default function App() {
         levels: levelsMerged,
         layers: allLayers,
         geometries: allGeoms,
+        cadTexts: mergedCadTexts,
         zones: mergedZones,
       };
     };
@@ -1713,6 +1904,12 @@ export default function App() {
               onChangePaxSpeed={setPaxSpeed}
               baggageSpeed={baggageSpeed}
               onChangeBaggageSpeed={setBaggageSpeed}
+              vehicleSpeed={vehicleSpeed}
+              onChangeVehicleSpeed={setVehicleSpeed}
+              pmrSpeed={pmrSpeed}
+              onChangePmrSpeed={setPmrSpeed}
+              splitZoneTrigger={splitZoneTrigger}
+              onCompleteSplitZoneLine={applyPolygonSplit}
               progressiveReveal={progressiveReveal}
               onToggleProgressiveReveal={() => setProgressiveReveal((v) => !v)}
               densityFactor={densityFactor}
@@ -1816,7 +2013,13 @@ export default function App() {
             selectedTargets={selectedTargets}
             onClose={() => setUi((u) => ({ ...u, rightDrawerOpen: false }))}
             onUpdateZone={handleUpdateZone}
+            onBulkUpdateZones={handleBulkUpdateZones}
+            onMergeZones={handleMergeZones}
+            onSplitZone={handleSplitZone}
+            onAutoNameZones={handleAutoNameZones}
+            onOpenZoneAudit={() => setZoneAuditOpen(true)}
             onDeleteZone={handleDeleteZone}
+            onDeleteZones={handleDeleteZones}
             onUpdateProgress={handleUpdateProgress}
             onUpdateNode={handleUpdateNode}
             onUpdateSegment={handleUpdateSegment}
@@ -1843,6 +2046,20 @@ export default function App() {
         onLocate={handleLocateIssue}
         onUpdateStatus={handleUpdateIssueStatus}
         lang={ui.language}
+      />
+
+      <ZoneAuditModal
+        open={zoneAuditOpen}
+        onClose={() => setZoneAuditOpen(false)}
+        project={project}
+        activeLevelId={activeLevelId}
+        lang={ui.language}
+        onSelectZones={(ids) => {
+          setSelectedTargets(ids.map((id, i) => ({ kind: 'ZONE', id, multi: i > 0 })));
+          setUi((u) => ({ ...u, rightDrawerOpen: true }));
+        }}
+        onDeleteZones={handleDeleteZones}
+        onAutoNameZones={handleAutoNameZones}
       />
 
       <ProjectManagerModal

@@ -133,7 +133,8 @@ export type CanvasTool =
   | 'draw-security-zone'
   | 'draw-flow-line'
   | 'place-vertical'
-  | 'add-opening';
+  | 'add-opening'
+  | 'split-zone';
 export type SymbologyMode = 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP' | 'TOPO_COVERAGE';
 
 export interface SelectionTarget {
@@ -193,6 +194,12 @@ interface PlanCanvasProps {
   onChangePaxSpeed?: (s: number) => void;
   baggageSpeed?: number;
   onChangeBaggageSpeed?: (s: number) => void;
+  vehicleSpeed?: number;
+  onChangeVehicleSpeed?: (s: number) => void;
+  pmrSpeed?: number;
+  onChangePmrSpeed?: (s: number) => void;
+  splitZoneTrigger?: { zoneId: string; nonce: number } | null;
+  onCompleteSplitZoneLine?: (zoneId: string, p1: Point2D, p2: Point2D) => void;
   progressiveReveal: boolean;
   onToggleProgressiveReveal: () => void;
   densityFactor: number;
@@ -269,6 +276,8 @@ export function PlanCanvas({
   focusPointTrigger, svgRefExternal, lang, theme,
   isPlaying, onTogglePlay, onStopAnim, animSpeed, onChangeAnimSpeed,
   paxSpeed = 1, onChangePaxSpeed, baggageSpeed = 1, onChangeBaggageSpeed,
+  vehicleSpeed = 1, onChangeVehicleSpeed, pmrSpeed = 1, onChangePmrSpeed,
+  splitZoneTrigger, onCompleteSplitZoneLine,
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
   timelineMaxSec = 60, showTimelineBar, domainFilter = 'ALL', badgeTierFilter = 'ALL', showSelectedZoneRestrictions = true,
   onMoveZone, onMoveNode, mouseMoveEnabled = true, onCreateOpening,
@@ -296,10 +305,11 @@ export function PlanCanvas({
     return () => ro.disconnect();
   }, [svgRef]);
   const particleLayerRef = useRef<SVGGElement | null>(null);
-  const phaseByKindRef = useRef<{ PASSENGER: number; BAGGAGE: number; VEHICLE: number }>({
+  const phaseByKindRef = useRef<{ PASSENGER: number; BAGGAGE: number; VEHICLE: number; PMR: number }>({
     PASSENGER: 0,
     BAGGAGE: 0,
     VEHICLE: 0,
+    PMR: 0,
   });
   const animSpeedRef = useRef(animSpeed);
   animSpeedRef.current = animSpeed;
@@ -307,8 +317,20 @@ export function PlanCanvas({
   paxSpeedRef.current = paxSpeed;
   const baggageSpeedRef = useRef(baggageSpeed);
   baggageSpeedRef.current = baggageSpeed;
+  const vehicleSpeedRef = useRef(vehicleSpeed);
+  vehicleSpeedRef.current = vehicleSpeed;
+  const pmrSpeedRef = useRef(pmrSpeed);
+  pmrSpeedRef.current = pmrSpeed;
   const [speedPanelOpen, setSpeedPanelOpen] = useState(false);
   const [tool, setTool] = useState<CanvasTool>('select');
+  const [splitZoneId, setSplitZoneId] = useState<string | null>(null);
+  const [splitStartPt, setSplitStartPt] = useState<Point2D | null>(null);
+  useEffect(() => {
+    if (!splitZoneTrigger) return;
+    setSplitZoneId(splitZoneTrigger.zoneId);
+    setSplitStartPt(null);
+    setTool('split-zone');
+  }, [splitZoneTrigger]);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const presetsRef = useRef<HTMLDivElement | null>(null);
   // Fermeture du menu « Vues » au clic extérieur / Échap (le panneau est
@@ -893,12 +915,12 @@ export function PlanCanvas({
       chunks.forEach((pts, idx) => {
         tracks.push({
           id: `trk-pax-${pf.id}-${idx}`,
-          kind: 'PASSENGER',
+          kind: pf.type === 'PRM' ? 'PMR' : 'PASSENGER',
           colorHex: color,
           points: pts,
           lengthMeters: 0,
           particleCount: Math.max(2, Math.min(10, Math.round(rate / 95))),
-          speedScale: 0.9,
+          speedScale: pf.type === 'PRM' ? 0.65 : 0.9,
           label: pf.code,
         });
       });
@@ -990,6 +1012,16 @@ export function PlanCanvas({
         rect.setAttribute('fill-opacity', String(p.opacity));
         rect.setAttribute('transform', `rotate(${p.angleDeg} ${p.x} ${-p.y})`);
         g.appendChild(rect);
+      } else if (p.kind === 'PMR') {
+        const circle = document.createElementNS(svgNs, 'circle');
+        circle.setAttribute('cx', String(p.x));
+        circle.setAttribute('cy', String(-p.y));
+        circle.setAttribute('r', '1.1');
+        circle.setAttribute('fill', p.colorHex);
+        circle.setAttribute('stroke', theme === 'dark' ? '#FFFFFF' : '#1E1B4B');
+        circle.setAttribute('stroke-width', '0.3');
+        circle.setAttribute('fill-opacity', String(p.opacity));
+        g.appendChild(circle);
       } else {
         const circle = document.createElementNS(svgNs, 'circle');
         circle.setAttribute('cx', String(p.x));
@@ -1021,7 +1053,8 @@ export function PlanCanvas({
       animTimeRef.current = (animTimeRef.current + dt * gSpeed) % timelineMaxSec;
       phaseByKindRef.current.PASSENGER += dt * gSpeed * paxSpeedRef.current;
       phaseByKindRef.current.BAGGAGE += dt * gSpeed * baggageSpeedRef.current;
-      phaseByKindRef.current.VEHICLE += dt * gSpeed;
+      phaseByKindRef.current.VEHICLE += dt * gSpeed * vehicleSpeedRef.current;
+      phaseByKindRef.current.PMR += dt * gSpeed * pmrSpeedRef.current;
       renderParticlesToDom(animTimeRef.current);
       if (++uiTick % 8 === 0) setTimelineSec(animTimeRef.current);
       raf = requestAnimationFrame(step);
@@ -1428,6 +1461,20 @@ export function PlanCanvas({
         targetLevelId: verticalDraft.targetLevelId || undefined,
         functionDesc: verticalDraft.functionDesc,
       });
+      return;
+    }
+
+    if (tool === 'split-zone' && splitZoneId) {
+      if (!splitStartPt) {
+        setSplitStartPt(snapped);
+      } else {
+        if (Math.hypot(snapped.x - splitStartPt.x, snapped.y - splitStartPt.y) > 0.05) {
+          onCompleteSplitZoneLine?.(splitZoneId, splitStartPt, snapped);
+        }
+        setSplitStartPt(null);
+        setSplitZoneId(null);
+        setTool('select');
+      }
       return;
     }
 
@@ -2192,7 +2239,7 @@ export function PlanCanvas({
                   opacity={isDisabled ? 0.55 : isSel ? 1 : 0.78}
                   markerEnd={seg.direction === 'ONE_WAY' ? 'url(#kjl-arrow)' : undefined}
                   className={!isDisabled && isPlaying ? 'kjl-animated-flow' : isOver ? 'kjl-congestion-pulse' : undefined}
-                  style={!isDisabled && isPlaying ? { animationDuration: `${Math.max(0.25, 1.5 / Math.max(0.1, animSpeed * (seg.flowDomain === 'BHS' ? baggageSpeed : seg.flowDomain === 'VEHICLE' ? 1 : paxSpeed)))}s` } : undefined}
+                  style={!isDisabled && isPlaying ? { animationDuration: `${Math.max(0.25, 1.5 / Math.max(0.1, animSpeed * (seg.flowDomain === 'BHS' ? baggageSpeed : seg.flowDomain === 'VEHICLE' ? vehicleSpeed : paxSpeed)))}s` } : undefined}
                 />
               </g>
             );
@@ -2784,7 +2831,41 @@ export function PlanCanvas({
             ))}
           </g>
         )}
+
+        {/* Interactive Zone Split Cut Line Overlay */}
+        {tool === 'split-zone' && splitStartPt && cursorWcs && (
+          <g pointerEvents="none">
+            <line
+              x1={splitStartPt.x}
+              y1={-splitStartPt.y}
+              x2={cursorWcs.x}
+              y2={-cursorWcs.y}
+              stroke="#0EA5E9"
+              strokeWidth={Math.max(0.35, vb.w * 0.0022)}
+              strokeDasharray={`${Math.max(0.8, vb.w * 0.006)} ${Math.max(0.5, vb.w * 0.004)}`}
+            />
+            <circle cx={splitStartPt.x} cy={-splitStartPt.y} r={Math.max(0.6, vb.w * 0.004)} fill="#0EA5E9" />
+            <circle cx={cursorWcs.x} cy={-cursorWcs.y} r={Math.max(0.6, vb.w * 0.004)} fill="#F59E0B" />
+          </g>
+        )}
       </svg>
+
+      {tool === 'split-zone' && splitZoneId && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-xl border border-sky-500/40 studio-glass shadow-xl z-20 flex items-center gap-2.5 text-xs">
+          <span className="font-medium studio-ink">
+            {splitStartPt
+              ? (lang === 'fr' ? 'Cliquez le 2e point de la ligne de coupe' : 'Click the 2nd point of the cut line')
+              : (lang === 'fr' ? 'Cliquez le 1er point pour diviser la zone' : 'Click the 1st point to split the zone')}
+          </span>
+          <button
+            type="button"
+            onClick={() => { setSplitStartPt(null); setSplitZoneId(null); setTool('select'); }}
+            className="px-2 py-0.5 rounded-md border studio-border text-[10.5px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer"
+          >
+            {lang === 'fr' ? 'Annuler' : 'Cancel'}
+          </button>
+        </div>
+      )}
 
       {/* Top-Left Floating CAD Tool Dock : outils scrollables + « Vues » épinglé à droite (menu jamais clippé) */}
       <div className="absolute top-3 left-3 flex items-stretch gap-1 z-10 max-w-[calc(100%-170px)]">
@@ -3195,7 +3276,7 @@ export function PlanCanvas({
         </div>
       )}
 
-      {/* Floating Real-Time Passenger & Baggage Flow Speed Panel */}
+      {/* Floating Real-Time Flow Speed Panel (Passagers / Bagages / Véhicules / PMR) */}
       {showTimelineBar && speedPanelOpen && (
         <FlowSpeedPanel
           lang={lang}
@@ -3207,10 +3288,16 @@ export function PlanCanvas({
           onChangePaxSpeed={(v) => onChangePaxSpeed?.(v)}
           baggageSpeed={baggageSpeed}
           onChangeBaggageSpeed={(v) => onChangeBaggageSpeed?.(v)}
+          vehicleSpeed={vehicleSpeed}
+          onChangeVehicleSpeed={(v) => onChangeVehicleSpeed?.(v)}
+          pmrSpeed={pmrSpeed}
+          onChangePmrSpeed={(v) => onChangePmrSpeed?.(v)}
           onResetAll={() => {
             onChangeAnimSpeed(1);
             onChangePaxSpeed?.(1);
             onChangeBaggageSpeed?.(1);
+            onChangeVehicleSpeed?.(1);
+            onChangePmrSpeed?.(1);
           }}
           onClose={() => setSpeedPanelOpen(false)}
         />
@@ -3229,7 +3316,7 @@ export function PlanCanvas({
             type="button"
             onClick={() => {
               animTimeRef.current = 0;
-              phaseByKindRef.current = { PASSENGER: 0, BAGGAGE: 0, VEHICLE: 0 };
+              phaseByKindRef.current = { PASSENGER: 0, BAGGAGE: 0, VEHICLE: 0, PMR: 0 };
               setTimelineSec(0);
               renderParticlesToDom(0);
               onStopAnim();
@@ -3251,7 +3338,8 @@ export function PlanCanvas({
               phaseByKindRef.current = {
                 PASSENGER: v * paxSpeed,
                 BAGGAGE: v * baggageSpeed,
-                VEHICLE: v,
+                VEHICLE: v * vehicleSpeed,
+                PMR: v * pmrSpeed,
               };
               setTimelineSec(v);
               renderParticlesToDom(v);
@@ -3269,26 +3357,32 @@ export function PlanCanvas({
               <option value={4}>4×</option>
             </select>
           </div>
-          {onChangePaxSpeed && onChangeBaggageSpeed && (
-            <button
-              type="button"
-              onClick={() => setSpeedPanelOpen((v) => !v)}
-              title={lang === 'fr' ? 'Ajuster la vitesse des flux passagers et bagages' : 'Adjust passenger and baggage flow speeds'}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                speedPanelOpen || paxSpeed !== 1 || baggageSpeed !== 1
-                  ? 'bg-sky-500/15 border-sky-500/40 text-sky-700 dark:text-sky-300'
-                  : 'studio-border studio-ink-2 hover:bg-slate-500/10'
-              }`}
-            >
-              <SlidersHorizontal className="w-3 h-3 shrink-0" />
-              <span className="hidden sm:inline">{lang === 'fr' ? 'Vitesses' : 'Speeds'}</span>
-              {(paxSpeed !== 1 || baggageSpeed !== 1) && (
-                <span className="font-mono text-[9.5px] tabular-nums opacity-85">
-                  P{paxSpeed.toFixed(1)}·B{baggageSpeed.toFixed(1)}
-                </span>
-              )}
-            </button>
-          )}
+          {onChangePaxSpeed && onChangeBaggageSpeed && (() => {
+            const anyCustom = paxSpeed !== 1 || baggageSpeed !== 1 || vehicleSpeed !== 1 || pmrSpeed !== 1;
+            const customCount = [paxSpeed, baggageSpeed, vehicleSpeed, pmrSpeed].filter((v) => v !== 1).length;
+            return (
+              <button
+                type="button"
+                onClick={() => setSpeedPanelOpen((v) => !v)}
+                title={lang === 'fr' ? 'Ajuster la vitesse des flux (passagers, bagages, véhicules, PMR)' : 'Adjust flow speeds (pax, baggage, vehicles, PMR)'}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  speedPanelOpen || anyCustom
+                    ? 'bg-sky-500/15 border-sky-500/40 text-sky-700 dark:text-sky-300'
+                    : 'studio-border studio-ink-2 hover:bg-slate-500/10'
+                }`}
+              >
+                <SlidersHorizontal className="w-3 h-3 shrink-0" />
+                <span className="hidden sm:inline">{lang === 'fr' ? 'Vitesses' : 'Speeds'}</span>
+                {anyCustom && (
+                  <span className="font-mono text-[9.5px] tabular-nums opacity-85">
+                    {customCount > 2
+                      ? `${customCount}×`
+                      : `P${paxSpeed.toFixed(1)}·B${baggageSpeed.toFixed(1)}${vehicleSpeed !== 1 ? `·V${vehicleSpeed.toFixed(1)}` : ''}${pmrSpeed !== 1 ? `·M${pmrSpeed.toFixed(1)}` : ''}`}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
           <label className="hidden lg:inline-flex items-center gap-1 text-[10px] studio-ink-muted border-l studio-border pl-2 cursor-pointer" title="Densité de particules">
             <span>ρ</span>
             <input type="range" min={0.4} max={2} step={0.2} value={densityFactor} onChange={(e) => onChangeDensity(Number(e.target.value))} className="w-14 accent-sky-600" />

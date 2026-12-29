@@ -98,15 +98,37 @@ describe('animationEngine (decoupled visual-only)', () => {
         particleCount: 1,
         speedScale: 1,
       },
+      {
+        id: 'veh',
+        kind: 'VEHICLE' as const,
+        colorHex: '#F59E0B',
+        points: [{ x: 0, y: 10 }, { x: 100, y: 10 }],
+        lengthMeters: 100,
+        particleCount: 1,
+        speedScale: 1,
+      },
+      {
+        id: 'pmr',
+        kind: 'PMR' as const,
+        colorHex: '#8B5CF6',
+        points: [{ x: 0, y: 20 }, { x: 100, y: 20 }],
+        lengthMeters: 100,
+        particleCount: 1,
+        speedScale: 1,
+      },
     ];
     const pts = computeParticlesAtTime(tracks, 0, {
       densityFactor: 1,
       progressiveReveal: false,
-      phaseByKind: { PASSENGER: 2, BAGGAGE: 0 },
+      phaseByKind: { PASSENGER: 2, BAGGAGE: 0, VEHICLE: 4, PMR: 1 },
     });
     const pax = pts.find((p) => p.trackId === 'pax')!;
     const bag = pts.find((p) => p.trackId === 'bag')!;
+    const veh = pts.find((p) => p.trackId === 'veh')!;
+    const pmr = pts.find((p) => p.trackId === 'pmr')!;
     expect(bag.x).toBeCloseTo(0, 4);
-    expect(pax.x).toBeGreaterThan(20);
+    expect(pmr.x).toBeGreaterThan(bag.x);
+    expect(pax.x).toBeGreaterThan(pmr.x);
+    expect(veh.x).toBeGreaterThan(pax.x);
   });
 });

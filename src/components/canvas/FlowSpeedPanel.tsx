@@ -1,5 +1,5 @@
 import React from 'react';
-import { Briefcase, FastForward, Pause, Play, RotateCcw, Users, X } from 'lucide-react';
+import { Accessibility, Briefcase, Car, FastForward, Pause, Play, RotateCcw, Users, X } from 'lucide-react';
 import type { AppLanguage } from '../../schema/types';
 
 interface FlowSpeedPanelProps {
@@ -12,6 +12,10 @@ interface FlowSpeedPanelProps {
   onChangePaxSpeed: (s: number) => void;
   baggageSpeed: number;
   onChangeBaggageSpeed: (s: number) => void;
+  vehicleSpeed: number;
+  onChangeVehicleSpeed: (s: number) => void;
+  pmrSpeed: number;
+  onChangePmrSpeed: (s: number) => void;
   onResetAll: () => void;
   onClose: () => void;
 }
@@ -33,17 +37,28 @@ export function FlowSpeedPanel({
   onChangePaxSpeed,
   baggageSpeed,
   onChangeBaggageSpeed,
+  vehicleSpeed,
+  onChangeVehicleSpeed,
+  pmrSpeed,
+  onChangePmrSpeed,
   onResetAll,
   onClose,
 }: FlowSpeedPanelProps) {
   const fr = lang === 'fr';
   const paxEff = globalSpeed * paxSpeed;
   const bagEff = globalSpeed * baggageSpeed;
-  const modified = globalSpeed !== 1 || paxSpeed !== 1 || baggageSpeed !== 1;
+  const vehEff = globalSpeed * vehicleSpeed;
+  const pmrEff = globalSpeed * pmrSpeed;
+  const modified =
+    globalSpeed !== 1 ||
+    paxSpeed !== 1 ||
+    baggageSpeed !== 1 ||
+    vehicleSpeed !== 1 ||
+    pmrSpeed !== 1;
 
   return (
     <div
-      className="absolute bottom-24 left-1/2 -translate-x-1/2 w-[340px] max-w-[92vw] rounded-2xl border studio-border studio-glass shadow-2xl p-3.5 z-20 space-y-3"
+      className="absolute bottom-24 left-1/2 -translate-x-1/2 w-[356px] max-w-[92vw] rounded-2xl border studio-border studio-glass shadow-2xl p-3.5 z-20 space-y-2.5"
       role="region"
       aria-label={fr ? 'Contrôle des vitesses de flux' : 'Flow speed controls'}
     >
@@ -83,7 +98,7 @@ export function FlowSpeedPanel({
       </div>
 
       {/* Passagers */}
-      <div className="space-y-1">
+      <div className="space-y-0.5">
         <div className="flex items-center justify-between text-[11px]">
           <span className="inline-flex items-center gap-1.5 font-medium studio-ink">
             <Users className="w-3.5 h-3.5 text-sky-500" />
@@ -92,7 +107,7 @@ export function FlowSpeedPanel({
           <span className="font-mono tabular-nums text-[10.5px] studio-ink-2">
             <span className="font-semibold text-sky-600 dark:text-sky-400">{paxSpeed.toFixed(1)}×</span>
             {globalSpeed !== 1 && (
-              <span className="studio-ink-muted ml-1">({fr ? 'eff.' : 'eff.'} {paxEff.toFixed(1)}×)</span>
+              <span className="studio-ink-muted ml-1">(eff. {paxEff.toFixed(1)}×)</span>
             )}
           </span>
         </div>
@@ -109,7 +124,7 @@ export function FlowSpeedPanel({
       </div>
 
       {/* Bagages (BHS) */}
-      <div className="space-y-1">
+      <div className="space-y-0.5">
         <div className="flex items-center justify-between text-[11px]">
           <span className="inline-flex items-center gap-1.5 font-medium studio-ink">
             <Briefcase className="w-3.5 h-3.5 text-cyan-500" />
@@ -118,7 +133,7 @@ export function FlowSpeedPanel({
           <span className="font-mono tabular-nums text-[10.5px] studio-ink-2">
             <span className="font-semibold text-cyan-600 dark:text-cyan-400">{baggageSpeed.toFixed(1)}×</span>
             {globalSpeed !== 1 && (
-              <span className="studio-ink-muted ml-1">({fr ? 'eff.' : 'eff.'} {bagEff.toFixed(1)}×)</span>
+              <span className="studio-ink-muted ml-1">(eff. {bagEff.toFixed(1)}×)</span>
             )}
           </span>
         </div>
@@ -134,8 +149,60 @@ export function FlowSpeedPanel({
         />
       </div>
 
+      {/* Véhicules */}
+      <div className="space-y-0.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="inline-flex items-center gap-1.5 font-medium studio-ink">
+            <Car className="w-3.5 h-3.5 text-amber-500" />
+            {fr ? 'Flux véhicules' : 'Vehicle flow'}
+          </span>
+          <span className="font-mono tabular-nums text-[10.5px] studio-ink-2">
+            <span className="font-semibold text-amber-600 dark:text-amber-400">{vehicleSpeed.toFixed(1)}×</span>
+            {globalSpeed !== 1 && (
+              <span className="studio-ink-muted ml-1">(eff. {vehEff.toFixed(1)}×)</span>
+            )}
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0.1}
+          max={4}
+          step={0.1}
+          value={vehicleSpeed}
+          onChange={(e) => onChangeVehicleSpeed(Number(e.target.value))}
+          aria-label={fr ? 'Vitesse des flux véhicules' : 'Vehicle flow speed'}
+          className="w-full accent-amber-500 cursor-pointer"
+        />
+      </div>
+
+      {/* PMR */}
+      <div className="space-y-0.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="inline-flex items-center gap-1.5 font-medium studio-ink">
+            <Accessibility className="w-3.5 h-3.5 text-violet-500" />
+            {fr ? 'Flux PMR' : 'PMR flow'}
+          </span>
+          <span className="font-mono tabular-nums text-[10.5px] studio-ink-2">
+            <span className="font-semibold text-violet-600 dark:text-violet-400">{pmrSpeed.toFixed(1)}×</span>
+            {globalSpeed !== 1 && (
+              <span className="studio-ink-muted ml-1">(eff. {pmrEff.toFixed(1)}×)</span>
+            )}
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0.1}
+          max={4}
+          step={0.1}
+          value={pmrSpeed}
+          onChange={(e) => onChangePmrSpeed(Number(e.target.value))}
+          aria-label={fr ? 'Vitesse des flux PMR' : 'PMR flow speed'}
+          className="w-full accent-violet-500 cursor-pointer"
+        />
+      </div>
+
       {/* Multiplicateur global */}
-      <div className="space-y-1 pt-2 border-t studio-border">
+      <div className="space-y-0.5 pt-2 border-t studio-border">
         <div className="flex items-center justify-between text-[11px]">
           <span className="inline-flex items-center gap-1.5 font-medium studio-ink-2">
             <FastForward className="w-3.5 h-3.5 text-indigo-500" />
@@ -165,7 +232,11 @@ export function FlowSpeedPanel({
         <div className="flex items-center gap-1">
           {PRESETS.map((p) => {
             const active =
-              globalSpeed === p.value && paxSpeed === 1 && baggageSpeed === 1;
+              globalSpeed === p.value &&
+              paxSpeed === 1 &&
+              baggageSpeed === 1 &&
+              vehicleSpeed === 1 &&
+              pmrSpeed === 1;
             return (
               <button
                 key={p.value}
@@ -174,6 +245,8 @@ export function FlowSpeedPanel({
                   onChangeGlobalSpeed(p.value);
                   onChangePaxSpeed(1);
                   onChangeBaggageSpeed(1);
+                  onChangeVehicleSpeed(1);
+                  onChangePmrSpeed(1);
                 }}
                 className={`px-2 py-0.5 rounded-md border text-[10.5px] font-mono font-medium cursor-pointer transition-colors ${
                   active

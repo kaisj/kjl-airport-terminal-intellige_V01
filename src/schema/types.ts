@@ -856,6 +856,8 @@ export interface AirportProject {
   levels: Level[];
   layers: Layer[];
   geometries: EntityGeometry[];      // Layer 1 (read-only CAD mirror)
+  /** Optional imported CAD text/MTEXT labels for on-demand zone auto-naming. */
+  cadTexts?: Array<{ handle: string; text: string; position: Point2D; layer: string; height?: number; levelId?: string }>;
   lots: Lot[];
   categories: Category[];
   functions: FunctionDef[];
