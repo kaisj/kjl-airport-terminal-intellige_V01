@@ -98,7 +98,7 @@ export function LeftContextDrawer({
   ];
 
   return (
-    <aside className="kjl-drawer-in-left kjl-glass w-[268px] shrink-0 border-r studio-border studio-surface flex flex-col overflow-hidden z-10">
+    <aside className="kjl-drawer-in-left kjl-bevel w-[268px] shrink-0 border-r studio-border studio-surface flex flex-col overflow-hidden z-10">
       {/* Contextual Header */}
       <div className="px-3.5 py-2.5 border-b studio-border">
         <div className="text-[10px] font-bold tracking-[0.1em] uppercase studio-ink-muted">

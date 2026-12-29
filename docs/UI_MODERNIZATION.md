@@ -68,8 +68,9 @@ d'appoint `kjl-*` appliquées dans le chrome.
 - `button:active` → press tactile `scale(0.965)` (compose avec les
   `translate`/`scale` Tailwind v4, propriétés séparées)
 - `:focus-visible` → anneau accent 2 px (accessibilité clavier)
-- `.studio-surface` / `.studio-glass` → ombres d'élévation + highlight ;
-  verre : `blur(18px) saturate(1.65)`
+- `.studio-surface` / `.studio-glass` → élévation + highlight ;
+  `.studio-glass` est depuis la v2.2 un conteneur **biseauté opaque**
+  (plus de flou ni de translucidité nulle part dans l'interface)
 - `button.studio-surface:hover` → lift léger des lignes/boutons surface
 - Fond ambiant aurora (radial accents) derrière le chrome
 - Scrollbars affinées teintées accent ; `::selection` accent ;
@@ -87,32 +88,36 @@ d'appoint `kjl-*` appliquées dans le chrome.
 Le ripple est installé une seule fois dans `src/main.tsx`
 (`installKjlRipple`, inactif si `prefers-reduced-motion`).
 
-## v2.1 — Verre dépoli & profondeur 3D (2026-12-29)
+## v2.2 — Biseautage 3D (remplace le verre dépoli, retiré sur demande)
 
-- **`.kjl-glass`** — conteneur en verre dépoli : `blur(22px) saturate(1.8)`,
-  voile diagonal de reflets, ombres portées + liseré interne. Appliqué à la
-  top bar, au rail, aux drawers gauche/droite, aux popovers (projet, scénario,
-  thèmes, sessions CAD), aux modales, aux toasts, au centre de validation/
-  d'aide et aux panneaux flottants du canvas (dock, presets, niveau actif,
-  tooltip survol, légende TopoTwin, barre de statut).
-- **`.kjl-glass-card`** — carte verre avec **bordure dégradée 1 px** (accent →
-  accent-secondary, masque en anneau) et **reflet spéculaire qui balaie** la
-  carte au survol. Cartes KPI + modules du dashboard, panneaux des modales,
-  timeline d'animation et légende flux du canvas.
+L'effet « verre » (flou d'arrière-plan, translucidité, reflet balayé) de la
+v2.1 a été **intégralement retiré** : aucun `backdrop-filter`/`backdrop-blur`
+ne subsiste dans `src/`. À la place, un **biseautage 3D taillé** avec ombres
+légères :
+
+- **`.kjl-bevel`** — conteneur biseauté : face en dégradé subtil (claire en
+  haut à gauche → plus sombre en bas à droite), arêtes internes
+  `--kjl-bevel-light` / `--kjl-bevel-shade`, ombre extérieure légère
+  (`--kjl-shadow-1`). Top bar, rail, drawers, popovers, modales, toasts,
+  panneaux flottants du canvas.
+  *La classe historique `.studio-glass` (utilisée partout) a la même
+  définition biseautée opaque — le nom est conservé pour éviter un churn,
+  l'effet verre, lui, a disparu.*
+- **`.kjl-bevel-card`** — carte biseautée + **cadre dégradé 1 px en relief**
+  (clair haut-gauche → ombre bas-droite, masque en anneau). Cartes KPI/modules
+  du dashboard, panneaux de modales, timeline et légende canvas.
   ⚠️ `overflow: hidden` : ne pas l'appliquer sur un conteneur dont un popover
-  sortant doit dépasser (ex. menu presets → `.kjl-glass` simple).
-- **`.kjl-btn-3d`** — bouton physique : tranche inférieure (`0 5px 0`) qui
-  **s'écrase au clic** (`translateY(4px)`, ombre réduite à `0 1px 0`), retour
-  rapide 130 ms. CTA primaires des modales, dashboard et écran d'erreur.
-- **`.kjl-glass-btn`** — petit bouton verre : reflet vertical, pression
-  enfoncée avec ombre interne. Toggles de panneaux, projet, scénario, aide,
-  langue, thème, undo/redo, chips Accrochage/Déplacer.
-- **Tilt 3D** — `installKjlTilt()` dans `src/main.tsx` : les cartes
-  `[data-kjl-tilt]` (KPI + modules dashboard) pivotent légèrement sous la
-  souris (`perspective(900px)`, ±3,5°), retour spring à la sortie. Souris
-  uniquement, désactivé si `prefers-reduced-motion`.
-- États actifs **segmented/rail** enrichis d'une profondeur interne
-  (reflet haut + ombre basse).
+  sortant doit dépasser (ex. menu presets → `.kjl-bevel` simple).
+- **`.kjl-bevel-btn`** — petit bouton biseauté : face dégradée verticale,
+  pression enfoncée (ombre interne inversée). Toggles de panneaux, projet,
+  scénario, aide, langue, thème, undo/redo, chips Accrochage/Déplacer.
+- **`.kjl-btn-3d`** — bouton physique à **tranche douce** : `0 3px 0` au
+  repos qui **s'écrase au clic** (`translateY(2px)`, tranche `0 1px 0`),
+  ombres légères. CTA primaires des modales, dashboard, écran d'erreur.
+- États actifs **segmented/rail/brand** : profondeur interne biseautée +
+  ombre légère.
+- **Tilt 3D** conservé (`installKjlTilt`, cartes `[data-kjl-tilt]` du
+  dashboard) : il ne dépend pas du verre.
 
 ## Validation
 

@@ -24,7 +24,7 @@ export function ValidationDrawer({ open, onClose, issues, onLocate, onUpdateStat
   });
 
   return (
-    <div className="kjl-drawer-in-bottom kjl-glass fixed inset-x-0 bottom-0 h-[300px] z-40 border-t studio-border studio-glass shadow-2xl flex flex-col">
+    <div className="kjl-drawer-in-bottom kjl-bevel fixed inset-x-0 bottom-0 h-[300px] z-40 border-t studio-border studio-glass shadow-2xl flex flex-col">
       <div className="px-4 py-2 border-b studio-border flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <span className="font-display text-xs font-bold studio-ink flex items-center gap-1.5">

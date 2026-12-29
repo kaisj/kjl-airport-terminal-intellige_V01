@@ -23,7 +23,7 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, Er
     if (this.state.error) {
       return (
         <div className="h-screen w-screen flex items-center justify-center bg-slate-950 text-slate-100 p-6">
-          <div className="kjl-modal-in kjl-glass-card max-w-lg w-full rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4 shadow-2xl">
+          <div className="kjl-modal-in kjl-bevel-card max-w-lg w-full rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4 shadow-2xl">
             <h1 className="text-base font-bold text-rose-400">Erreur d’affichage détectée</h1>
             <p className="text-xs text-slate-300 leading-relaxed">
               Une erreur empêche l’interface de se charger. Vous pouvez recharger la page ou réinitialiser le projet local enregistré dans le navigateur.
