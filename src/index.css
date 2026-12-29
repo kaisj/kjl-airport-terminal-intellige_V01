@@ -1,6 +1,14 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ============================================================================
+   KJL Terminal Studio — Design System v2 "Aurora"
+   Tokens + component classes built on the existing studio-* variables.
+   Themes (ThemeRegistry) override the --* vars inline on <html>; everything
+   below derives from them (accent gradient, shadows, glass) so all themes
+   get the modern look without per-theme duplication.
+   ========================================================================== */
+
 @layer base {
   :root {
     --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -23,6 +31,17 @@
     --accent-hover: #0369A1;
     --accent-soft: rgba(2, 132, 199, 0.10);
     --accent-secondary: #0D9488;
+
+    /* v2 derived tokens (computed from the theme accents above) */
+    --accent-gradient: linear-gradient(135deg, var(--accent-hover) 0%, var(--accent) 52%, var(--accent-secondary) 118%);
+    --kjl-on-accent: #FFFFFF;
+    --kjl-highlight: rgba(255, 255, 255, 0.65);
+    --kjl-shadow-1: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 14px -4px rgba(15, 23, 42, 0.07);
+    --kjl-shadow-2: 0 2px 6px rgba(15, 23, 42, 0.07), 0 14px 34px -10px rgba(15, 23, 42, 0.16);
+    --kjl-shadow-3: 0 6px 16px rgba(15, 23, 42, 0.10), 0 28px 60px -14px rgba(15, 23, 42, 0.24);
+    --kjl-glow: 0 4px 18px -4px var(--accent-soft), 0 2px 8px -2px rgba(15, 23, 42, 0.10);
+    --kjl-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    --kjl-ease-pop: cubic-bezier(0.34, 1.4, 0.4, 1);
   }
 
   .dark {
@@ -42,6 +61,13 @@
     --accent-hover: #7DD3FC;
     --accent-soft: rgba(56, 189, 248, 0.14);
     --accent-secondary: #2DD4BF;
+
+    --kjl-on-accent: #05202E;
+    --kjl-highlight: rgba(255, 255, 255, 0.06);
+    --kjl-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 14px -4px rgba(0, 0, 0, 0.45);
+    --kjl-shadow-2: 0 2px 6px rgba(0, 0, 0, 0.40), 0 14px 34px -10px rgba(0, 0, 0, 0.55);
+    --kjl-shadow-3: 0 6px 16px rgba(0, 0, 0, 0.45), 0 28px 60px -14px rgba(0, 0, 0, 0.65);
+    --kjl-glow: 0 4px 20px -4px var(--accent-soft), 0 2px 8px -2px rgba(0, 0, 0, 0.45);
   }
 
   html, body, #root {
@@ -49,70 +75,112 @@
     margin: 0;
     padding: 0;
     font-family: var(--font-sans);
-    background-color: var(--canvas-bg);
+    /* Ambient aurora wash over the canvas colour (visible in chrome/gaps) */
+    background:
+      radial-gradient(1100px 560px at 82% -12%, var(--accent-soft), transparent 62%),
+      radial-gradient(900px 520px at -8% 112%, color-mix(in srgb, var(--accent-secondary) 9%, transparent), transparent 58%),
+      var(--canvas-bg);
     color: var(--ink-primary);
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
+    font-optical-sizing: auto;
   }
 
   .font-display {
     font-family: var(--font-display);
     text-wrap: balance;
+    letter-spacing: -0.01em;
   }
   .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+
+  ::selection {
+    background: var(--accent);
+    color: var(--kjl-on-accent);
+  }
+
+  /* Tactile press for every HTML button (utilities layer still wins for its
+     own transition/transform utilities; `transform` composes with Tailwind
+     v4 `translate`/`scale`/`rotate` properties). */
+  button {
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:active:not(:disabled) {
+    transform: scale(0.965);
+  }
+  button:focus-visible,
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  input[type="range"] {
+    accent-color: var(--accent);
+  }
+  input[type="checkbox"] {
+    accent-color: var(--accent);
+  }
 }
 
-.tabular-nums { font-variant-numeric: tabular-nums; }
 
-.studio-glass {
-  background: var(--surface-glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border-color: var(--border-hairline);
+@keyframes kjl-ripple {
+  to { transform: translate(-50%, -50%) scale(1); opacity: 0; }
 }
-.studio-surface {
-  background-color: var(--surface-0);
-  border-color: var(--border-hairline);
+@keyframes kjl-rail-grow {
+  from { transform: scaleY(0.2); opacity: 0; }
+  to { transform: scaleY(1); opacity: 1; }
 }
-.studio-surface-alt {
-  background-color: var(--surface-1);
-  border-color: var(--border-hairline);
+@keyframes kjl-alert-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.28); }
+  50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
 }
-.studio-surface-2 {
-  background-color: var(--surface-2);
-  border-color: var(--border-hairline);
+@keyframes kjl-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
 }
-.studio-canvas-bg {
-  background-color: var(--canvas-bg);
-  background-image:
-    radial-gradient(circle, var(--canvas-grid) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-.studio-border { border-color: var(--border-hairline); }
-.studio-border-strong { border-color: var(--border-strong); }
-.studio-ink { color: var(--ink-primary); }
-.studio-ink-2 { color: var(--ink-secondary); }
-.studio-ink-muted { color: var(--ink-muted); }
 
-/* Compositor-only smooth UI animations (<= 220ms) */
+/* ---------------------------------------------------------------------------
+   Animations — compositor-only (opacity/transform), spring easings.
+   ------------------------------------------------------------------------- */
+@keyframes kjl-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 @keyframes kjl-fade-slide-up {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(10px) scale(0.996); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes kjl-popover-in {
-  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  from { opacity: 0; transform: translateY(6px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes kjl-toast-in {
-  from { opacity: 0; transform: translateX(14px) scale(0.97); }
+  from { opacity: 0; transform: translateX(18px) scale(0.95); }
   to { opacity: 1; transform: translateX(0) scale(1); }
 }
 @keyframes kjl-drawer-in-right {
-  from { opacity: 0; transform: translateX(18px); }
+  from { opacity: 0; transform: translateX(20px); }
   to { opacity: 1; transform: translateX(0); }
+}
+@keyframes kjl-drawer-in-left {
+  from { opacity: 0; transform: translateX(-20px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes kjl-drawer-in-bottom {
+  from { opacity: 0; transform: translateY(22px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes kjl-modal-in {
+  from { opacity: 0; transform: translateY(16px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes kjl-float-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes kjl-flow-dash {
   from { stroke-dashoffset: 36; }
@@ -141,19 +209,328 @@
 @keyframes kjl-snap-ping {
   0%, 100% { transform: scale(1); opacity: 0.95; }
   50% { transform: scale(1.22); opacity: 0.6; }
+}@layer components {
+.tabular-nums { font-variant-numeric: tabular-nums; }
+
+/* ---------------------------------------------------------------------------
+   Studio surfaces — upgraded with elevation + top highlight (applies to the
+   whole app instantly through the existing class names).
+   ------------------------------------------------------------------------- */
+.studio-glass {
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(1.65);
+  -webkit-backdrop-filter: blur(18px) saturate(1.65);
+  border-color: var(--border-hairline);
+  box-shadow: var(--kjl-shadow-2), inset 0 1px 0 var(--kjl-highlight);
+}
+.studio-surface {
+  background-color: var(--surface-0);
+  border-color: var(--border-hairline);
+  box-shadow: var(--kjl-shadow-1), inset 0 1px 0 var(--kjl-highlight);
+}
+.studio-surface-alt {
+  background-color: var(--surface-1);
+  border-color: var(--border-hairline);
+}
+.studio-surface-2 {
+  background-color: var(--surface-2);
+  border-color: var(--border-hairline);
+}
+.studio-canvas-bg {
+  background-color: var(--canvas-bg);
+  background-image:
+    radial-gradient(circle, var(--canvas-grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.studio-border { border-color: var(--border-hairline); }
+.studio-border-strong { border-color: var(--border-strong); }
+.studio-ink { color: var(--ink-primary); }
+.studio-ink-2 { color: var(--ink-secondary); }
+.studio-ink-muted { color: var(--ink-muted); }
+
+/* Interactive surface buttons get a gentle lift (list rows, scenario cards…) */
+button.studio-surface,
+.kjl-card-hover {
+  transition: transform 180ms var(--kjl-ease-spring), box-shadow 180ms ease, border-color 180ms ease;
+}
+button.studio-surface:hover,
+.kjl-card-hover:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--kjl-shadow-2), inset 0 1px 0 var(--kjl-highlight);
+}
+
+/* ---------------------------------------------------------------------------
+   KJL component classes (v2) — opt-in enhancements, safe to compose with
+   Tailwind utilities. background-image gradients intentionally layer over
+   utility background-colors so existing active-state classes keep working.
+   ------------------------------------------------------------------------- */
+.kjl-btn {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  border-radius: 0.65rem;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 180ms var(--kjl-ease-spring), box-shadow 200ms ease, filter 200ms ease, border-color 180ms ease, background-color 180ms ease;
+}
+.kjl-btn:hover:not(:disabled) { transform: translateY(-1px); }
+.kjl-btn:active:not(:disabled) { transform: translateY(0) scale(0.97); }
+.kjl-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.kjl-btn-primary {
+  background-image: var(--accent-gradient);
+  color: var(--kjl-on-accent);
+  border: 1px solid transparent;
+  box-shadow: var(--kjl-glow), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.kjl-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+  box-shadow: 0 6px 22px -6px var(--accent), var(--kjl-glow), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+/* Light sweep across the primary button on hover */
+.kjl-btn-primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.35) 50%, transparent 65%);
+  transform: translateX(-130%);
+  transition: transform 650ms var(--kjl-ease-spring);
+  pointer-events: none;
+}
+.kjl-btn-primary:hover::after { transform: translateX(130%); }
+
+.kjl-btn-secondary {
+  background-color: var(--surface-1);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-hairline);
+  box-shadow: inset 0 1px 0 var(--kjl-highlight);
+}
+.kjl-btn-secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+  box-shadow: var(--kjl-glow);
+}
+
+.kjl-btn-ghost {
+  background-color: transparent;
+  color: var(--ink-secondary);
+  border: 1px solid transparent;
+}
+.kjl-btn-ghost:hover:not(:disabled) {
+  background-color: var(--accent-soft);
+  color: var(--ink-primary);
+}
+
+.kjl-btn-danger {
+  background-image: linear-gradient(135deg, #be123c, #e11d48 55%, #f43f5e);
+  color: #fff;
+  border: 1px solid transparent;
+  box-shadow: 0 4px 18px -6px rgba(244, 63, 94, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.kjl-btn-danger:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+
+/* JS ripple (installed in main.tsx, targets .kjl-btn hosts) */
+.kjl-ripple {
+  position: absolute;
+  border-radius: 9999px;
+  background: currentColor;
+  opacity: 0.22;
+  transform: translate(-50%, -50%) scale(0);
+  animation: kjl-ripple 620ms var(--kjl-ease-spring) forwards;
+  pointer-events: none;
+}
+
+/* Icon buttons & generic hover lift */
+.kjl-lift {
+  transition: transform 180ms var(--kjl-ease-spring), box-shadow 200ms ease, border-color 180ms ease, background-color 180ms ease, color 180ms ease;
+}
+.kjl-lift:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--kjl-glow);
+}
+.kjl-glow-hover {
+  transition: border-color 180ms ease, box-shadow 200ms ease, transform 180ms var(--kjl-ease-spring), background-color 180ms ease;
+}
+.kjl-glow-hover:hover:not(:disabled) {
+  border-color: var(--accent);
+  box-shadow: var(--kjl-glow);
+}
+
+/* Cards (dashboard panels, KPI tiles…) */
+.kjl-card {
+  transition: transform 200ms var(--kjl-ease-spring), box-shadow 220ms ease, border-color 200ms ease;
+}
+.kjl-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--kjl-shadow-2), inset 0 1px 0 var(--kjl-highlight);
+  border-color: var(--border-strong);
+}
+
+/* Chips & badges */
+.kjl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 9999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--accent-soft);
+  color: var(--ink-primary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* Toggle chips (label + checkbox) — checked state via :has() */
+.kjl-toggle-chip {
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 200ms ease, transform 150ms var(--kjl-ease-spring);
+}
+.kjl-toggle-chip:active { transform: scale(0.97); }
+.kjl-toggle-chip:has(input:checked) {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: var(--kjl-glow), inset 0 1px 0 var(--kjl-highlight);
+}
+
+/* Segmented controls: gradient image layers OVER utility background-color */
+.kjl-seg-active {
+  color: var(--kjl-on-accent);
+  background-image: var(--accent-gradient);
+  box-shadow: var(--kjl-glow), inset 0 1px 0 rgba(255, 255, 255, 0.20);
+}
+.kjl-glow-active {
+  box-shadow: var(--kjl-glow), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+/* Brand mark */
+.kjl-brand-mark {
+  background-image: var(--accent-gradient);
+  box-shadow: var(--kjl-glow), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: transform 220ms var(--kjl-ease-pop), box-shadow 220ms ease;
+}
+.kjl-brand-mark:hover {
+  transform: translateY(-1px) rotate(-4deg) scale(1.05);
+  box-shadow: 0 6px 22px -6px var(--accent), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+/* Top bar hairline gradient */
+.kjl-topbar {
+  box-shadow: var(--kjl-shadow-1), inset 0 -1px 0 var(--kjl-highlight);
+}
+.kjl-topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--accent) 18%, var(--accent-secondary) 55%, transparent 92%);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* Module rail */
+.kjl-rail {
+  box-shadow: 1px 0 0 var(--kjl-highlight), var(--kjl-shadow-1);
+}
+.kjl-rail-item {
+  transition: transform 180ms var(--kjl-ease-spring), background-color 180ms ease, color 180ms ease, box-shadow 200ms ease;
+}
+.kjl-rail-item:hover:not(.kjl-rail-active) { transform: translateX(2px); }
+.kjl-rail-active {
+  background-image: linear-gradient(90deg, var(--accent-soft), transparent 85%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), var(--kjl-glow);
+}
+.kjl-rail-bar {
+  position: absolute;
+  left: 0;
+  top: 22%;
+  height: 56%;
+  width: 3px;
+  border-radius: 9999px;
+  background-image: var(--accent-gradient);
+  animation: kjl-rail-grow 260ms var(--kjl-ease-pop);
+  transform-origin: center;
+}
+
+/* Toast card polish */
+.kjl-toast-card {
+  box-shadow: var(--kjl-shadow-2), inset 0 1px 0 var(--kjl-highlight);
+  border-left-width: 3px;
+  backdrop-filter: blur(12px) saturate(1.4);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  transition: transform 200ms var(--kjl-ease-spring), box-shadow 200ms ease;
+}
+.kjl-toast-card:hover {
+  transform: translateX(-3px);
+  box-shadow: var(--kjl-shadow-3), inset 0 1px 0 var(--kjl-highlight);
+}
+
+/* Critical validation button: soft attention pulse */
+.kjl-alert-pulse {
+  animation: kjl-alert-pulse 1.9s ease-in-out infinite;
+}
+
+/* Shimmer sweep (skeleton / indeterminate progress) */
+.kjl-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.kjl-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.28) 50%, transparent 70%);
+  animation: kjl-shimmer 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Progress bar fill sheen */
+.kjl-progress-fill {
+  position: relative;
+  overflow: hidden;
+}
+.kjl-progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 25%, rgba(255, 255, 255, 0.35) 50%, transparent 75%);
+  animation: kjl-shimmer 1.4s linear infinite;
+  pointer-events: none;
 }
 
 .kjl-view-enter {
-  animation: kjl-fade-slide-up 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: kjl-fade-slide-up 280ms var(--kjl-ease-spring);
 }
 .kjl-popover-in {
-  animation: kjl-popover-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: kjl-popover-in 210ms var(--kjl-ease-pop);
+  transform-origin: top center;
 }
 .kjl-toast-in {
-  animation: kjl-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: kjl-toast-in 260ms var(--kjl-ease-pop);
 }
 .kjl-drawer-in {
-  animation: kjl-drawer-in-right 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: kjl-drawer-in-right 260ms var(--kjl-ease-spring);
+}
+.kjl-drawer-in-left {
+  animation: kjl-drawer-in-left 260ms var(--kjl-ease-spring);
+}
+.kjl-drawer-in-bottom {
+  animation: kjl-drawer-in-bottom 280ms var(--kjl-ease-spring);
+}
+.kjl-modal-in {
+  animation: kjl-modal-in 280ms var(--kjl-ease-pop);
+  transform-origin: center;
+}
+.kjl-backdrop-in {
+  animation: kjl-fade-in 200ms ease-out;
+}
+.kjl-float-in {
+  animation: kjl-float-in 320ms var(--kjl-ease-spring) both;
 }
 .kjl-animated-flow {
   animation: kjl-flow-dash linear infinite;
@@ -174,11 +551,35 @@
   animation: kjl-pulse-ring 1.6s ease-in-out infinite;
 }
 
+/* Staggered entrance for grids/lists: .kjl-stagger > * */
+.kjl-stagger > * {
+  animation: kjl-fade-slide-up 420ms var(--kjl-ease-spring) both;
+}
+.kjl-stagger > *:nth-child(1) { animation-delay: 0ms; }
+.kjl-stagger > *:nth-child(2) { animation-delay: 45ms; }
+.kjl-stagger > *:nth-child(3) { animation-delay: 90ms; }
+.kjl-stagger > *:nth-child(4) { animation-delay: 135ms; }
+.kjl-stagger > *:nth-child(5) { animation-delay: 180ms; }
+.kjl-stagger > *:nth-child(6) { animation-delay: 225ms; }
+.kjl-stagger > *:nth-child(7) { animation-delay: 270ms; }
+.kjl-stagger > *:nth-child(n+8) { animation-delay: 315ms; }
+
 @media (prefers-reduced-motion: reduce) {
   .kjl-view-enter,
   .kjl-popover-in,
   .kjl-toast-in,
   .kjl-drawer-in,
+  .kjl-drawer-in-left,
+  .kjl-drawer-in-bottom,
+  .kjl-modal-in,
+  .kjl-backdrop-in,
+  .kjl-float-in,
+  .kjl-stagger > *,
+  .kjl-rail-bar,
+  .kjl-alert-pulse,
+  .kjl-ripple,
+  .kjl-shimmer::after,
+  .kjl-progress-fill::after,
   .kjl-animated-flow,
   .kjl-animated-flow-rev,
   .kjl-animated-flow-long,
@@ -187,17 +588,26 @@
   .kjl-congestion-pulse {
     animation: none !important;
   }
+  .kjl-btn-primary::after {
+    display: none;
+  }
+  button:active:not(:disabled),
+  .kjl-card:hover,
+  .kjl-lift:hover:not(:disabled),
+  .kjl-btn:hover:not(:disabled) {
+    transform: none;
+  }
 }
 
 /* Slim engineering scrollbars */
-::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.28);
+  background: color-mix(in srgb, var(--accent) 32%, rgba(100, 116, 139, 0.35));
   border-radius: 99px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.5);
+  background: color-mix(in srgb, var(--accent) 55%, rgba(100, 116, 139, 0.45));
 }
 
 /* Input normalization */
@@ -205,14 +615,140 @@
   background-color: var(--surface-1);
   border: 1px solid var(--border-hairline);
   color: var(--ink-primary);
-  border-radius: 0.5rem;
+  border-radius: 0.625rem;
   font-size: 12px;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.18s ease, box-shadow 0.2s ease, background-color 0.18s ease;
+}
+.studio-input:hover {
+  border-color: var(--border-strong);
 }
 .studio-input:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  background-color: var(--surface-0);
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 4px 14px -6px var(--accent-soft);
+}
+.studio-input::placeholder {
+  color: var(--ink-muted);
+  opacity: 0.75;
+}
+
+/* ---------------------------------------------------------------------------
+   v2.1 — Verre dépoli & profondeur 3D
+   .kjl-glass        : conteneur verre (blur + reflet diagonal + ombres)
+   .kjl-glass-card   : carte verre bordure dégradée + reflet qui balaie au survol
+   .kjl-glass-btn    : petit bouton verre (reflet vertical, pression enfoncée)
+   .kjl-btn-3d       : bouton physique (tranche 3D qui s'écrase au clic)
+   ------------------------------------------------------------------------- */
+.kjl-glass {
+  background-color: color-mix(in srgb, var(--surface-glass) 94%, transparent);
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.02) 42%, rgba(255, 255, 255, 0.08) 80%, transparent);
+  backdrop-filter: blur(22px) saturate(1.8);
+  -webkit-backdrop-filter: blur(22px) saturate(1.8);
+  box-shadow: var(--kjl-shadow-2), inset 0 1px 0 var(--kjl-highlight), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+.kjl-glass-card {
+  position: relative;
+  overflow: hidden;
+  background-image: linear-gradient(150deg, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.09));
+  backdrop-filter: blur(14px) saturate(1.55);
+  -webkit-backdrop-filter: blur(14px) saturate(1.55);
+}
+/* Bordure dégradée 1px (anneau masqué) */
+.kjl-glass-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 55%, transparent), transparent 38%, color-mix(in srgb, var(--accent-secondary) 45%, transparent) 88%);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+/* Reflet spéculaire qui balaie la carte au survol */
+.kjl-glass-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(115deg, transparent 32%, rgba(255, 255, 255, 0.22) 48%, transparent 64%);
+  transform: translateX(-130%);
+  transition: transform 850ms var(--kjl-ease-spring);
+  pointer-events: none;
+}
+.kjl-glass-card:hover::after { transform: translateX(130%); }
+.kjl-glass-card:hover {
+  box-shadow: var(--kjl-shadow-3), inset 0 1px 0 var(--kjl-highlight);
+}
+
+.kjl-glass-btn {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.06) 45%, rgba(15, 23, 42, 0.05) 100%);
+  box-shadow: inset 0 1px 0 var(--kjl-highlight), inset 0 -1px 0 rgba(15, 23, 42, 0.07), var(--kjl-shadow-1);
+  backdrop-filter: blur(10px) saturate(1.5);
+  -webkit-backdrop-filter: blur(10px) saturate(1.5);
+  transition: transform 160ms var(--kjl-ease-spring), box-shadow 180ms ease, filter 180ms ease, border-color 180ms ease, background-color 180ms ease, color 180ms ease;
+}
+.kjl-glass-btn:hover:not(:disabled) {
+  filter: brightness(1.05);
+  box-shadow: inset 0 1px 0 var(--kjl-highlight), inset 0 -1px 0 rgba(15, 23, 42, 0.07), var(--kjl-shadow-2), var(--kjl-glow);
+}
+.kjl-glass-btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.97);
+  box-shadow: inset 0 2px 5px rgba(15, 23, 42, 0.14), var(--kjl-shadow-1);
+  filter: brightness(0.99);
+}
+
+/* Bouton physique 3D : tranche inférieure qui s'écrase sous le doigt/curseur */
+.kjl-btn-3d {
+  --kjl-3d-edge: color-mix(in srgb, var(--accent-hover) 70%, #000000);
+  transition: transform 130ms ease, box-shadow 130ms ease, filter 200ms ease;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.16),
+    0 5px 0 var(--kjl-3d-edge),
+    0 14px 24px -8px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.kjl-btn-3d:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.16),
+    0 6px 0 var(--kjl-3d-edge),
+    0 18px 28px -8px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.kjl-btn-3d:active:not(:disabled) {
+  transform: translateY(4px) scale(0.985);
+  filter: brightness(1.02);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.18),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.10),
+    0 1px 0 var(--kjl-3d-edge),
+    0 7px 14px -6px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+/* Profondeur ajoutée aux états actifs segmented / rail */
+.kjl-seg-active {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 0 rgba(0, 0, 0, 0.14), var(--kjl-glow);
+}
+.kjl-rail-active {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.20), transparent 55%), linear-gradient(90deg, var(--accent-soft), transparent 85%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kjl-glass-card::after { display: none; }
+  .kjl-glass-card:hover,
+  .kjl-btn-3d:hover:not(:disabled),
+  .kjl-btn-3d:active:not(:disabled),
+  .kjl-glass-btn:active:not(:disabled) {
+    transform: none;
+  }
+}
 }
 
 @media print {

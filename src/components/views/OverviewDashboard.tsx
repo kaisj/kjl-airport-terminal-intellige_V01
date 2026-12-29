@@ -148,7 +148,7 @@ export function OverviewDashboard({
             <button
               type="button"
               onClick={() => setLive((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border studio-border studio-surface text-xs font-medium studio-ink hover:border-[var(--accent)] cursor-pointer transition-colors"
+              className="kjl-btn kjl-btn-secondary kjl-glass-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border studio-border studio-surface text-xs font-medium studio-ink hover:border-[var(--accent)] cursor-pointer transition-colors"
             >
               {live ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
               {live ? (lang === 'fr' ? 'Direct actif' : 'Live on') : (lang === 'fr' ? 'Direct en pause' : 'Paused')}
@@ -156,8 +156,8 @@ export function OverviewDashboard({
             <button
               type="button"
               onClick={onSwitchToPlan}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white hover:opacity-90 cursor-pointer transition-opacity"
-              style={{ backgroundColor: 'var(--accent)' }}
+              className="kjl-btn kjl-btn-primary kjl-btn-3d inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white hover:opacity-90 cursor-pointer transition-opacity"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--kjl-on-accent)' }}
             >
               <Map className="w-3.5 h-3.5" />
               {lang === 'fr' ? 'Ouvrir le plan SVG' : 'Open SVG plan'}
@@ -166,7 +166,7 @@ export function OverviewDashboard({
         </div>
 
         {/* Full-Width 4-Column KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="kjl-stagger grid grid-cols-2 lg:grid-cols-4 gap-3.5">
           {[
             {
               label: lang === 'fr' ? 'Surface zonée' : 'Zoned floor area',
@@ -193,7 +193,7 @@ export function OverviewDashboard({
                   : 'Reconnexion…',
             },
           ].map((kpi) => (
-            <div key={kpi.label} className="rounded-xl border studio-border studio-surface p-4 space-y-1">
+            <div key={kpi.label} data-kjl-tilt="true" className="kjl-card kjl-glass-card rounded-xl border studio-border studio-surface p-4 space-y-1">
               <div className="text-[11px] studio-ink-muted">{kpi.label}</div>
               <div className="font-mono text-xl font-bold studio-ink tabular-nums">{kpi.value}</div>
               <div className="text-[11px] font-mono studio-ink-muted tabular-nums truncate">{kpi.sub}</div>
@@ -352,7 +352,7 @@ export function OverviewDashboard({
               {lang === 'fr' ? 'Ouvrir Bridge Studio' : 'Open Bridge Studio'}
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="kjl-stagger grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {modules.map((m) => {
               const Icon = m.icon;
               return (
@@ -360,7 +360,7 @@ export function OverviewDashboard({
                   key={m.id}
                   type="button"
                   onClick={() => onNavigate(m.id)}
-                  className="p-4 rounded-xl border studio-border studio-surface hover:border-[var(--accent)] transition-all cursor-pointer text-left flex flex-col gap-2 group"
+                  data-kjl-tilt="true" className="kjl-card kjl-glass-card p-4 rounded-xl border studio-border studio-surface hover:border-[var(--accent)] transition-all cursor-pointer text-left flex flex-col gap-2 group"
                 >
                   <div className="flex items-center justify-between">
                     <Icon className="w-4 h-4 studio-ink-muted group-hover:text-[var(--accent)] transition-colors" />

@@ -1842,7 +1842,7 @@ export default function App() {
   const showTimeline = TIMELINE_MODULES.has(activeModule);
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden">
+    <div className="h-screen w-screen flex flex-col overflow-hidden kjl-app-root">
       <TopCommandBar
         project={project}
         activeLevelId={activeLevelId}
@@ -1968,7 +1968,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setOverviewMode('dashboard')}
-                className="ml-2 px-2.5 py-1.5 rounded-lg border studio-border studio-surface text-[11px] font-semibold studio-ink hover:border-[var(--accent)] cursor-pointer whitespace-nowrap shrink-0"
+                className="kjl-glow-hover ml-2 px-2.5 py-1.5 rounded-lg border studio-border studio-surface text-[11px] font-semibold studio-ink hover:border-[var(--accent)] cursor-pointer whitespace-nowrap shrink-0"
               >
                 {ui.language === 'fr' ? '← Tableau de bord' : '← Dashboard'}
               </button>

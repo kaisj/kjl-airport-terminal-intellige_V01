@@ -68,11 +68,11 @@ export function ZoneAuditModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="kjl-backdrop-in fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[86vh] rounded-2xl border studio-border studio-surface shadow-2xl flex flex-col overflow-hidden"
+        className="kjl-modal-in kjl-glass-card kjl-glass w-full max-w-2xl max-h-[86vh] rounded-2xl border studio-border studio-surface shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
