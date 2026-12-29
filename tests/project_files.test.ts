@@ -11,6 +11,7 @@ import {
   serializeProjectFile,
   type ProjectStorageBackend,
 } from '../src/engines/projectFileManager';
+import { normalizeLoadedProject } from '../src/engines/storage';
 import { buildDemoAirportProject } from '../src/data/demoTerminal';
 import { runProjectValidation } from '../src/engines/validationEngine';
 
@@ -201,5 +202,46 @@ describe('local project library', () => {
     const blank = createBlankProject('Trop gros', { now: NOW });
     expect(() => saveProjectToLibrary(blank, storage)).toThrow(/insuffisant.*\.json/);
     expect(() => saveProjectToLibrary(blank, null)).toThrow(/indisponible.*\.json/);
+  });
+});
+
+describe('normalizeLoadedProject (autosave tolérant)', () => {
+  it('fills missing arrays and graphic style instead of rejecting the save', () => {
+    const minimal = {
+      schemaVersion: '2.0.0',
+      name: 'Projet partiel',
+      levels: [{ id: 'lvl-0', code: 'L0', name: 'RDC', order: 0 }],
+      scenarios: [{ id: 'scn-1', name: 'Base' }],
+      zones: [{ id: 'z1' }],
+      // geometries, nodes, progressRecords, validationIssues… absents (ancien save)
+    };
+    const normalized = normalizeLoadedProject(minimal);
+    expect(normalized).not.toBeNull();
+    expect(normalized!.zones).toHaveLength(1);
+    expect(normalized!.geometries).toEqual([]);
+    expect(normalized!.nodes).toEqual([]);
+    expect(normalized!.progressRecords).toEqual([]);
+    expect(normalized!.validationIssues).toEqual([]);
+    expect(normalized!.categories.length).toBeGreaterThan(0);
+    expect(normalized!.graphicStyle.flowColors).toBeDefined();
+    expect(normalized!.scenarios).toHaveLength(1);
+  });
+
+  it('still rejects structurally invalid payloads', () => {
+    expect(normalizeLoadedProject(null)).toBeNull();
+    expect(normalizeLoadedProject('texte')).toBeNull();
+    expect(normalizeLoadedProject({ schemaVersion: '1.0.0', levels: [{ id: 'l' }] })).toBeNull();
+    expect(normalizeLoadedProject({ schemaVersion: '2.0.0', levels: [], scenarios: [{ id: 's' }] })).toBeNull();
+    expect(normalizeLoadedProject({ schemaVersion: '2.0.0', scenarios: [{ id: 's' }] })).toBeNull();
+  });
+
+  it('creates a default scenario when missing instead of losing the project', () => {
+    const normalized = normalizeLoadedProject({
+      schemaVersion: '2.0.0',
+      name: 'Sans scénario',
+      levels: [{ id: 'lvl-0', code: 'L0', name: 'RDC', order: 0 }],
+    });
+    expect(normalized).not.toBeNull();
+    expect(normalized!.scenarios).toHaveLength(1);
   });
 });

@@ -3,7 +3,8 @@
  * In Electron desktop mode, this layer swaps transparently to SQLite IPC.
  */
 import type { AirportProject } from '../schema/types';
-import { remapOrphanProjectLevels } from './projectFileManager';
+import { createBlankProject, OPTIONAL_ARRAY_FIELDS, remapOrphanProjectLevels } from './projectFileManager';
+import { DEFAULT_CATEGORIES, DEFAULT_GRAPHIC_STYLE } from '../schema/catalogs';
 import { DEFAULT_SNAP_SETTINGS, type SnapSettings } from './cadDrawingEngine';
 
 const STORAGE_KEY = 'kjl_airport_terminal_project_v2';
@@ -61,36 +62,56 @@ export function saveUiPrefs(prefs: UiPreferences): void {
   }
 }
 
+const cloneDefault = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+/**
+ * Normalise un projet chargé depuis l'autosave navigateur.
+ *
+ * Tolérant (remplissage par défauts) plutôt que tout-ou-rien : un save
+ * produit par une version intermédiaire (champs ajoutés depuis, ex.
+ * progressRecords, cadTexts…) ne doit pas apparaître « perdu » au
+ * rechargement. Seuls le schéma et les collections structurelles
+ * (levels) sont exigés ; le reste est complété comme parseProjectFile,
+ * puis la migration douce des niveaux orphelins est appliquée.
+ */
+export function normalizeLoadedProject(raw: unknown): AirportProject | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  if (rec.schemaVersion !== '2.0.0') return null;
+  if (!Array.isArray(rec.levels) || rec.levels.length === 0) return null;
+
+  const project = rec as unknown as AirportProject;
+  for (const field of OPTIONAL_ARRAY_FIELDS) {
+    if (!Array.isArray(project[field])) {
+      (project as unknown as Record<string, unknown>)[field] = [];
+    }
+  }
+  if (!Array.isArray(project.zones)) project.zones = [];
+  if (!Array.isArray(project.drawings)) project.drawings = [];
+  if (!Array.isArray(project.categories) || project.categories.length === 0) {
+    project.categories = cloneDefault(DEFAULT_CATEGORIES);
+  }
+  if (!Array.isArray(project.scenarios) || project.scenarios.length === 0) {
+    const name = typeof project.name === 'string' && project.name.trim() ? project.name : 'Projet';
+    project.scenarios = [createBlankProject(name).scenarios[0]];
+  }
+  if (!project.graphicStyle || typeof project.graphicStyle !== 'object' || !project.graphicStyle.flowColors) {
+    const base = cloneDefault(DEFAULT_GRAPHIC_STYLE);
+    project.graphicStyle =
+      project.graphicStyle && typeof project.graphicStyle === 'object'
+        ? { ...base, ...project.graphicStyle, flowColors: { ...base.flowColors, ...(project.graphicStyle.flowColors ?? {}) } }
+        : base;
+  }
+  // Migration douce : rattache les entités importées avant le correctif
+  // de niveau cible (levelId orphelin) au premier niveau du projet.
+  return remapOrphanProjectLevels(project);
+}
+
 export function loadSavedProject(): AirportProject | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as AirportProject;
-    const hasRequiredArrays =
-      Array.isArray(parsed?.levels) &&
-      parsed.levels.length > 0 &&
-      Array.isArray(parsed.zones) &&
-      Array.isArray(parsed.geometries) &&
-      Array.isArray(parsed.nodes) &&
-      Array.isArray(parsed.segments) &&
-      Array.isArray(parsed.equipment) &&
-      Array.isArray(parsed.passengerFlows) &&
-      Array.isArray(parsed.categories) &&
-      Array.isArray(parsed.lots) &&
-      Array.isArray(parsed.progressRecords) &&
-      Array.isArray(parsed.constructionStatuses) &&
-      Array.isArray(parsed.scenarios) &&
-      parsed.scenarios.length > 0 &&
-      Array.isArray(parsed.layerPresets) &&
-      Array.isArray(parsed.separationRules) &&
-      Array.isArray(parsed.validationIssues) &&
-      Boolean(parsed.graphicStyle && parsed.graphicStyle.flowColors);
-    if (parsed && parsed.schemaVersion === '2.0.0' && hasRequiredArrays) {
-      // Migration douce : rattache les entités importées avant le correctif
-      // de niveau cible (levelId orphelin) au premier niveau du projet.
-      return remapOrphanProjectLevels(parsed);
-    }
-    return null;
+    return normalizeLoadedProject(JSON.parse(raw) as unknown);
   } catch {
     return null;
   }
