@@ -8,6 +8,7 @@ import type { AirportProject, CadVertex, EntityGeometry, Point2D, Zone } from '.
 import { buildZoneFromPolygon } from './cadDrawingEngine';
 import { parseDxfRawAsync } from './dxfParser';
 import { polygonArea, polygonSignedArea } from './topoTwinEngine';
+import { UNIT_TO_METERS } from './geometryEngine';
 
 export type IncrementalDiffStatus = 'unchanged' | 'updated' | 'added' | 'removed';
 
@@ -15,6 +16,8 @@ export interface IncomingContourCandidate {
   key: string;
   layer: string;
   vertices: Point2D[];
+  /** Bulges alignés sur `vertices` (fidélité des arcs), si présents au DXF. */
+  bulges?: number[];
   centroid: Point2D;
   areaM2: number;
   bbox: { minX: number; minY: number; maxX: number; maxY: number };
@@ -24,6 +27,8 @@ export interface IncrementalDiffItem {
   id: string;
   status: IncrementalDiffStatus;
   existingZoneId?: string;
+  /** Géométrie source du plus grand anneau de la zone (cible exacte du remplacement). */
+  existingGeomId?: string;
   existingCode?: string;
   existingName?: string;
   existingAreaM2?: number;
@@ -69,8 +74,8 @@ function ringCentroidAndArea(pts: Point2D[]): { centroid: Point2D; areaM2: numbe
   };
 }
 
-function zoneOuterRing(zone: Zone, geomById: Map<string, EntityGeometry>): Point2D[] | null {
-  let best: Point2D[] | null = null;
+function zoneOuterRing(zone: Zone, geomById: Map<string, EntityGeometry>): { ring: Point2D[]; geomId: string } | null {
+  let best: { ring: Point2D[]; geomId: string } | null = null;
   let bestArea = 0;
   for (const ref of zone.geometryRefs) {
     const geom = geomById.get(ref);
@@ -88,33 +93,46 @@ function zoneOuterRing(zone: Zone, geomById: Map<string, EntityGeometry>): Point
       const a = polygonArea(r);
       if (a > bestArea) {
         bestArea = a;
-        best = r;
+        best = { ring: r, geomId: geom.id };
       }
     }
   }
   return best;
 }
 
-/** Extracts closed polygon candidates directly from a DXF text payload (async, chunked for large files). */
-export async function extractIncomingContoursFromDxf(dxfText: string, unitScale = 1): Promise<IncomingContourCandidate[]> {
+/**
+ * Extracts closed polygon candidates directly from a DXF text payload (async, chunked for large files).
+ * `unitScale` explicite = facteur forcé ; absent/invalide = auto-détection
+ * via $INSUNITS du fichier (un DXF en mm sans réglage manuel ne doit pas
+ * arriver avec des coordonnées 1000× trop grandes, sans aucun match).
+ */
+export async function extractIncomingContoursFromDxf(dxfText: string, unitScale?: number): Promise<IncomingContourCandidate[]> {
   const parsed = await parseDxfRawAsync(dxfText);
   const candidates: IncomingContourCandidate[] = [];
-  const scale = Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1;
+  const detectedScale = UNIT_TO_METERS[parsed.detectedUnits] ?? 1;
+  const scale = typeof unitScale === 'number' && Number.isFinite(unitScale) && unitScale > 0 ? unitScale : detectedScale;
 
   parsed.entities.forEach((ent, idx) => {
     let rawPts: Point2D[] = [];
+    let rawBulges: number[] = [];
+    const collect = (verts: Array<{ x: number; y: number; bulge?: number }>) => {
+      rawPts = verts.map((v) => ({ x: v.x * scale, y: v.y * scale }));
+      rawBulges = verts.map((v) => v.bulge ?? 0);
+    };
     if ((ent.type === 'LWPOLYLINE' || ent.type === 'POLYLINE') && ent.closed && ent.vertices.length >= 3) {
-      rawPts = ent.vertices.map((v) => ({ x: v.x * scale, y: v.y * scale }));
+      collect(ent.vertices);
     } else if (ent.type === 'HATCH' && ent.hatchPaths.length > 0) {
-      const outer = ent.hatchPaths.find((p) => p.closed && p.points.length >= 3) ?? ent.hatchPaths[0];
-      if (outer && outer.points.length >= 3) {
-        rawPts = outer.points.map((v) => ({ x: v.x * scale, y: v.y * scale }));
-      }
+      // Boucle fermée uniquement : une frontière ouverte ne définit pas de pièce.
+      const outer = ent.hatchPaths.find((p) => p.closed && p.points.length >= 3);
+      if (outer) collect(outer.points);
     }
     if (rawPts.length >= 2) {
       const first = rawPts[0];
       const last = rawPts[rawPts.length - 1];
-      if (Math.hypot(first.x - last.x, first.y - last.y) < 1e-6) rawPts.pop();
+      if (Math.hypot(first.x - last.x, first.y - last.y) < 1e-6) {
+        rawPts.pop();
+        rawBulges.pop();
+      }
     }
     const meta = ringCentroidAndArea(rawPts);
     if (!meta) return;
@@ -122,6 +140,7 @@ export async function extractIncomingContoursFromDxf(dxfText: string, unitScale 
       key: `inc-${idx}-${ent.handle || ent.layer}`,
       layer: ent.layer || '0',
       vertices: rawPts,
+      bulges: rawBulges,
       centroid: meta.centroid,
       areaM2: meta.areaM2,
       bbox: meta.bbox,
@@ -155,9 +174,9 @@ export function computeIncrementalDiff(
   const levelZones = project.zones.filter((z) => z.levelId === levelId);
 
   const existingMeta = levelZones.map((zone) => {
-    const ring = zoneOuterRing(zone, geomById);
-    const meta = ring ? ringCentroidAndArea(ring) : null;
-    return { zone, meta };
+    const outer = zoneOuterRing(zone, geomById);
+    const meta = outer ? ringCentroidAndArea(outer.ring) : null;
+    return { zone, meta, primaryGeomId: outer?.geomId };
   });
 
   // Build candidate match pairs sorted by normalized score (centroid dist + area diff).
@@ -199,6 +218,7 @@ export function computeIncrementalDiff(
       id: `diff-${zone.id}-${inc.key}`,
       status: isUnchanged ? 'unchanged' : 'updated',
       existingZoneId: zone.id,
+      existingGeomId: existingMeta[edge.zIdx].primaryGeomId,
       existingCode: zone.code,
       existingName: zone.name,
       existingAreaM2: meta?.areaM2,
@@ -295,12 +315,15 @@ export function applyIncrementalDiff(
       const zIdx = zones.findIndex((z) => z.id === item.existingZoneId);
       if (zIdx === -1) continue;
       const zone = zones[zIdx];
-      const newVertices: CadVertex[] = item.incoming.vertices.map((p) => ({
+      const incoming = item.incoming;
+      const newVertices: CadVertex[] = incoming.vertices.map((p, pi) => ({
         x: Math.round(p.x * 10000) / 10000,
         y: Math.round(p.y * 10000) / 10000,
-        bulge: 0,
+        bulge: incoming.bulges?.[pi] ?? 0,
       }));
-      const primaryRef = zone.geometryRefs[0];
+      // Remplace la géométrie qui a fourni le plus grand anneau (celle sur
+      // laquelle le matching a été fait), pas aveuglément geometryRefs[0].
+      const primaryRef = item.existingGeomId ?? zone.geometryRefs[0];
       const gIdx = primaryRef ? geometries.findIndex((g) => g.id === primaryRef) : -1;
       if (gIdx !== -1) {
         const g = geometries[gIdx];

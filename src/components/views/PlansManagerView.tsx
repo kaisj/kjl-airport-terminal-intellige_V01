@@ -106,7 +106,7 @@ export function PlansManagerView({
   // Re-import incrémental DXF (aperçu des différences)
   const [diffReport, setDiffReport] = useState<IncrementalDiffReport | null>(null);
   const [diffSelected, setDiffSelected] = useState<Set<string>>(new Set());
-  const [diffUnitScale, setDiffUnitScale] = useState<number>(1);
+  const [diffUnitScale, setDiffUnitScale] = useState<number | undefined>(undefined);
   const [diffErr, setDiffErr] = useState<string | null>(null);
   const [diffMsg, setDiffMsg] = useState<string | null>(null);
 
@@ -973,10 +973,14 @@ export function PlansManagerView({
               <label className="inline-flex items-center gap-1.5 text-[11px] studio-ink-2">
                 <span>{lang === 'fr' ? 'Échelle → m :' : 'Scale → m:'}</span>
                 <select
-                  value={diffUnitScale}
-                  onChange={(e) => setDiffUnitScale(Number(e.target.value))}
+                  value={diffUnitScale ?? 0}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setDiffUnitScale(v === 0 ? undefined : v);
+                  }}
                   className="studio-input px-2 py-1 text-[11px] font-mono"
                 >
+                  <option value={0}>{lang === 'fr' ? 'Auto ($INSUNITS)' : 'Auto ($INSUNITS)'}</option>
                   <option value={1}>1 (m)</option>
                   <option value={0.01}>0.01 (cm)</option>
                   <option value={0.001}>0.001 (mm)</option>

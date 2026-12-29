@@ -221,7 +221,7 @@ export type ParseProjectFileResult =
   | { ok: false; error: string };
 
 const CORE_ARRAY_FIELDS = ['levels', 'zones', 'drawings', 'categories', 'scenarios'] as const;
-const OPTIONAL_ARRAY_FIELDS = [
+export const OPTIONAL_ARRAY_FIELDS = [
   'layers', 'geometries', 'lots', 'functions', 'openings', 'nodes', 'segments', 'routes',
   'passengerFlows', 'vehicleFlows', 'drawnFlowLines', 'equipment', 'baggageFlows',
   'simulationRuns', 'separationRules', 'classificationRules', 'constructionStatuses',
