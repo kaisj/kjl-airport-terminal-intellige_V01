@@ -16,6 +16,7 @@ import {
   type DxfAutoBudget,
   type DxfImportStagePlan,
 } from '../engines/dxfBatchPlanner';
+import { hashString } from '../engines/geometryEngine';
 import type { AppLanguage, DrawingUnits, Level } from '../schema/types';
 
 interface DxfImportWizardModalProps {
@@ -33,6 +34,7 @@ interface DxfImportWizardModalProps {
       isBatchFinal?: boolean;
       batchTotalEntities?: number;
       batchStageCount?: number;
+      batchWarnings?: string[];
     },
   ) => void;
   onImportProjectJson: (jsonText: string) => void;
@@ -50,6 +52,22 @@ type StageRunStatus = 'pending' | 'running' | 'done' | 'error';
 const UNIT_OPTIONS: DrawingUnits[] = ['Meters', 'Millimeters', 'Centimeters', 'Feet', 'Inches', 'Unitless'];
 const HEAVY_LAYER_THRESHOLD = 2_000;
 const PARTIAL_BLOCK_CAP = 25_000;
+
+/**
+ * Journal de reprise d'import par paliers (M2) : les calques déjà importés
+ * pour un fichier donné (même signature fichier + même projet (niveaux) +
+ * même niveau cible) sont persistés en localStorage (TTL 7 j). Sans cela,
+ * fermer l'assistant ou recharger la page perdait la mémoire de reprise et
+ * réimportait tout (temps + textes CAD dupliqués — l'App déduplique déjà
+ * géométries/zones/calques par ids déterministes).
+ */
+const DXF_JOURNAL_PREFIX = 'kjl-dxf-journal-v1:';
+const DXF_JOURNAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function dxfJournalKey(fileName: string, contentHead: string, levels: Level[], targetLevelId: string): string {
+  const signature = `${fileName}|${contentHead}|${targetLevelId}|${levels.map((l) => `${l.id}:${l.code}`).join(',')}`;
+  return `${DXF_JOURNAL_PREFIX}${hashString(signature).slice(0, 12)}`;
+}
 
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
   if (signal?.aborted) { reject(new Error('Import interrompu.')); return; }
@@ -98,6 +116,7 @@ export function DxfImportWizardModal({
 
   const parsedRawRef = useRef<RawDxfParseResult | null>(null);
   const contentHeadRef = useRef<string>('');
+  const journalKeyRef = useRef<string>('');
   const abortRef = useRef<AbortController | null>(null);
 
   const [inspection, setInspection] = useState<DxfInspectionSummary | null>(null);
@@ -110,6 +129,17 @@ export function DxfImportWizardModal({
   useEffect(() => () => {
     abortRef.current?.abort();
   }, []);
+
+  // Persiste les calques déjà importés (reprise après fermeture/reload).
+  useEffect(() => {
+    const key = journalKeyRef.current;
+    if (!key || alreadyImportedLayers.size === 0) return;
+    try {
+      localStorage.setItem(key, JSON.stringify({ layers: [...alreadyImportedLayers], ts: Date.now() }));
+    } catch {
+      // stockage indisponible : la reprise reste en mémoire de session
+    }
+  }, [alreadyImportedLayers]);
 
   useEffect(() => {
     if (!open) return;
@@ -173,6 +203,7 @@ export function DxfImportWizardModal({
         totalEntities: totalEnt,
         insertCount,
         layerCount: nonEmpty.length,
+        totalVertices: nonEmpty.reduce((s, l) => s + (l.vertexCount ?? 0), 0),
       });
       setAutoBudget(detected);
       setBlockMode(detected.blockMode);
@@ -187,6 +218,40 @@ export function DxfImportWizardModal({
         }
       }
       setLayerToLevelMap(suggestedMap);
+
+      // Reprise d'import par paliers : si ce fichier a déjà été partiellement
+      // importé dans ce projet/niveau (journal localStorage < 7 j), on
+      // restaure les calques « déjà importés » pour ne pas les réimporter.
+      const effectiveTargetId = levelsPool.some((l) => l.id === activeLevelId)
+        ? activeLevelId
+        : levelsPool[0]?.id ?? activeLevelId;
+      const jKey = dxfJournalKey(name, contentHeadRef.current, levelsPool, effectiveTargetId);
+      journalKeyRef.current = jKey;
+      try {
+        const saved = localStorage.getItem(jKey);
+        if (saved) {
+          const parsed = JSON.parse(saved) as { layers?: string[]; ts?: number };
+          if (
+            parsed.ts &&
+            Date.now() - parsed.ts < DXF_JOURNAL_TTL_MS &&
+            Array.isArray(parsed.layers) &&
+            parsed.layers.length > 0
+          ) {
+            const validNames = new Set(info.layers.map((l) => l.name));
+            const restored = parsed.layers.filter((n) => validNames.has(n));
+            if (restored.length > 0) {
+              setAlreadyImportedLayers(new Set(restored));
+              setInfoMsg(
+                lang === 'fr'
+                  ? `Reprise détectée : ${restored.length} calque(s) déjà importé(s) pour ce fichier — marqués « importé » et exclus du plan automatique. Décochez-en un pour le réimporter.`
+                  : `Resume detected: ${restored.length} layer(s) already imported for this file — marked as done and excluded from the automatic plan. Uncheck one to re-import it.`,
+              );
+            }
+          }
+        }
+      } catch {
+        // stockage indisponible : pas de reprise persistée
+      }
     } catch (err) {
       if (controller.signal.aborted) {
         setInfoMsg(lang === 'fr' ? 'Analyse DXF interrompue.' : 'DXF analysis cancelled.');
@@ -198,7 +263,7 @@ export function DxfImportWizardModal({
       setScanProgress(null);
       setStageInfo(null);
     }
-  }, [cancelActiveJob, lang]);
+  }, [cancelActiveJob, lang, activeLevelId]);
 
   useEffect(() => {
     if (!open || !prefilledFile) return;
@@ -262,12 +327,24 @@ export function DxfImportWizardModal({
   const toggleLayer = (name: string) => {
     setStageStatuses({});
     setActiveBatchStages(null);
+    const becomesIncluded = excludedLayers.has(name);
     setExcludedLayers((prev) => {
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
       else next.add(name);
       return next;
     });
+    // Réinclure explicitement un calque marqué « importé » = volonté de le
+    // réimporter : retirer le marquage, sinon le plan automatique l'exclut
+    // toujours (availableLayers soustrait alreadyImportedLayers).
+    if (becomesIncluded) {
+      setAlreadyImportedLayers((prev) => {
+        if (!prev.has(name)) return prev;
+        const next = new Set(prev);
+        next.delete(name);
+        return next;
+      });
+    }
   };
 
   const applyLayerPreset = (preset: 'all' | 'none' | 'closed' | 'light') => {
@@ -336,6 +413,7 @@ export function DxfImportWizardModal({
 
     let totalImportedEntities = 0;
     let completedStages = 0;
+    const batchWarnings: string[] = [];
     let pendingLevels = extraLevels;
     const importedNow = new Set(alreadyImportedLayers);
     const nextExcluded = new Set(excludedLayers);
@@ -376,12 +454,16 @@ export function DxfImportWizardModal({
 
         totalImportedEntities += res.geometries.length;
         completedStages++;
+        for (const w of res.warnings) {
+          if (!batchWarnings.includes(w)) batchWarnings.push(w);
+        }
 
         onCompleteImport(res, autoDetectZones, pendingLevels, {
           isBatchIntermediate: !isLast,
           isBatchFinal: isLast,
           batchTotalEntities: totalImportedEntities,
           batchStageCount: completedStages,
+          batchWarnings: [...batchWarnings],
         });
         pendingLevels = [];
         setExtraLevels([]);
@@ -715,6 +797,7 @@ export function DxfImportWizardModal({
                             </div>
                             <span className="font-mono text-[10px] studio-ink-muted tabular-nums shrink-0">
                               {st.entityCount.toLocaleString('fr-FR')} ent.
+                              {st.vertexCount > 0 ? ` · ${st.vertexCount.toLocaleString('fr-FR')} somm.` : ''}
                             </span>
                           </div>
                         );

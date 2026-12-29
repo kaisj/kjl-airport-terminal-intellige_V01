@@ -15,6 +15,8 @@ export interface DxfBudgetInput {
   totalEntities: number;
   insertCount: number;
   layerCount: number;
+  /** Total de sommets (polylignes/hachures) — la mémoire suit les sommets, pas seulement les entités. */
+  totalVertices?: number;
 }
 
 export interface DxfBudgetEnv {
@@ -37,6 +39,20 @@ export interface PlannableLayer {
   name: string;
   count: number;
   closedCount: number;
+  /** Nombre de sommets du calque (0/inconnu = poids entité seul). */
+  vertexCount?: number;
+}
+
+/**
+ * Poids mémoire d'un calque/palier : 1 entité ≈ 1 unité, 1 sommet ≈ 0,05.
+ * Un calque de 200 polylignes hypersegmentées (50 000 sommets) pèse alors
+ * autant qu'environ 2 700 entités simples — les budgets par entité seule
+ * sous-estimaient la RAM réelle des plans de détail.
+ */
+export const VERTEX_WEIGHT = 0.05;
+
+export function layerWeight(layer: Pick<PlannableLayer, 'count' | 'vertexCount'>): number {
+  return Math.max(0, layer.count) + Math.max(0, layer.vertexCount ?? 0) * VERTEX_WEIGHT;
 }
 
 export interface DxfImportStagePlan {
@@ -45,6 +61,10 @@ export interface DxfImportStagePlan {
   layers: string[];
   entityCount: number;
   closedCount: number;
+  /** Cumul des sommets des calques du palier (0 si non mesuré). */
+  vertexCount: number;
+  /** Poids budgétaire du palier (entités + sommets pondérés) — pilote le packing. */
+  weight: number;
   /** True when a single layer exceeds maxEntitiesPerStage and runs alone */
   isHeavySolo: boolean;
   category: 'closed' | 'normal' | 'heavy';
@@ -75,6 +95,7 @@ export function detectImportBudget(input: DxfBudgetInput, env?: DxfBudgetEnv): D
   const totalEntities = Math.max(0, input.totalEntities);
   const insertCount = Math.max(0, input.insertCount);
   const layerCount = Math.max(0, input.layerCount);
+  const weightedTotal = totalEntities + Math.max(0, input.totalVertices ?? 0) * VERTEX_WEIGHT;
 
   let tier: BudgetTier = 'balanced';
   let maxEntitiesPerStage = 3_000;
@@ -107,6 +128,7 @@ export function detectImportBudget(input: DxfBudgetInput, env?: DxfBudgetEnv): D
 
   const autoRecommended =
     totalEntities > maxEntitiesPerStage ||
+    weightedTotal > maxEntitiesPerStage ||
     layerCount > maxLayersPerStage ||
     insertCount > FAST_INSERT_THRESHOLD;
 
@@ -145,33 +167,37 @@ export function planDxfImportStages(
   const heavyLayers: PlannableLayer[] = [];
 
   for (const l of pending) {
-    if (l.count > maxEnt) heavyLayers.push(l);
+    // Lourd = entités OU poids (sommets) au-dessus du budget par palier.
+    if (layerWeight(l) > maxEnt) heavyLayers.push(l);
     else if (l.closedCount > 0) closedLayers.push(l);
     else normalLayers.push(l);
   }
 
   const byCountDesc = (a: PlannableLayer, b: PlannableLayer) =>
-    b.count - a.count || a.name.localeCompare(b.name);
+    layerWeight(b) - layerWeight(a) || a.name.localeCompare(b.name);
 
   closedLayers.sort(byCountDesc);
   normalLayers.sort(byCountDesc);
-  heavyLayers.sort((a, b) => a.count - b.count || a.name.localeCompare(b.name));
+  heavyLayers.sort((a, b) => layerWeight(a) - layerWeight(b) || a.name.localeCompare(b.name));
 
   const stages: DxfImportStagePlan[] = [];
 
   const packBucket = (bucket: PlannableLayer[], category: 'closed' | 'normal') => {
-    const bins: Array<{ layers: string[]; entityCount: number; closedCount: number }> = [];
+    const bins: Array<{ layers: string[]; entityCount: number; closedCount: number; vertexCount: number; weight: number }> = [];
     for (const l of bucket) {
+      const w = layerWeight(l);
       let target = bins.find(
-        (b) => b.entityCount + l.count <= maxEnt && b.layers.length < maxLyr,
+        (b) => b.weight + w <= maxEnt && b.layers.length < maxLyr,
       );
       if (!target) {
-        target = { layers: [], entityCount: 0, closedCount: 0 };
+        target = { layers: [], entityCount: 0, closedCount: 0, vertexCount: 0, weight: 0 };
         bins.push(target);
       }
       target.layers.push(l.name);
       target.entityCount += l.count;
       target.closedCount += l.closedCount;
+      target.vertexCount += Math.max(0, l.vertexCount ?? 0);
+      target.weight += w;
     }
     for (const bin of bins) {
       stages.push({
@@ -179,6 +205,8 @@ export function planDxfImportStages(
         layers: bin.layers,
         entityCount: bin.entityCount,
         closedCount: bin.closedCount,
+        vertexCount: bin.vertexCount,
+        weight: bin.weight,
         isHeavySolo: false,
         category,
       });
@@ -194,6 +222,8 @@ export function planDxfImportStages(
       layers: [l.name],
       entityCount: l.count,
       closedCount: l.closedCount,
+      vertexCount: Math.max(0, l.vertexCount ?? 0),
+      weight: layerWeight(l),
       isHeavySolo: true,
       category: 'heavy',
     });
