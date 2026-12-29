@@ -238,7 +238,7 @@ export function RightInspectorDrawer({
 
   if (!primary) {
     return (
-      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col items-center justify-center p-6 text-center z-10">
+      <aside className="kjl-drawer-in w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col items-center justify-center p-6 text-center z-10">
         <Layers className="w-8 h-8 studio-ink-muted opacity-40 mb-2" />
         <p className="text-xs font-semibold studio-ink">{lang === 'fr' ? 'Aucune sélection' : 'Nothing selected'}</p>
         <p className="text-[11px] studio-ink-muted mt-1 leading-relaxed">
@@ -271,7 +271,7 @@ export function RightInspectorDrawer({
       getHighestSecurityBadgeTier(zones.map((z) => getRequiredSecurityBadgeForZone(z, catById).tier))
     ];
     return (
-      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+      <aside className="w-[304px] shrink-0 kjl-drawer-in border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-center justify-between">
           <div>
             <div className="text-xs font-bold studio-ink">{zones.length} {lang === 'fr' ? 'zones sélectionnées' : 'zones selected'}</div>
@@ -474,7 +474,7 @@ export function RightInspectorDrawer({
     };
     const kinds = Object.keys(kindLabel) as SelectionTarget['kind'][];
     return (
-      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+      <aside className="w-[304px] shrink-0 kjl-drawer-in border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-center justify-between gap-2">
           <div>
             <div className="text-xs font-bold studio-ink">{selectedTargets.length} {fr ? 'objets sélectionnés' : 'objects selected'}</div>
@@ -524,7 +524,7 @@ export function RightInspectorDrawer({
     const level = project.levels.find((l) => l.id === zone.levelId);
 
     return (
-      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+      <aside className="w-[304px] shrink-0 kjl-drawer-in border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
@@ -905,7 +905,7 @@ export function RightInspectorDrawer({
     const otherLvId = node.connectedLevelIds?.find((id) => id !== node.levelId);
     const otherLevels = project.levels.filter((l) => l.id !== node.levelId);
     return (
-      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+      <aside className="w-[304px] shrink-0 kjl-drawer-in border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-center justify-between">
           <div>
             <div className="font-mono text-xs font-bold studio-ink flex items-center gap-1.5">
@@ -1036,7 +1036,7 @@ export function RightInspectorDrawer({
     const seg = project.segments.find((s) => s.id === primary.id);
     if (!seg) return null;
     return (
-      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+      <aside className="w-[304px] shrink-0 kjl-drawer-in border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-center justify-between">
           <div>
             <div className="font-mono text-xs font-bold studio-ink">{seg.code}</div>
@@ -1088,7 +1088,7 @@ export function RightInspectorDrawer({
     const eq = project.equipment.find((e) => e.id === primary.id);
     if (!eq) return null;
     return (
-      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+      <aside className="w-[304px] shrink-0 kjl-drawer-in border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-center justify-between">
           <div>
             <div className="font-mono text-xs font-bold studio-ink">{eq.code}</div>
@@ -1157,7 +1157,7 @@ export function RightInspectorDrawer({
     const fl = (project.drawnFlowLines ?? []).find((x) => x.id === primary.id);
     if (!fl || !onUpdateFlowLine) return null;
     return (
-      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+      <aside className="w-[304px] shrink-0 kjl-drawer-in border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="font-mono text-xs font-bold studio-ink flex items-center gap-1.5">
@@ -1362,7 +1362,7 @@ export function RightInspectorDrawer({
     if (geom.textValue) rows.push([lang === 'fr' ? 'Texte' : 'Text', geom.textValue]);
     if (geom.blockName) rows.push(['Bloc', geom.blockName]);
     return (
-      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+      <aside className="w-[304px] shrink-0 kjl-drawer-in border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-xs font-bold studio-ink flex items-center gap-1.5">
@@ -1420,7 +1420,7 @@ export function RightInspectorDrawer({
       [lang === 'fr' ? 'Confiance' : 'Confidence', `${Math.round(op.confidence * 100)} %`],
     ];
     return (
-      <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
+      <aside className="w-[304px] shrink-0 kjl-drawer-in border-l studio-border studio-surface flex flex-col overflow-hidden z-10">
         <div className="px-4 py-3 border-b studio-border flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="font-mono text-xs font-bold studio-ink flex items-center gap-1.5">
@@ -1532,7 +1532,7 @@ export function RightInspectorDrawer({
   const issue = project.validationIssues.find((i) => i.id === primary.id);
   if (!issue) return null;
   return (
-    <aside className="w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col p-4 space-y-3 z-10 text-xs">
+    <aside className="kjl-drawer-in w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col p-4 space-y-3 z-10 text-xs">
       <div className="flex items-center justify-between">
         <span className="font-mono text-[11px] font-bold text-amber-600 dark:text-amber-400">{issue.code}</span>
         <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-500/10 studio-ink-muted cursor-pointer"><X className="w-4 h-4" /></button>

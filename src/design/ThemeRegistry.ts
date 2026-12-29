@@ -169,6 +169,31 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
       '--accent-secondary': '#34D399',
     },
   },
+  {
+    id: 'aurora-studio',
+    name: 'Aurora Studio',
+    tagline: 'Sombre premium · Indigo & Cyan signature KJL v2',
+    mode: 'dark',
+    swatches: ['#0B0F1E', '#141B31', '#818CF8', '#22D3EE'],
+    vars: {
+      '--canvas-bg': '#0B0F1E',
+      '--canvas-grid': 'rgba(129, 140, 248, 0.10)',
+      '--canvas-grid-major': 'rgba(34, 211, 238, 0.18)',
+      '--surface-0': '#121A2E',
+      '--surface-1': '#16203A',
+      '--surface-2': '#1D2947',
+      '--surface-glass': 'rgba(18, 26, 46, 0.82)',
+      '--border-hairline': 'rgba(165, 180, 252, 0.16)',
+      '--border-strong': 'rgba(165, 180, 252, 0.32)',
+      '--ink-primary': '#EEF2FF',
+      '--ink-secondary': '#C7D2FE',
+      '--ink-muted': '#93A4D4',
+      '--accent': '#818CF8',
+      '--accent-hover': '#A5B4FC',
+      '--accent-soft': 'rgba(129, 140, 248, 0.16)',
+      '--accent-secondary': '#22D3EE',
+    },
+  },
 ];
 
 export function getThemeById(id?: string): ThemeDefinition {

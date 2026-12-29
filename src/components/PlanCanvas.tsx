@@ -3637,7 +3637,7 @@ export function PlanCanvas({
 
       {/* Top-Left Floating CAD Tool Dock : outils scrollables + « Vues » épinglé à droite (menu jamais clippé) */}
       <div className="absolute top-3 left-3 flex items-stretch gap-1 z-10 max-w-[calc(100%-170px)]">
-        <div className="flex items-center gap-0.5 p-1 rounded-xl border studio-border studio-glass shadow-lg overflow-x-auto min-w-0">
+        <div className="kjl-float-in flex items-center gap-0.5 p-1 rounded-xl border studio-border studio-glass shadow-lg overflow-x-auto min-w-0">
         {[
           { id: 'select' as CanvasTool, icon: <MousePointer2 className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélectionner (glisser fond = fenêtre · Tab = superposés · Ctrl+A = tout)' : 'Select (drag bg = window · Tab = stacked · Ctrl+A = all)' },
           { id: 'window-select' as CanvasTool, icon: <SquareDashed className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélection par fenêtre : gauche→droite = inclus, droite→gauche = croisement' : 'Window selection: left→right = inside, right→left = crossing' },
@@ -3911,7 +3911,7 @@ export function PlanCanvas({
         </div>
 
         {/* Presets dropdown : épinglé hors zone scrollable, aligné à droite (s'ouvre vers la gauche, jamais hors écran) */}
-        <div className="relative shrink-0 p-1 rounded-xl border studio-border studio-glass shadow-lg flex items-center" ref={presetsRef}>
+        <div className="kjl-float-in relative shrink-0 p-1 rounded-xl border studio-border studio-glass shadow-lg flex items-center" ref={presetsRef}>
           <button
             type="button"
             aria-haspopup="menu"
@@ -4239,7 +4239,7 @@ export function PlanCanvas({
 
       {/* Floating Bottom-Center Animation Timeline */}
       {showTimelineBar && (
-        <div className="absolute bottom-11 left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-2xl border studio-border studio-glass shadow-xl z-10 max-w-[92%]">
+        <div className="kjl-float-in absolute bottom-11 left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-2xl border studio-border studio-glass shadow-xl z-10 max-w-[92%]">
           <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25 text-[9.5px] font-bold tracking-wide whitespace-nowrap">
             {lang === 'fr' ? 'ANIMATION VISUELLE' : 'VISUAL ANIMATION'}
           </span>
@@ -4347,7 +4347,7 @@ export function PlanCanvas({
 
       {/* Bottom-Right Compact Dynamic Legend */}
       {visibility.legend && (
-        <div className="hidden lg:flex absolute bottom-11 right-3 flex-col gap-1 p-2.5 rounded-xl border studio-border studio-glass shadow-sm z-10 text-[10px] max-w-[215px]">
+        <div className="kjl-float-in hidden lg:flex absolute bottom-11 right-3 flex-col gap-1 p-2.5 rounded-xl border studio-border studio-glass shadow-sm z-10 text-[10px] max-w-[215px]">
           <div className="font-semibold tracking-wider studio-ink-muted flex items-center justify-between gap-2">
             <span>{lang === 'fr' ? 'LÉGENDE FLUX & CIRC.' : 'FLOW & CIRC. LEGEND'}</span>
             <ArrowUpDown className="w-3 h-3" />

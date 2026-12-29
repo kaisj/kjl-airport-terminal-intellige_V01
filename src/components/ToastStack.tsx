@@ -47,7 +47,7 @@ export function ToastStack() {
         return (
           <div
             key={item.id}
-            className={`pointer-events-auto kjl-toast-in rounded-xl border ${s.border} studio-surface shadow-lg px-3.5 py-2.5 flex items-start gap-2.5`}
+            className={`pointer-events-auto kjl-toast-in kjl-toast-card rounded-xl border ${s.border} studio-surface shadow-lg px-3.5 py-2.5 flex items-start gap-2.5`}
           >
             <span className={`mt-0.5 shrink-0 p-1 rounded-md ${s.bg} ${s.color}`}>
               <Icon className="w-3.5 h-3.5" />

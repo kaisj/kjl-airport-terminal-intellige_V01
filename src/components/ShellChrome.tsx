@@ -156,22 +156,22 @@ export function TopCommandBar({
   const shownLandsideCount = hasMultiSelection ? selectedLandsideCount : levelLandsideCount;
 
   return (
-    <header className="h-12 shrink-0 border-b studio-border studio-glass px-3 flex items-center justify-between gap-2 z-30 relative select-none">
+    <header className="kjl-topbar h-[52px] shrink-0 border-b studio-border studio-glass px-3.5 flex items-center justify-between gap-2 z-30 relative select-none">
       {/* Left: Brand + Toggle */}
       <div className="flex items-center gap-2 min-w-0 shrink-0">
         <button
           type="button"
           onClick={onToggleLeft}
           title={leftOpen ? (lang === 'fr' ? 'Masquer panneau gauche' : 'Hide left panel') : (lang === 'fr' ? 'Afficher panneau gauche' : 'Show left panel')}
-          className={`p-1.5 rounded-md border transition-colors cursor-pointer ${leftOpen ? 'studio-border studio-surface-alt studio-ink' : 'border-transparent studio-ink-muted hover:studio-ink'}`}
+          className={`kjl-lift p-1.5 rounded-lg border transition-colors cursor-pointer ${leftOpen ? 'studio-border studio-surface-alt studio-ink' : 'border-transparent studio-ink-muted hover:studio-ink'}`}
         >
           <PanelLeft className="w-4 h-4" />
         </button>
 
         <div className="flex items-center gap-2 min-w-0">
           <div
-            className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 shadow-sm text-white"
-            style={{ backgroundColor: 'var(--accent)' }}
+            className="kjl-brand-mark w-7 h-7 rounded-[9px] flex items-center justify-center shrink-0 text-white"
+            style={{ color: 'var(--kjl-on-accent)' }}
           >
             <PlaneLanding className="w-3.5 h-3.5" />
           </div>
@@ -194,7 +194,7 @@ export function TopCommandBar({
             aria-haspopup="menu"
             aria-expanded={projectMenuOpen}
             title={`${project.name} — ${lang === 'fr' ? 'Gestion des projets (nouveau, enregistrer, ouvrir)' : 'Project management (new, save, open)'}`}
-            className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-md border studio-border studio-surface-alt studio-ink hover:border-[var(--accent)] transition-colors cursor-pointer max-w-44"
+            className="kjl-glow-hover inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border studio-border studio-surface-alt studio-ink hover:border-[var(--accent)] transition-colors cursor-pointer max-w-44"
           >
             <FolderKanban className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
             <span className="text-[11px] font-semibold truncate">{project.name}</span>
@@ -203,7 +203,7 @@ export function TopCommandBar({
           {projectMenuOpen && (
             <>
               <button type="button" aria-label={lang === 'fr' ? 'Fermer le menu projet' : 'Close project menu'} className="fixed inset-0 z-10 cursor-default" onClick={() => setProjectMenuOpen(false)} />
-              <div role="menu" className="absolute left-0 top-full mt-1.5 z-20 w-72 rounded-xl border studio-border studio-surface shadow-xl p-1.5 space-y-0.5">
+              <div role="menu" className="kjl-popover-in absolute left-0 top-full mt-1.5 z-20 w-72 rounded-2xl border studio-border studio-surface shadow-2xl p-1.5 space-y-0.5">
                 <button
                   type="button" role="menuitem"
                   onClick={() => { setProjectMenuOpen(false); onCreateNewProject(); }}
@@ -257,7 +257,7 @@ export function TopCommandBar({
       {/* Center: Multi-Level Floor Switcher + Scenario Selector */}
       <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
         <div
-          className="inline-flex items-center gap-0.5 p-0.5 rounded-lg border studio-border studio-surface-alt shrink-0"
+          className="inline-flex items-center gap-0.5 p-1 rounded-xl border studio-border studio-surface-alt shrink-0 shadow-inner"
           role="tablist"
           aria-label={lang === 'fr' ? 'Sélecteur de niveau / étage' : 'Floor / level selector'}
         >
@@ -274,8 +274,8 @@ export function TopCommandBar({
                 aria-selected={active}
                 title={`${lv.name} (${lv.elevationMeters >= 0 ? '+' : ''}${lv.elevationMeters.toFixed(1)} m)`}
                 onClick={() => onSelectLevel(lv.id)}
-                className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
-                  active ? 'text-white shadow-sm' : 'studio-ink-2 hover:bg-slate-500/10'
+                className={`kjl-lift px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                  active ? 'kjl-seg-active shadow-sm' : 'studio-ink-2 hover:bg-slate-500/10'
                 }`}
                 style={active ? { backgroundColor: 'var(--accent)' } : undefined}
               >
@@ -311,9 +311,9 @@ export function TopCommandBar({
                     ? `Show all zones (selected: ${selectedZoneCode})`
                     : `Show all zones (${activeZones.length})`
             }
-            className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+            className={`kjl-lift px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
               domainFilter === 'ALL'
-                ? 'bg-slate-800 text-white shadow-sm dark:bg-slate-200 dark:text-slate-950'
+                ? 'kjl-glow-active bg-slate-800 text-white shadow-sm dark:bg-slate-200 dark:text-slate-950'
                 : 'studio-ink-muted hover:studio-ink hover:bg-slate-500/10'
             }`}
           >
@@ -337,9 +337,9 @@ export function TopCommandBar({
                   ? `Filter selection: keep ${shownAirsideCount}/${selectedZoneCount} Airside zone(s)`
                   : `Filter ${shownAirsideCount} Airside / restricted zones`
             }
-            className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+            className={`kjl-lift px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
               domainFilter === 'AIRSIDE'
-                ? 'bg-indigo-600 text-white shadow-sm'
+                ? 'kjl-glow-active bg-indigo-600 text-white shadow-sm'
                 : 'studio-ink-2 hover:bg-indigo-500/10 hover:text-indigo-600 dark:hover:text-indigo-300'
             }`}
           >
@@ -363,9 +363,9 @@ export function TopCommandBar({
                   ? `Filter selection: keep ${shownLandsideCount}/${selectedZoneCount} Landside zone(s)`
                   : `Filter ${shownLandsideCount} Landside / public zones`
             }
-            className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+            className={`kjl-lift px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
               domainFilter === 'LANDSIDE'
-                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                ? 'kjl-glow-active bg-amber-500 text-slate-950 shadow-sm'
                 : 'studio-ink-2 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-300'
             }`}
           >
@@ -389,8 +389,8 @@ export function TopCommandBar({
                     aria-pressed={active}
                     data-testid={`badge-filter-${meta.code}`}
                     title={`${lang === 'fr' ? 'Filtrer badge' : 'Filter badge'} ${meta.nameFr} (${tierCounts[tier]})`}
-                    className={`hidden sm:inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md text-[10px] font-mono font-bold transition-all cursor-pointer whitespace-nowrap ${
-                      active ? 'text-white shadow-sm' : 'studio-ink-muted hover:studio-ink hover:bg-slate-500/10'
+                    className={`kjl-lift hidden sm:inline-flex items-center gap-0.5 px-2 py-1.5 rounded-lg text-[10px] font-mono font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      active ? 'kjl-glow-active text-white shadow-sm' : 'studio-ink-muted hover:studio-ink hover:bg-slate-500/10'
                     }`}
                     style={active ? { backgroundColor: meta.accentHex } : undefined}
                   >
@@ -411,7 +411,7 @@ export function TopCommandBar({
           <button
             type="button"
             onClick={() => setScnMenuOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border studio-border studio-surface-alt text-[11px] font-medium studio-ink hover:border-[var(--accent)] transition-colors cursor-pointer whitespace-nowrap"
+            className="kjl-glow-hover inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border studio-border studio-surface-alt text-[11px] font-medium studio-ink hover:border-[var(--accent)] transition-colors cursor-pointer whitespace-nowrap"
           >
             <span className="w-2 h-2 rounded-full" style={{ backgroundColor: activeScenario.badgeColor ?? '#10B981' }} />
             <span className="font-mono font-semibold">{activeScenario.code}</span>
@@ -421,7 +421,7 @@ export function TopCommandBar({
           {scnMenuOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setScnMenuOpen(false)} />
-              <div className="kjl-popover-in absolute right-0 mt-1.5 w-64 rounded-xl border studio-border studio-surface shadow-xl p-1.5 z-50">
+              <div className="kjl-popover-in absolute right-0 mt-1.5 w-64 rounded-2xl border studio-border studio-surface shadow-2xl p-1.5 z-50">
                 <div className="px-2 py-1 text-[10px] font-semibold studio-ink-muted">
                   {lang === 'fr' ? 'Scénario opérationnel' : 'Operational scenario'}
                 </div>
@@ -456,7 +456,7 @@ export function TopCommandBar({
           title={lang === 'fr'
             ? 'Accrochage aux éléments du dessin (sommets des zones et du DWG, nœuds, milieux de côtés, grille) — actif pour le tracé comme pour l’édition des poignées (double-clic). Touche S pour basculer.'
             : 'Snap to drawing elements (zone and DWG vertices, nodes, edge midpoints, grid) — active for drawing and handle editing (double-click). Press S to toggle.'}
-          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border cursor-pointer select-none transition-colors ${snapEnabled ? 'border-sky-600/40 bg-sky-600/10' : 'studio-border studio-surface-alt'}`}
+          className={`kjl-toggle-chip inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border cursor-pointer select-none transition-colors ${snapEnabled ? 'border-sky-600/40 bg-sky-600/10' : 'studio-border studio-surface-alt'}`}
         >
           <input
             type="checkbox"
@@ -474,7 +474,7 @@ export function TopCommandBar({
           title={lang === 'fr'
             ? 'Déplacement par souris des zones et nœuds sur le plan. Décochez pour verrouiller les positions (évite les déplacements accidentels lors des sélections).'
             : 'Mouse dragging of zones and nodes on the plan. Uncheck to lock positions (avoids accidental moves while selecting).'}
-          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border cursor-pointer select-none transition-colors ${mouseMoveEnabled ? 'studio-border studio-surface-alt' : 'border-amber-500/40 bg-amber-500/10'}`}
+          className={`kjl-toggle-chip inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border cursor-pointer select-none transition-colors ${mouseMoveEnabled ? 'studio-border studio-surface-alt' : 'border-amber-500/40 bg-amber-500/10'}`}
         >
           <input
             type="checkbox"
@@ -489,7 +489,7 @@ export function TopCommandBar({
         </label>
 
         <div className="hidden 2xl:inline-flex items-center border studio-border rounded-md overflow-hidden">
-          <button type="button" disabled={!canUndo} onClick={onUndo} title={lang === 'fr' ? 'Annuler (Ctrl+Z)' : 'Undo (Ctrl+Z)'} className="p-1.5 studio-ink-2 hover:bg-slate-500/10 disabled:opacity-30 cursor-pointer">
+          <button type="button" disabled={!canUndo} onClick={onUndo} title={lang === 'fr' ? 'Annuler (Ctrl+Z)' : 'Undo (Ctrl+Z)'} className="kjl-lift p-2 studio-ink-2 hover:bg-slate-500/10 disabled:opacity-30 cursor-pointer">
             <Undo2 className="w-3.5 h-3.5" />
           </button>
           <button type="button" disabled={!canRedo} onClick={onRedo} title={lang === 'fr' ? 'Rétablir (Ctrl+Y)' : 'Redo (Ctrl+Y)'} className="p-1.5 studio-ink-2 hover:bg-slate-500/10 disabled:opacity-30 border-l studio-border cursor-pointer">
@@ -516,9 +516,9 @@ export function TopCommandBar({
           type="button"
           onClick={onToggleValidation}
           title={lang === 'fr' ? 'Centre de contrôle & anomalies' : 'Validation & QA center'}
-          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`kjl-lift inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             criticalIssuesCount > 0
-              ? 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
+              ? 'kjl-alert-pulse border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
               : openIssuesCount > 0
                 ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                 : 'studio-border studio-ink-muted'
@@ -532,7 +532,7 @@ export function TopCommandBar({
           type="button"
           onClick={onToggleHelp}
           title={lang === 'fr' ? 'Aide contextuelle & visite guidée' : 'Contextual help & tour'}
-          className="p-1.5 rounded-md border studio-border studio-surface-alt studio-ink hover:border-[var(--accent)] cursor-pointer transition-colors"
+          className="kjl-lift p-2 rounded-lg border studio-border studio-surface-alt studio-ink hover:border-[var(--accent)] cursor-pointer transition-colors"
         >
           <HelpCircle className="w-3.5 h-3.5" />
         </button>
@@ -540,7 +540,7 @@ export function TopCommandBar({
         <button
           type="button"
           onClick={() => onChangeLang(lang === 'fr' ? 'en' : 'fr')}
-          className="px-2 py-1 rounded-md border studio-border studio-surface-alt text-[10.5px] font-mono font-semibold studio-ink hover:border-[var(--accent)] cursor-pointer"
+          className="kjl-lift px-2.5 py-1.5 rounded-lg border studio-border studio-surface-alt text-[10.5px] font-mono font-semibold studio-ink hover:border-[var(--accent)] cursor-pointer"
         >
           {lang.toUpperCase()}
         </button>
@@ -551,7 +551,7 @@ export function TopCommandBar({
           type="button"
           onClick={onToggleRight}
           title={lang === 'fr' ? 'Inspecteur' : 'Inspector'}
-          className={`p-1.5 rounded-md border transition-colors cursor-pointer ${rightOpen ? 'studio-border studio-surface-alt studio-ink' : 'border-transparent studio-ink-muted hover:studio-ink'}`}
+          className={`kjl-lift p-1.5 rounded-lg border transition-colors cursor-pointer ${rightOpen ? 'studio-border studio-surface-alt studio-ink' : 'border-transparent studio-ink-muted hover:studio-ink'}`}
         >
           <PanelRight className="w-4 h-4" />
         </button>
@@ -574,7 +574,7 @@ export function ModuleIconRail({ activeModule, onSelectModule, expanded, onToggl
   return (
     <nav
       aria-label={lang === 'fr' ? 'Navigation des modules métier' : 'Business module navigation'}
-      className={`${expanded ? 'w-[214px]' : 'w-[54px]'} shrink-0 border-r studio-border studio-surface flex flex-col justify-between transition-[width] duration-150 overflow-hidden z-20`}
+      className={`kjl-rail ${expanded ? 'w-[214px]' : 'w-[54px]'} shrink-0 border-r studio-border studio-surface flex flex-col justify-between transition-[width] duration-200 overflow-hidden z-20`}
     >
       <div className="flex-1 overflow-y-auto py-2 px-1.5 space-y-3">
         {GROUPS.map((g) => {
@@ -594,15 +594,17 @@ export function ModuleIconRail({ activeModule, onSelectModule, expanded, onToggl
                   <button
                     key={item.id}
                     type="button"
+                    {...(active ? { 'aria-current': 'page' as const } : {})}
                     onClick={() => onSelectModule(item.id)}
                     title={expanded ? undefined : `${lang === 'fr' ? item.labelFr : item.labelEn} — ${lang === 'fr' ? item.descFr : item.descEn}`}
-                    className={`w-full flex items-center gap-2.5 rounded-lg px-2 py-2 text-xs transition-all cursor-pointer relative ${
+                    className={`kjl-rail-item w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs transition-all cursor-pointer relative ${
                       active
-                        ? 'bg-[var(--accent-soft)] studio-ink font-semibold'
+                        ? 'kjl-rail-active bg-[var(--accent-soft)] studio-ink font-semibold'
                         : 'studio-ink-2 hover:bg-slate-500/10 hover:studio-ink'
                     } ${expanded ? 'justify-start' : 'justify-center'}`}
                     style={active ? { color: 'var(--accent)' } : undefined}
                   >
+                    {active && <span className="kjl-rail-bar" aria-hidden="true" />}
                     <span className="shrink-0">{getModuleIcon(item.id, 'w-[17px] h-[17px]')}</span>
                     {expanded && <span className="truncate">{lang === 'fr' ? item.labelFr : item.labelEn}</span>}
                   </button>

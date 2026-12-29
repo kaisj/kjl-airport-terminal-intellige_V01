@@ -80,7 +80,7 @@ export function CadSessionSwitcher({
             ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
             : isSim
               ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
-              : 'studio-border studio-surface-alt studio-ink hover:border-[var(--accent)]'
+              : 'kjl-glow-hover studio-border studio-surface-alt studio-ink hover:border-[var(--accent)]'
         }`}
         title={
           isLiveReal
@@ -97,7 +97,7 @@ export function CadSessionSwitcher({
       </button>
 
       {open && (
-        <div className="kjl-popover-in absolute right-0 mt-2 w-[360px] max-w-[92vw] rounded-xl border studio-border studio-surface shadow-2xl z-[70] overflow-hidden">
+        <div className="kjl-popover-in absolute right-0 mt-2 w-[360px] max-w-[92vw] rounded-2xl border studio-border studio-surface shadow-2xl z-[70] overflow-hidden">
           {/* Header */}
           <div className="px-3.5 py-2.5 border-b studio-border studio-surface-alt flex items-center justify-between gap-2">
             <div>

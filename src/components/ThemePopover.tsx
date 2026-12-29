@@ -36,14 +36,14 @@ export function ThemePopover({ themeId, onSelectTheme, lang }: ThemePopoverProps
         type="button"
         onClick={() => setOpen((v) => !v)}
         title={lang === 'fr' ? `Thème : ${active.name}` : `Theme: ${active.name}`}
-        className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-md border studio-border studio-surface-alt studio-ink hover:border-[var(--accent)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        className="kjl-lift inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border studio-border studio-surface-alt studio-ink hover:border-[var(--accent)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
       >
         <Palette className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
         <span className="hidden xl:inline text-[11px] font-medium">{active.name}</span>
       </button>
 
       {open && (
-        <div className="kjl-popover-in absolute right-0 mt-2 w-72 rounded-xl border studio-border studio-surface shadow-xl p-2 z-[70]">
+        <div className="kjl-popover-in absolute right-0 mt-2 w-72 rounded-2xl border studio-border studio-surface shadow-2xl p-2 z-[70]">
           <div className="flex items-center justify-between px-2 py-1.5 border-b studio-border mb-1.5">
             <span className="text-[11px] font-semibold studio-ink">
               {lang === 'fr' ? 'Thèmes d’atelier' : 'Studio themes'}

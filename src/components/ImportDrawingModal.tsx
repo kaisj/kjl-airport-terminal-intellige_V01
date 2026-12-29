@@ -468,8 +468,8 @@ export function ImportDrawingModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-xl max-h-[90vh] rounded-2xl border studio-border studio-surface shadow-2xl flex flex-col overflow-hidden">
+    <div className="kjl-backdrop-in fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="kjl-modal-in w-full max-w-xl max-h-[90vh] rounded-2xl border studio-border studio-surface shadow-2xl flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b studio-border flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center">
@@ -892,7 +892,7 @@ export function ImportDrawingModal({
                 type="button"
                 onClick={handleLargeDxfImport}
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
+                className="kjl-btn kjl-btn-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
               >
                 {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PlugZap className="w-3.5 h-3.5" />}
                 {busy ? (fr ? 'Import via le serveur…' : 'Importing via server…') : fr ? 'Importer via le serveur' : 'Import via server'}
@@ -903,7 +903,7 @@ export function ImportDrawingModal({
                 type="button"
                 onClick={handleBridgeImport}
                 disabled={busy || (useHostPath && !pathValid)}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
+                className="kjl-btn kjl-btn-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
               >
                 {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PlugZap className="w-3.5 h-3.5" />}
                 {busy ? (fr ? 'Conversion via le Bridge…' : 'Converting via Bridge…') : fr ? 'Importer via le Bridge' : 'Import via Bridge'}
