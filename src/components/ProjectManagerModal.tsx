@@ -186,7 +186,7 @@ export function ProjectManagerModal({
 
   return (
     <div className="kjl-backdrop-in fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="kjl-modal-in w-full max-w-2xl max-h-[92vh] rounded-2xl border studio-border studio-surface shadow-2xl flex flex-col overflow-hidden">
+      <div className="kjl-modal-in kjl-glass-card kjl-glass w-full max-w-2xl max-h-[92vh] rounded-2xl border studio-border studio-surface shadow-2xl flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b studio-border flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center">
@@ -284,7 +284,7 @@ export function ProjectManagerModal({
                 placeholder={fr ? 'Nom du projet (ex. Terminal T2 — Programme 2027)' : 'Project name (e.g. Terminal T2 — 2027 programme)'}
                 className="studio-input flex-1 px-3 py-2"
               />
-              <button type="button" onClick={handleCreate} className="kjl-btn kjl-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 cursor-pointer whitespace-nowrap">
+              <button type="button" onClick={handleCreate} className="kjl-btn kjl-btn-primary kjl-btn-3d inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 cursor-pointer whitespace-nowrap">
                 <FilePlus2 className="w-3.5 h-3.5" />
                 {fr ? 'Créer' : 'Create'}
               </button>

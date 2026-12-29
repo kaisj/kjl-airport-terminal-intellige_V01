@@ -549,7 +549,7 @@ export function DxfImportWizardModal({
 
   return (
     <div className="kjl-backdrop-in fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="kjl-modal-in w-full max-w-3xl max-h-[90vh] rounded-2xl border studio-border studio-surface shadow-2xl flex flex-col overflow-hidden">
+      <div className="kjl-modal-in kjl-glass-card kjl-glass w-full max-w-3xl max-h-[90vh] rounded-2xl border studio-border studio-surface shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b studio-border flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -907,7 +907,7 @@ export function DxfImportWizardModal({
               type="button"
               disabled={autoPlanMode ? !canRunAuto : !canRunManual}
               onClick={() => void (autoPlanMode ? runAutomaticBatch() : handleConfirmManual())}
-              className="kjl-btn kjl-btn-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
+              className="kjl-btn kjl-btn-primary kjl-btn-3d inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
             >
               {autoPlanMode && plannedStages.length > 1 ? <Play className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
               {importProgress !== null

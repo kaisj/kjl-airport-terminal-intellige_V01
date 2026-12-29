@@ -23,7 +23,7 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, Er
     if (this.state.error) {
       return (
         <div className="h-screen w-screen flex items-center justify-center bg-slate-950 text-slate-100 p-6">
-          <div className="kjl-modal-in max-w-lg w-full rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4 shadow-2xl">
+          <div className="kjl-modal-in kjl-glass-card max-w-lg w-full rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4 shadow-2xl">
             <h1 className="text-base font-bold text-rose-400">Erreur d’affichage détectée</h1>
             <p className="text-xs text-slate-300 leading-relaxed">
               Une erreur empêche l’interface de se charger. Vous pouvez recharger la page ou réinitialiser le projet local enregistré dans le navigateur.
@@ -35,7 +35,7 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, Er
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="kjl-btn kjl-btn-primary px-4 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white cursor-pointer"
+                className="kjl-btn kjl-btn-primary kjl-btn-3d px-4 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white cursor-pointer"
               >
                 Recharger
               </button>
@@ -78,6 +78,41 @@ function installKjlRipple(): void {
   });
 }
 installKjlRipple();
+
+/** Léger tilt 3D au survol des cartes [data-kjl-tilt] (souris uniquement, retour spring). */
+function installKjlTilt(): void {
+  if (typeof window === 'undefined') return;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  let current: HTMLElement | null = null;
+  const clear = (el: HTMLElement) => {
+    el.style.transition = 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)';
+    el.style.transform = '';
+  };
+  document.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    const el = (e.target as HTMLElement | null)?.closest?.('[data-kjl-tilt]') as HTMLElement | null;
+    if (current && current !== el) {
+      clear(current);
+      current = null;
+    }
+    if (!el) return;
+    current = el;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return;
+    const px = (e.clientX - r.left) / r.width - 0.5;
+    const py = (e.clientY - r.top) / r.height - 0.5;
+    el.style.transition = 'transform 120ms ease-out';
+    el.style.transform =
+      `perspective(900px) rotateX(${(-py * 7).toFixed(2)}deg) rotateY(${(px * 7).toFixed(2)}deg) translateY(-2px)`;
+  });
+  document.addEventListener('pointerdown', () => {
+    if (current) {
+      clear(current);
+      current = null;
+    }
+  });
+}
+installKjlTilt();
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

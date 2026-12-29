@@ -633,6 +633,122 @@ button.studio-surface:hover,
   color: var(--ink-muted);
   opacity: 0.75;
 }
+
+/* ---------------------------------------------------------------------------
+   v2.1 — Verre dépoli & profondeur 3D
+   .kjl-glass        : conteneur verre (blur + reflet diagonal + ombres)
+   .kjl-glass-card   : carte verre bordure dégradée + reflet qui balaie au survol
+   .kjl-glass-btn    : petit bouton verre (reflet vertical, pression enfoncée)
+   .kjl-btn-3d       : bouton physique (tranche 3D qui s'écrase au clic)
+   ------------------------------------------------------------------------- */
+.kjl-glass {
+  background-color: color-mix(in srgb, var(--surface-glass) 94%, transparent);
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.02) 42%, rgba(255, 255, 255, 0.08) 80%, transparent);
+  backdrop-filter: blur(22px) saturate(1.8);
+  -webkit-backdrop-filter: blur(22px) saturate(1.8);
+  box-shadow: var(--kjl-shadow-2), inset 0 1px 0 var(--kjl-highlight), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+.kjl-glass-card {
+  position: relative;
+  overflow: hidden;
+  background-image: linear-gradient(150deg, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.09));
+  backdrop-filter: blur(14px) saturate(1.55);
+  -webkit-backdrop-filter: blur(14px) saturate(1.55);
+}
+/* Bordure dégradée 1px (anneau masqué) */
+.kjl-glass-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 55%, transparent), transparent 38%, color-mix(in srgb, var(--accent-secondary) 45%, transparent) 88%);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+/* Reflet spéculaire qui balaie la carte au survol */
+.kjl-glass-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(115deg, transparent 32%, rgba(255, 255, 255, 0.22) 48%, transparent 64%);
+  transform: translateX(-130%);
+  transition: transform 850ms var(--kjl-ease-spring);
+  pointer-events: none;
+}
+.kjl-glass-card:hover::after { transform: translateX(130%); }
+.kjl-glass-card:hover {
+  box-shadow: var(--kjl-shadow-3), inset 0 1px 0 var(--kjl-highlight);
+}
+
+.kjl-glass-btn {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.06) 45%, rgba(15, 23, 42, 0.05) 100%);
+  box-shadow: inset 0 1px 0 var(--kjl-highlight), inset 0 -1px 0 rgba(15, 23, 42, 0.07), var(--kjl-shadow-1);
+  backdrop-filter: blur(10px) saturate(1.5);
+  -webkit-backdrop-filter: blur(10px) saturate(1.5);
+  transition: transform 160ms var(--kjl-ease-spring), box-shadow 180ms ease, filter 180ms ease, border-color 180ms ease, background-color 180ms ease, color 180ms ease;
+}
+.kjl-glass-btn:hover:not(:disabled) {
+  filter: brightness(1.05);
+  box-shadow: inset 0 1px 0 var(--kjl-highlight), inset 0 -1px 0 rgba(15, 23, 42, 0.07), var(--kjl-shadow-2), var(--kjl-glow);
+}
+.kjl-glass-btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.97);
+  box-shadow: inset 0 2px 5px rgba(15, 23, 42, 0.14), var(--kjl-shadow-1);
+  filter: brightness(0.99);
+}
+
+/* Bouton physique 3D : tranche inférieure qui s'écrase sous le doigt/curseur */
+.kjl-btn-3d {
+  --kjl-3d-edge: color-mix(in srgb, var(--accent-hover) 70%, #000000);
+  transition: transform 130ms ease, box-shadow 130ms ease, filter 200ms ease;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.16),
+    0 5px 0 var(--kjl-3d-edge),
+    0 14px 24px -8px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.kjl-btn-3d:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.16),
+    0 6px 0 var(--kjl-3d-edge),
+    0 18px 28px -8px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.kjl-btn-3d:active:not(:disabled) {
+  transform: translateY(4px) scale(0.985);
+  filter: brightness(1.02);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.18),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.10),
+    0 1px 0 var(--kjl-3d-edge),
+    0 7px 14px -6px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+/* Profondeur ajoutée aux états actifs segmented / rail */
+.kjl-seg-active {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 0 rgba(0, 0, 0, 0.14), var(--kjl-glow);
+}
+.kjl-rail-active {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.20), transparent 55%), linear-gradient(90deg, var(--accent-soft), transparent 85%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kjl-glass-card::after { display: none; }
+  .kjl-glass-card:hover,
+  .kjl-btn-3d:hover:not(:disabled),
+  .kjl-btn-3d:active:not(:disabled),
+  .kjl-glass-btn:active:not(:disabled) {
+    transform: none;
+  }
+}
 }
 
 @media print {

@@ -87,6 +87,33 @@ d'appoint `kjl-*` appliquées dans le chrome.
 Le ripple est installé une seule fois dans `src/main.tsx`
 (`installKjlRipple`, inactif si `prefers-reduced-motion`).
 
+## v2.1 — Verre dépoli & profondeur 3D (2026-12-29)
+
+- **`.kjl-glass`** — conteneur en verre dépoli : `blur(22px) saturate(1.8)`,
+  voile diagonal de reflets, ombres portées + liseré interne. Appliqué à la
+  top bar, au rail, aux drawers gauche/droite, aux popovers (projet, scénario,
+  thèmes, sessions CAD), aux modales, aux toasts, au centre de validation/
+  d'aide et aux panneaux flottants du canvas (dock, presets, niveau actif,
+  tooltip survol, légende TopoTwin, barre de statut).
+- **`.kjl-glass-card`** — carte verre avec **bordure dégradée 1 px** (accent →
+  accent-secondary, masque en anneau) et **reflet spéculaire qui balaie** la
+  carte au survol. Cartes KPI + modules du dashboard, panneaux des modales,
+  timeline d'animation et légende flux du canvas.
+  ⚠️ `overflow: hidden` : ne pas l'appliquer sur un conteneur dont un popover
+  sortant doit dépasser (ex. menu presets → `.kjl-glass` simple).
+- **`.kjl-btn-3d`** — bouton physique : tranche inférieure (`0 5px 0`) qui
+  **s'écrase au clic** (`translateY(4px)`, ombre réduite à `0 1px 0`), retour
+  rapide 130 ms. CTA primaires des modales, dashboard et écran d'erreur.
+- **`.kjl-glass-btn`** — petit bouton verre : reflet vertical, pression
+  enfoncée avec ombre interne. Toggles de panneaux, projet, scénario, aide,
+  langue, thème, undo/redo, chips Accrochage/Déplacer.
+- **Tilt 3D** — `installKjlTilt()` dans `src/main.tsx` : les cartes
+  `[data-kjl-tilt]` (KPI + modules dashboard) pivotent légèrement sous la
+  souris (`perspective(900px)`, ±3,5°), retour spring à la sortie. Souris
+  uniquement, désactivé si `prefers-reduced-motion`.
+- États actifs **segmented/rail** enrichis d'une profondeur interne
+  (reflet haut + ombre basse).
+
 ## Validation
 
 - `npm run lint` propre · **232/232 tests** · `npm run build` OK
