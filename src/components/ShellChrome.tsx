@@ -27,6 +27,7 @@ import {
   Plus,
   Redo2,
   Save,
+  Search,
   Settings2,
   Shield,
   Truck,
@@ -86,6 +87,7 @@ interface TopCommandBarProps {
   criticalIssuesCount: number;
   onToggleValidation: () => void;
   onToggleHelp: () => void;
+  onOpenCommandPalette?: () => void;
   lang: AppLanguage;
   onChangeLang: (l: AppLanguage) => void;
   themeId: string;
@@ -121,7 +123,7 @@ export function TopCommandBar({
   bridgeSnapshot, wsConnected, scanningBridge, switchingSessionId, launchingVersionId,
   onScanBridge, onToggleBridgeSim, onSwitchBridgeSession, onLaunchBridgeVersion, onSimulateCadToApp, onOpenPlansManager,
   onOpenProjectManager, onQuickSaveProject, onExportProjectJson, onCreateNewProject,
-  openIssuesCount, criticalIssuesCount, onToggleValidation, onToggleHelp,
+  openIssuesCount, criticalIssuesCount, onToggleValidation, onToggleHelp, onOpenCommandPalette,
   lang, onChangeLang, themeId, onSelectTheme,
   leftOpen, onToggleLeft, rightOpen, onToggleRight,
   canUndo, canRedo, onUndo, onRedo,
@@ -527,6 +529,18 @@ export function TopCommandBar({
           <AlertTriangle className="w-3.5 h-3.5" />
           <span className="tabular-nums">{openIssuesCount}</span>
         </button>
+
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title={lang === 'fr' ? 'Palette de commandes rapide (Ctrl+K)' : 'Quick command palette (Ctrl+K)'}
+            className="kjl-lift kjl-bevel-btn inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border studio-border studio-surface-alt text-[10.5px] font-mono studio-ink-2 hover:studio-ink hover:border-[var(--accent)] cursor-pointer transition-colors"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span className="hidden 2xl:inline">Ctrl+K</span>
+          </button>
+        )}
 
         <button
           type="button"

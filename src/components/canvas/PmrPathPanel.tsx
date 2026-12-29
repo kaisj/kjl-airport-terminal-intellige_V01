@@ -1,5 +1,5 @@
-import React from 'react';
-import { Accessibility, AlertTriangle, ArrowRight, CheckCircle2, RotateCcw, Route, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Accessibility, AlertTriangle, ArrowRight, Ban, CheckCircle2, ChevronDown, RotateCcw, Route, X } from 'lucide-react';
 import type { AirportProject, AppLanguage } from '../../schema/types';
 import { PMR_EXTERIOR, type PmrPathResult } from '../../engines/pmrGraphEngine';
 
@@ -11,10 +11,16 @@ interface PmrPathPanelProps {
   toZoneId: string;
   minWidthM: number;
   result: PmrPathResult | null;
+  nominalResult?: PmrPathResult | null;
+  blockedZoneIds?: string[];
+  blockedOpeningIds?: string[];
   pickTarget: 'from' | 'to' | null;
   onChangeFrom: (zoneId: string) => void;
   onChangeTo: (zoneId: string) => void;
   onChangeMinWidth: (w: number) => void;
+  onToggleBlockedZone?: (zoneId: string) => void;
+  onToggleBlockedOpening?: (openingId: string) => void;
+  onClearBlocked?: () => void;
   onSetPickTarget: (target: 'from' | 'to' | null) => void;
   onClear: () => void;
   onClose: () => void;
@@ -28,16 +34,29 @@ export function PmrPathPanel({
   toZoneId,
   minWidthM,
   result,
+  nominalResult = null,
+  blockedZoneIds = [],
+  blockedOpeningIds = [],
   pickTarget,
   onChangeFrom,
   onChangeTo,
   onChangeMinWidth,
+  onToggleBlockedZone,
+  onToggleBlockedOpening,
+  onClearBlocked,
   onSetPickTarget,
   onClear,
   onClose,
 }: PmrPathPanelProps) {
   const fr = lang === 'fr';
+  const [simOpen, setSimOpen] = useState(false);
   const sortedZones = [...project.zones].sort((a, b) => {
+    const aLvl = a.levelId === activeLevelId ? 0 : 1;
+    const bLvl = b.levelId === activeLevelId ? 0 : 1;
+    if (aLvl !== bLvl) return aLvl - bLvl;
+    return a.code.localeCompare(b.code);
+  });
+  const sortedOpenings = [...(project.openings ?? [])].sort((a, b) => {
     const aLvl = a.levelId === activeLevelId ? 0 : 1;
     const bLvl = b.levelId === activeLevelId ? 0 : 1;
     if (aLvl !== bLvl) return aLvl - bLvl;
@@ -45,10 +64,13 @@ export function PmrPathPanel({
   });
   const zoneById = new Map(project.zones.map((z) => [z.id, z]));
   const openingsCount = (project.openings ?? []).length;
+  const blockedCount = blockedZoneIds.length + blockedOpeningIds.length;
+  const hasDetour = blockedCount > 0;
+  const extraHops = hasDetour && result && nominalResult ? result.hops - nominalResult.hops : 0;
 
   return (
     <div
-      className="absolute top-16 right-4 w-[310px] max-w-[92vw] rounded-2xl border studio-border studio-glass shadow-2xl p-3.5 z-20 space-y-3"
+      className="kjl-bevel absolute top-16 right-4 w-[320px] max-w-[92vw] max-h-[78vh] overflow-y-auto rounded-2xl border studio-border studio-glass shadow-2xl p-3.5 z-20 space-y-3"
       role="region"
       aria-label={fr ? 'Parcours PMR et évacuation' : 'PMR and evacuation path'}
     >
@@ -172,12 +194,96 @@ export function PmrPathPanel({
         </div>
       </div>
 
+      {/* Closure & detour simulator */}
+      {(onToggleBlockedZone || onToggleBlockedOpening) && (
+        <div className="rounded-xl border studio-border studio-surface-alt overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setSimOpen((v) => !v)}
+            className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-semibold studio-ink hover:bg-slate-500/10 cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Ban className={`w-3.5 h-3.5 ${blockedCount > 0 ? 'text-rose-500' : 'studio-ink-muted'}`} />
+              {fr ? 'Simuler fermetures & déviations' : 'Simulate closures & detours'}
+              {blockedCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 font-mono text-[9.5px]">
+                  {blockedCount}
+                </span>
+              )}
+            </span>
+            <ChevronDown className={`w-3.5 h-3.5 studio-ink-muted transition-transform ${simOpen ? 'rotate-180' : ''}`} />
+          </button>
+          {simOpen && (
+            <div className="px-2.5 pb-2.5 space-y-2 border-t studio-border pt-2 text-[10px]">
+              <div className="flex items-center justify-between">
+                <span className="studio-ink-muted">{fr ? 'Cochez pour fermer temporairement' : 'Toggle to close temporarily'}</span>
+                {blockedCount > 0 && onClearBlocked && (
+                  <button type="button" onClick={onClearBlocked} className="text-sky-500 hover:underline font-semibold cursor-pointer">
+                    {fr ? 'Tout rouvrir' : 'Reopen all'}
+                  </button>
+                )}
+              </div>
+              {onToggleBlockedOpening && sortedOpenings.length > 0 && (
+                <div className="space-y-1">
+                  <div className="font-semibold uppercase tracking-wider text-[9.5px] studio-ink-muted">{fr ? 'Portes / Baies' : 'Doors / Bays'}</div>
+                  <div className="max-h-24 overflow-y-auto flex flex-wrap gap-1">
+                    {sortedOpenings.slice(0, 24).map((op) => {
+                      const blocked = blockedOpeningIds.includes(op.id);
+                      return (
+                        <button
+                          key={op.id}
+                          type="button"
+                          onClick={() => onToggleBlockedOpening(op.id)}
+                          className={`px-1.5 py-0.5 rounded border font-mono cursor-pointer transition-colors ${
+                            blocked
+                              ? 'bg-rose-600 border-rose-600 text-white'
+                              : 'studio-border studio-ink-2 hover:border-rose-500/50'
+                          }`}
+                        >
+                          {op.code}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {onToggleBlockedZone && sortedZones.length > 0 && (
+                <div className="space-y-1">
+                  <div className="font-semibold uppercase tracking-wider text-[9.5px] studio-ink-muted">{fr ? 'Zones (travaux / incident)' : 'Zones (works / incident)'}</div>
+                  <div className="max-h-24 overflow-y-auto flex flex-wrap gap-1">
+                    {sortedZones.slice(0, 24).map((z) => {
+                      const blocked = blockedZoneIds.includes(z.id);
+                      return (
+                        <button
+                          key={z.id}
+                          type="button"
+                          onClick={() => onToggleBlockedZone(z.id)}
+                          className={`px-1.5 py-0.5 rounded border font-mono cursor-pointer transition-colors ${
+                            blocked
+                              ? 'bg-rose-600 border-rose-600 text-white'
+                              : 'studio-border studio-ink-2 hover:border-rose-500/50'
+                          }`}
+                        >
+                          {z.code}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Result */}
       {fromZoneId && toZoneId && (
         <div
           className={`p-2.5 rounded-xl border text-[11px] space-y-1.5 ${
             result
-              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+              ? hasDetour
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
               : 'border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200'
           }`}
         >
@@ -186,9 +292,13 @@ export function PmrPathPanel({
               <div className="flex items-center gap-1.5 font-semibold">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>
-                  {fr
-                    ? `Parcours conforme trouvé (${result.hops} franchissement${result.hops > 1 ? 's' : ''})`
-                    : `Compliant path found (${result.hops} crossing${result.hops > 1 ? 's' : ''})`}
+                  {hasDetour
+                    ? (fr
+                      ? `Déviation PMR active (${result.hops} franch.${extraHops > 0 ? `, +${extraHops}` : ''})`
+                      : `PMR detour active (${result.hops} hop${result.hops > 1 ? 's' : ''}${extraHops > 0 ? `, +${extraHops}` : ''})`)
+                    : (fr
+                      ? `Parcours conforme trouvé (${result.hops} franchissement${result.hops > 1 ? 's' : ''})`
+                      : `Compliant path found (${result.hops} crossing${result.hops > 1 ? 's' : ''})`)}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono">
@@ -214,9 +324,13 @@ export function PmrPathPanel({
             <div className="flex items-start gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>
-                {fr
-                  ? `Aucun parcours PMR conforme (≥ ${minWidthM.toFixed(2)} m) trouvé entre ces points.`
-                  : `No compliant PMR path (≥ ${minWidthM.toFixed(2)} m) found between these points.`}
+                {hasDetour && nominalResult
+                  ? (fr
+                    ? `Rupture de continuité PMR : les fermetures simulées coupent le parcours (nominal : ${nominalResult.hops} franch.).`
+                    : `PMR break: simulated closures sever the path (nominal: ${nominalResult.hops} hops).`)
+                  : (fr
+                    ? `Aucun parcours PMR conforme (≥ ${minWidthM.toFixed(2)} m) trouvé entre ces points.`
+                    : `No compliant PMR path (≥ ${minWidthM.toFixed(2)} m) found between these points.`)}
               </span>
             </div>
           )}

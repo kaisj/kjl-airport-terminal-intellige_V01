@@ -701,7 +701,7 @@ export interface LayerViewPreset {
   name: string;
   nameEn?: string;
   visibility: LayerVisibilityState;
-  symbology: 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP' | 'TOPO_COVERAGE';
+  symbology: 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP' | 'TOPO_COVERAGE' | 'COMPLIANCE';
 }
 
 export interface FlowColorPalette {

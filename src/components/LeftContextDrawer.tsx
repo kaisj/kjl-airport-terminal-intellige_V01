@@ -163,6 +163,7 @@ export function LeftContextDrawer({
                 <option value="ACCESS">{lang === 'fr' ? 'Couleur par Accès' : 'Color by Access'}</option>
                 <option value="LOT">{lang === 'fr' ? 'Couleur par Lot' : 'Color by Lot'}</option>
                 <option value="TOPO_COVERAGE">{lang === 'fr' ? 'Couverture TopoTwin (exact)' : 'TopoTwin Coverage (exact)'}</option>
+                <option value="COMPLIANCE">{lang === 'fr' ? 'Conformité PMR & Sûreté' : 'PMR & Security Compliance'}</option>
               </select>
             </div>
 

@@ -6,10 +6,13 @@ import {
   exportProjectJson,
   exportProjectXlsx,
   exportSecurityComplianceXlsx,
+  exportSurfacesAndOpeningsXlsx,
   exportSvgSheet,
   exportZonesCsv,
+  printCommitteeDossier,
   printSecurityComplianceReport,
 } from '../../engines/exportEngine';
+import { exportProjectDxf } from '../../engines/dxfExportEngine';
 import { analyzeTopoCoverage } from '../../engines/topoTwinEngine';
 import { detectOpenings, openingCandidateMatchesStored } from '../../engines/openingEngine';
 import { analyzePmrGraph } from '../../engines/pmrGraphEngine';
@@ -111,8 +114,8 @@ export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, 
           </h1>
           <p className="text-xs studio-ink-muted mt-1">
             {lang === 'fr'
-              ? 'Plans vectoriels SVG avec cartouche, flèche Nord et mention DÉMO si applicable, classeurs Excel 7 onglets, CSV, JSON v2 et archive ZIP.'
-              : 'Vector SVG sheets with title block, North arrow and DEMO badge if applicable, 7-sheet Excel workbook, CSV, JSON v2, and ZIP bundle.'}
+              ? 'Dossier PDF Comité & Chantier, DXF AutoCAD R2000 multi-calques, classeurs Excel 10 onglets, SVG avec cartouche, PNG HD, CSV, JSON v2 et archive ZIP.'
+              : 'Committee & Construction PDF dossier, layered AutoCAD R2000 DXF, 10-sheet Excel workbook, framed SVG, HD PNG, CSV, JSON v2, and ZIP bundle.'}
           </p>
         </div>
 
@@ -132,13 +135,16 @@ export function ReportsView({ project, activeLevelId, activeScenarioId, svgRef, 
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[
-            { icon: <FileSpreadsheet className="w-5 h-5 text-emerald-500" />, title: 'Excel (.xlsx) — 8 onglets', desc: 'Synthèse, Zones/Surfaces, Flux Passagers, BHS, Scénarios, Avancement Travaux, Anomalies QA, Sûreté Badges A/B/C.', action: () => run('Excel', () => exportProjectXlsx(project, activeScenarioId)) },
+            { icon: <Printer className="w-5 h-5 text-sky-500" />, title: lang === 'fr' ? 'Dossier PDF Comité & Chantier' : 'Committee & Site PDF Dossier', desc: lang === 'fr' ? 'Rapport multi-pages imprimable : KPI, plan cartouché, surfaces, ouvertures/PMR, badges sûreté A/B/C et anomalies QA.' : 'Multi-page printable dossier: KPIs, framed plan, areas, openings/PMR, A/B/C security badges, and open QA issues.', action: () => run('Dossier PDF', () => printCommitteeDossier(project, activeLevelId, activeScenarioId, svgRef.current, title)) },
+            { icon: <FileCode2 className="w-5 h-5 text-amber-500" />, title: lang === 'fr' ? 'Plan DXF AutoCAD (niveau actif)' : 'AutoCAD DXF (active level)', desc: lang === 'fr' ? 'Export vectoriel AC1015 multi-calques (ZONES, AIRSIDE, OPENINGS, PMR_WARN, SEGMENTS, NODES, BHS, CARTOUCHE).' : 'Layered AC1015 DXF export (ZONES, AIRSIDE, OPENINGS, PMR_WARN, SEGMENTS, NODES, BHS, CARTOUCHE).', action: () => run('DXF AutoCAD', () => exportProjectDxf(project, { levelId: activeLevelId, title, scenarioLabel: meta.scenarioLabel })) },
+            { icon: <FileCode2 className="w-5 h-5 text-orange-500" />, title: lang === 'fr' ? 'Plan DXF complet (tous niveaux)' : 'AutoCAD DXF (all levels)', desc: lang === 'fr' ? 'Regroupe l’ensemble des niveaux côte à côte sur un seul fichier DXF exploitable dans AutoCAD / LibreCAD.' : 'Exports every level side-by-side in a single DXF ready for AutoCAD / LibreCAD.', action: () => run('DXF Multi-niveaux', () => exportProjectDxf(project, { levelId: 'ALL', title, scenarioLabel: meta.scenarioLabel })) },
+            { icon: <FileSpreadsheet className="w-5 h-5 text-teal-500" />, title: lang === 'fr' ? 'Excel Surfaces & Ouvertures' : 'Excel Areas & Openings', desc: lang === 'fr' ? 'Classeur 4 onglets dédié métrés : Récap par niveau/catégorie, Détail Zones, Ouvertures/Baies, Conformité PMR.' : 'Focused 4-sheet quantity workbook: Level/Category recap, Zones detail, Openings/Bays, PMR compliance.', action: () => run('Excel Surfaces & Ouvertures', () => exportSurfacesAndOpeningsXlsx(project)) },
+            { icon: <FileSpreadsheet className="w-5 h-5 text-emerald-500" />, title: lang === 'fr' ? 'Excel Complet (.xlsx) — 10 onglets' : 'Full Excel (.xlsx) — 10 sheets', desc: 'Synthèse, Zones, Flux, BHS, Scénarios, Avancement, QA, Sûreté A/B/C, Ouvertures/Baies et Conformité PMR.', action: () => run('Excel Complet', () => exportProjectXlsx(project, activeScenarioId)) },
             { icon: <ShieldCheck className="w-5 h-5 text-red-500" />, title: lang === 'fr' ? 'Conformité Sûreté (Excel)' : 'Security Compliance (Excel)', desc: lang === 'fr' ? 'Matrice dédiée badges Airside Alpha/Bravo/Charlie, PIF, accès non filtrés et forçages manuels.' : 'Dedicated Alpha/Bravo/Charlie badge matrix, checkpoints, unscreened entries, and overrides.', action: () => run('Conformité Sûreté Excel', () => exportSecurityComplianceXlsx(project, activeScenarioId)) },
             { icon: <ShieldCheck className="w-5 h-5 text-indigo-500" />, title: lang === 'fr' ? 'Conformité Sûreté (PDF)' : 'Security Compliance (PDF)', desc: lang === 'fr' ? 'Fiche imprimable PDF synthétisant badges obligatoires A/B/C et statut d’audit Airside.' : 'Printable PDF sheet summarizing mandatory A/B/C badges and Airside audit status.', action: () => run('Conformité Sûreté PDF', () => printSecurityComplianceReport(project, activeScenarioId)) },
             { icon: <FileCode2 className="w-5 h-5 text-sky-500" />, title: 'Plan SVG avec Cartouche', desc: 'Export vectoriel sans perte (titre, date, flèche Nord, légende, scénario, bandeau DÉMO).', action: () => run('SVG', () => exportSvgSheet(ensureSvg(), meta)) },
             { icon: <FileImage className="w-5 h-5 text-indigo-500" />, title: 'Image PNG Haute Définition', desc: 'Rendu raster 2100×1440 px prêt pour présentations et rapports.', action: () => run('PNG', () => exportPngSheet(ensureSvg(), meta)) },
-            { icon: <Printer className="w-5 h-5 text-slate-500" />, title: 'PDF / Impression directe', desc: 'Génère une impression PDF via le navigateur avec mise en page propre.', action: () => run('PDF', () => window.print()) },
-            { icon: <FileSpreadsheet className="w-5 h-5 text-teal-500" />, title: 'Tableau Zones (CSV UTF-8)', desc: 'Compatible Excel (BOM UTF-8, séparateur ;) pour exploitation externe.', action: () => run('CSV', () => exportZonesCsv(project)) },
+            { icon: <FileSpreadsheet className="w-5 h-5 text-cyan-500" />, title: 'Tableau Zones (CSV UTF-8)', desc: 'Compatible Excel (BOM UTF-8, séparateur ;) pour exploitation externe.', action: () => run('CSV', () => exportZonesCsv(project)) },
             { icon: <FileJson className="w-5 h-5 text-amber-500" />, title: 'Sauvegarde Projet JSON v2.0', desc: 'Export complet du modèle 5 couches (géométrie, zonage, flux, BHS, scénarios, chantier).', action: () => run('JSON', () => exportProjectJson(project)) },
             { icon: <Archive className="w-5 h-5 text-purple-500" />, title: 'Archive complète (.zip)', desc: 'Package regroupant le projet JSON v2, README et le plan SVG actif si ouvert.', action: () => run('ZIP', () => exportProjectBundleZip(project, activeScenarioId, svgRef.current, level?.code ?? 'ALL')) },
           ].map((card) => (

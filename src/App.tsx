@@ -101,8 +101,11 @@ import { HelpCenter } from './components/HelpCenter';
 import { LeftContextDrawer } from './components/LeftContextDrawer';
 import { PlanCanvas, type SelectionTarget, type SymbologyMode } from './components/PlanCanvas';
 import { RightInspectorDrawer } from './components/RightInspectorDrawer';
+import { CommandPalette } from './components/CommandPalette';
 import { ModuleIconRail, TopCommandBar } from './components/ShellChrome';
 import { ToastStack } from './components/ToastStack';
+import { exportProjectDxf } from './engines/dxfExportEngine';
+import { exportProjectXlsx, exportSurfacesAndOpeningsXlsx, printCommitteeDossier } from './engines/exportEngine';
 import { ValidationDrawer } from './components/ValidationDrawer';
 import { AnalyticsView } from './components/views/AnalyticsView';
 import { ConstructionView } from './components/views/ConstructionView';
@@ -172,6 +175,7 @@ export default function App() {
   const [focusPointTrigger, setFocusPointTrigger] = useState<{ point: Point2D; nonce: number } | null>(null);
   const [validationOpen, setValidationOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [dxfWizardOpen, setDxfWizardOpen] = useState(false);
   const [importDrawingOpen, setImportDrawingOpen] = useState(false);
@@ -1304,6 +1308,18 @@ export default function App() {
     handleDeleteZones,
   ]);
 
+  // Raccourci global Ctrl+K / Cmd+K : ouvre/ferme la palette de commandes rapide.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const handleCreateVerticalNode = (input: {
     pos: Point2D;
     verticalCategory: VerticalElementCategory;
@@ -1910,6 +1926,7 @@ export default function App() {
         criticalIssuesCount={criticalCount}
         onToggleValidation={() => setValidationOpen((v) => !v)}
         onToggleHelp={() => setHelpOpen((v) => !v)}
+        onOpenCommandPalette={() => setCommandPaletteOpen((v) => !v)}
         lang={ui.language}
         onChangeLang={(language) => setUi((u) => ({ ...u, language }))}
         themeId={themeId}
@@ -2282,6 +2299,58 @@ export default function App() {
         onClose={() => setTourOpen(false)}
         onNavigate={handleSelectModule}
         lang={ui.language}
+      />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        lang={ui.language}
+        project={project}
+        activeLevelId={activeLevelId}
+        activeScenarioId={activeScenarioId}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        onSelectModule={handleSelectModule}
+        onSelectLevel={(id) => { setActiveLevelId(id); setSelectedTargets([]); }}
+        onSelectScenario={handleSelectScenario}
+        onSelectSymbology={(mode) => {
+          setSymbology(mode);
+          if (activeModule === 'overview') setOverviewMode('plan');
+        }}
+        onJumpToZone={(zoneId, levelId) => {
+          setActiveLevelId(levelId);
+          setSelectedTargets([{ kind: 'ZONE', id: zoneId }]);
+          setActiveModule('zoning');
+          const z = project.zones.find((x) => x.id === zoneId);
+          const g = z ? project.geometries.find((geo) => geo.id === z.geometryRefs[0]) : undefined;
+          if (g) setFocusPointTrigger({ point: g.centroid, nonce: Date.now() });
+        }}
+        onJumpToOpening={(openingId, levelId) => {
+          setActiveLevelId(levelId);
+          setSelectedTargets([{ kind: 'OPENING', id: openingId }]);
+          setActiveModule('zoning');
+          const op = (project.openings ?? []).find((x) => x.id === openingId);
+          if (op) setFocusPointTrigger({ point: op.position, nonce: Date.now() });
+        }}
+        onExportDxfLevel={() => {
+          exportProjectDxf(project, { levelId: activeLevelId, scenarioLabel: activeScenario.code });
+          showToast('Export DXF AutoCAD (niveau actif) généré.', 'success');
+        }}
+        onExportDxfAll={() => {
+          exportProjectDxf(project, { levelId: 'ALL', scenarioLabel: activeScenario.code });
+          showToast('Export DXF AutoCAD (tous niveaux) généré.', 'success');
+        }}
+        onExportSurfacesXlsx={() => {
+          exportSurfacesAndOpeningsXlsx(project);
+          showToast('Export Excel Surfaces & Ouvertures généré.', 'success');
+        }}
+        onExportFullXlsx={() => {
+          exportProjectXlsx(project, activeScenarioId);
+          showToast('Export Excel complet (10 onglets) généré.', 'success');
+        }}
+        onPrintDossier={() => printCommitteeDossier(project, activeLevelId, activeScenarioId, svgRef.current)}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
       />
 
       <ToastStack />

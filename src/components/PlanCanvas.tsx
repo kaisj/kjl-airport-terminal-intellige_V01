@@ -93,7 +93,7 @@ import {
   type ManualOpeningInput,
   type SnappedOpeningCandidate,
 } from '../engines/openingEngine';
-import { findPmrPath, PMR_EXTERIOR } from '../engines/pmrGraphEngine';
+import { analyzePmrGraph, findPmrPath, PMR_EXTERIOR } from '../engines/pmrGraphEngine';
 import { evaluateHourlyPulse } from '../engines/pulseTimelineEngine';
 import { PmrPathPanel } from './canvas/PmrPathPanel';
 import { OpeningsManagerPanel, type OpeningPlacementPreset } from './canvas/OpeningsManagerPanel';
@@ -115,6 +115,8 @@ import {
 import {
   getRequiredSecurityBadgeForZone,
   isAirsideZone,
+  RESTRICTED_ACCESS_LEVELS,
+  verifyAirsideZoneAccess,
   type SecurityBadgeTier,
 } from '../engines/airsideSecurityEngine';
 import {
@@ -154,7 +156,7 @@ export type CanvasTool =
   | 'place-vertical'
   | 'add-opening'
   | 'split-zone';
-export type SymbologyMode = 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP' | 'TOPO_COVERAGE';
+export type SymbologyMode = 'CATEGORY' | 'LOT' | 'DOMAIN' | 'ACCESS' | 'CONSTRUCTION_STATUS' | 'CONSTRUCTION_PROGRESS' | 'HEATMAP' | 'TOPO_COVERAGE' | 'COMPLIANCE';
 
 export interface SelectionTarget {
   kind: 'ZONE' | 'NODE' | 'SEGMENT' | 'EQUIPMENT' | 'ISSUE' | 'FLOW_LINE' | 'GEOMETRY' | 'OPENING';
@@ -434,16 +436,55 @@ export function PlanCanvas({
     if (tool !== 'add-opening') setOpeningHoverPreview(null);
   }, [tool]);
 
-  // Parcours PMR / évacuation interactif sur le plan.
+  // Parcours PMR / évacuation interactif sur le plan (+ simulation fermetures & déviations).
   const [pmrPanelOpen, setPmrPanelOpen] = useState(false);
   const [pmrFromZoneId, setPmrFromZoneId] = useState('');
   const [pmrToZoneId, setPmrToZoneId] = useState<string>(PMR_EXTERIOR);
   const [pmrMinWidthM, setPmrMinWidthM] = useState(0.9);
   const [pmrPickTarget, setPmrPickTarget] = useState<'from' | 'to' | null>(null);
-  const pmrPathResult = useMemo(() => {
+  const [pmrBlockedZoneIds, setPmrBlockedZoneIds] = useState<string[]>([]);
+  const [pmrBlockedOpeningIds, setPmrBlockedOpeningIds] = useState<string[]>([]);
+  const pmrNominalResult = useMemo(() => {
     if (!pmrPanelOpen || !pmrFromZoneId || !pmrToZoneId) return null;
     return findPmrPath(project, pmrFromZoneId, pmrToZoneId, { minWidthM: pmrMinWidthM });
   }, [pmrPanelOpen, project, pmrFromZoneId, pmrToZoneId, pmrMinWidthM]);
+  const pmrPathResult = useMemo(() => {
+    if (!pmrPanelOpen || !pmrFromZoneId || !pmrToZoneId) return null;
+    return findPmrPath(project, pmrFromZoneId, pmrToZoneId, {
+      minWidthM: pmrMinWidthM,
+      blockedZoneIds: pmrBlockedZoneIds,
+      blockedOpeningIds: pmrBlockedOpeningIds,
+    });
+  }, [pmrPanelOpen, project, pmrFromZoneId, pmrToZoneId, pmrMinWidthM, pmrBlockedZoneIds, pmrBlockedOpeningIds]);
+
+  // Cartographie conformité PMR & Sûreté Airside.
+  const complianceSummary = useMemo(() => {
+    if (symbology !== 'COMPLIANCE') return null;
+    const pmr = analyzePmrGraph(project, { minWidthM: pmrMinWidthM });
+    const unreachable = new Set(pmr.unreachableZones.map((z) => z.id));
+    const noEgress = new Set(pmr.noPmrEgressZones.map((z) => z.id));
+    const statusByZone = new Map<string, 'OK' | 'WARN' | 'CRIT'>();
+    let ok = 0;
+    let warn = 0;
+    let crit = 0;
+    for (const z of project.zones) {
+      let s: 'OK' | 'WARN' | 'CRIT' = 'OK';
+      if (RESTRICTED_ACCESS_LEVELS.has(z.accessRestriction)) {
+        const chk = verifyAirsideZoneAccess(z, project);
+        if (chk.status === 'CRITICAL') s = 'CRIT';
+        else if (chk.status === 'WARNING') s = 'WARN';
+      }
+      if ((project.openings ?? []).length > 0) {
+        if (noEgress.has(z.id) && s !== 'CRIT') s = 'CRIT';
+        else if (unreachable.has(z.id) && s === 'OK') s = 'WARN';
+      }
+      statusByZone.set(z.id, s);
+      if (s === 'CRIT') crit += 1;
+      else if (s === 'WARN') warn += 1;
+      else ok += 1;
+    }
+    return { statusByZone, ok, warn, crit, narrowCount: pmr.narrowPmrOpenings.length };
+  }, [symbology, project, pmrMinWidthM]);
 
   // Pulse horaire 24h (demande dynamique par tranche horaire).
   const [pulseEnabled, setPulseEnabled] = useState(false);
@@ -1905,6 +1946,12 @@ export function PlanCanvas({
       if (ts && ts.totalOverlapM2 > 0.01) return { fill: '#DC2626', stroke: '#B91C1C', opacity: 0.4 };
       if (ts && ts.sharedBoundaryLengthM >= 0.05) return { fill: '#0F766E', stroke: '#115E59', opacity: 0.3 };
       return { fill: '#10B981', stroke: '#059669', opacity: 0.2 };
+    }
+    if (symbology === 'COMPLIANCE' && complianceSummary) {
+      const st = complianceSummary.statusByZone.get(z.id) ?? 'OK';
+      if (st === 'CRIT') return { fill: '#E11D48', stroke: '#BE123C', opacity: 0.42 };
+      if (st === 'WARN') return { fill: '#F59E0B', stroke: '#B45309', opacity: 0.36 };
+      return { fill: '#10B981', stroke: '#047857', opacity: 0.26 };
     }
     if (symbology === 'LOT') {
       const lot = lotById.get(z.lotId ?? '');
@@ -3949,6 +3996,7 @@ export function PlanCanvas({
                     <option value="CONSTRUCTION_STATUS">{lang === 'fr' ? 'Statut chantier' : 'Construction Status'}</option>
                     <option value="CONSTRUCTION_PROGRESS">{lang === 'fr' ? 'Avancement %' : 'Progress %'}</option>
                     <option value="TOPO_COVERAGE">{lang === 'fr' ? 'Couverture TopoTwin (exact)' : 'TopoTwin Coverage (exact)'}</option>
+                    <option value="COMPLIANCE">{lang === 'fr' ? 'Conformité PMR & Sûreté' : 'PMR & Security Compliance'}</option>
                   </select>
                 </div>
               </div>
@@ -4148,15 +4196,23 @@ export function PlanCanvas({
           toZoneId={pmrToZoneId}
           minWidthM={pmrMinWidthM}
           result={pmrPathResult}
+          nominalResult={pmrNominalResult}
+          blockedZoneIds={pmrBlockedZoneIds}
+          blockedOpeningIds={pmrBlockedOpeningIds}
           pickTarget={pmrPickTarget}
           onChangeFrom={setPmrFromZoneId}
           onChangeTo={setPmrToZoneId}
           onChangeMinWidth={setPmrMinWidthM}
+          onToggleBlockedZone={(id) => setPmrBlockedZoneIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])}
+          onToggleBlockedOpening={(id) => setPmrBlockedOpeningIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])}
+          onClearBlocked={() => { setPmrBlockedZoneIds([]); setPmrBlockedOpeningIds([]); }}
           onSetPickTarget={setPmrPickTarget}
           onClear={() => {
             setPmrFromZoneId('');
             setPmrToZoneId(PMR_EXTERIOR);
             setPmrMinWidthM(0.9);
+            setPmrBlockedZoneIds([]);
+            setPmrBlockedOpeningIds([]);
             setPmrPickTarget('from');
           }}
           onClose={() => {
@@ -4392,6 +4448,25 @@ export function PlanCanvas({
           </div>
           <div className="font-mono text-[10px] studio-ink-muted mt-1">
             {topoReport.levels.map((l) => `${Math.round(l.unionEstimateM2)} m² · ${l.overlapPairSumM2.toFixed(1)} m² overlap · ${l.sliverPairCount} sliver(s)`).join('  |  ')}
+          </div>
+        </div>
+      )}
+
+      {/* PMR & Security Compliance Cartography Legend */}
+      {symbology === 'COMPLIANCE' && complianceSummary && (
+        <div className="kjl-bevel absolute left-3 bottom-10 z-20 rounded-xl border studio-border studio-glass shadow-lg px-3 py-2 text-[10.5px] studio-ink max-w-[86vw]">
+          <div className="font-display font-bold text-[11px] mb-1">
+            {lang === 'fr' ? 'Cartographie Conformité PMR & Sûreté Airside' : 'PMR & Airside Security Compliance Map'}
+          </div>
+          <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+            <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-emerald-500/70 border border-emerald-700" />{lang === 'fr' ? 'Conforme' : 'Compliant'} ({complianceSummary.ok})</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-amber-500/75 border border-amber-700" />{lang === 'fr' ? 'Vigilance / inaccessible PMR' : 'Warning / PMR unreachable'} ({complianceSummary.warn})</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-rose-600/80 border border-rose-800" />{lang === 'fr' ? 'Critique (sûreté / sans issue PMR)' : 'Critical (security / no PMR egress)'} ({complianceSummary.crit})</span>
+          </div>
+          <div className="font-mono text-[10px] studio-ink-muted mt-1">
+            {lang === 'fr'
+              ? `Seuil PMR ${pmrMinWidthM.toFixed(2)} m · ${complianceSummary.narrowCount} baie(s) trop étroite(s)`
+              : `PMR min ${pmrMinWidthM.toFixed(2)} m · ${complianceSummary.narrowCount} narrow bay(s)`}
           </div>
         </div>
       )}

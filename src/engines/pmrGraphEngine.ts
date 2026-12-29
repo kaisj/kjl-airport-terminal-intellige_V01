@@ -30,6 +30,10 @@ export const PMR_DEFAULT_MIN_WIDTH_M = 0.9;
 export interface PmrGraphOptions {
   /** Largeur libre minimale (m) pour qu'un passage soit conforme PMR. Défaut 0,90. */
   minWidthM?: number;
+  /** Zones temporairement fermées pour simuler une déviation PMR (travaux, incident). */
+  blockedZoneIds?: string[];
+  /** Ouvertures temporairement fermées pour simuler une déviation PMR. */
+  blockedOpeningIds?: string[];
 }
 
 interface PmrEdge {
@@ -97,7 +101,12 @@ interface BuiltGraph {
   hasExteriorOpening: boolean;
 }
 
-function buildGraph(project: AirportProject, minWidthM: number): BuiltGraph {
+function buildGraph(
+  project: AirportProject,
+  minWidthM: number,
+  blockedZones: Set<string>,
+  blockedOpenings: Set<string>,
+): BuiltGraph {
   const pmrEdges: PmrEdge[] = [];
   const pedestrianEdges: PmrEdge[] = [];
   const zoneById = new Map(project.zones.map((z) => [z.id, z]));
@@ -105,8 +114,9 @@ function buildGraph(project: AirportProject, minWidthM: number): BuiltGraph {
   let hasExteriorOpening = false;
 
   for (const op of project.openings ?? []) {
-    if (!zoneById.has(op.zoneAId)) continue;
-    if (op.zoneBId !== null && !zoneById.has(op.zoneBId)) continue;
+    if (blockedOpenings.has(op.id)) continue;
+    if (!zoneById.has(op.zoneAId) || blockedZones.has(op.zoneAId)) continue;
+    if (op.zoneBId !== null && (!zoneById.has(op.zoneBId) || blockedZones.has(op.zoneBId))) continue;
     if (!isPedestrianOpening(op)) continue;
     if (op.zoneBId === null) hasExteriorOpening = true;
     const width = op.widthMeters?.value ?? null;
@@ -122,6 +132,7 @@ function buildGraph(project: AirportProject, minWidthM: number): BuiltGraph {
     const n1 = nodeById.get(seg.fromNodeId);
     const n2 = nodeById.get(seg.toNodeId);
     if (!n1?.zoneId || !n2?.zoneId || n1.zoneId === n2.zoneId) continue;
+    if (blockedZones.has(n1.zoneId) || blockedZones.has(n2.zoneId)) continue;
     if (!zoneById.has(n1.zoneId) || !zoneById.has(n2.zoneId)) continue;
     const width = seg.widthMeters?.value ?? null;
     const stepFree = n1.type === 'ELEVATOR' || n1.type === 'RAMP' || n2.type === 'ELEVATOR' || n2.type === 'RAMP';
@@ -141,12 +152,14 @@ function buildGraph(project: AirportProject, minWidthM: number): BuiltGraph {
   // piétonne, ou contenant un nœud ENTRANCE.
   const entryZoneIds = new Set<string>();
   for (const op of project.openings ?? []) {
+    if (blockedOpenings.has(op.id)) continue;
     if (op.zoneBId !== null || !isPedestrianOpening(op)) continue;
+    if (blockedZones.has(op.zoneAId)) continue;
     const zone = zoneById.get(op.zoneAId);
     if (zone?.accessRestriction === 'PUBLIC') entryZoneIds.add(zone.id);
   }
   for (const node of project.nodes) {
-    if (node.type === 'ENTRANCE' && node.zoneId && zoneById.has(node.zoneId)) {
+    if (node.type === 'ENTRANCE' && node.zoneId && !blockedZones.has(node.zoneId) && zoneById.has(node.zoneId)) {
       entryZoneIds.add(node.zoneId);
     }
   }
@@ -203,7 +216,9 @@ function reachableFrom(starts: Iterable<string>, adj: Map<string, PmrEdge[]>, is
 
 export function analyzePmrGraph(project: AirportProject, options: PmrGraphOptions = {}): PmrAnalysis {
   const minWidthM = options.minWidthM ?? PMR_DEFAULT_MIN_WIDTH_M;
-  const graph = buildGraph(project, minWidthM);
+  const blockedZones = new Set(options.blockedZoneIds ?? []);
+  const blockedOpenings = new Set(options.blockedOpeningIds ?? []);
+  const graph = buildGraph(project, minWidthM, blockedZones, blockedOpenings);
   const zones = project.zones;
   const zoneIds = new Set(zones.map((z) => z.id));
 
@@ -308,7 +323,12 @@ export function findPmrPath(
   options: PmrGraphOptions = {},
 ): PmrPathResult | null {
   const minWidthM = options.minWidthM ?? PMR_DEFAULT_MIN_WIDTH_M;
-  const graph = buildGraph(project, minWidthM);
+  const blockedZones = new Set(options.blockedZoneIds ?? []);
+  const blockedOpenings = new Set(options.blockedOpeningIds ?? []);
+  if (blockedZones.has(fromZoneId) || (toZoneId !== PMR_EXTERIOR && blockedZones.has(toZoneId))) {
+    return null;
+  }
+  const graph = buildGraph(project, minWidthM, blockedZones, blockedOpenings);
   const adj = adjacency(graph.pmrEdges);
   const isTarget = (id: string) => (toZoneId === PMR_EXTERIOR ? isExtNode(id) : id === toZoneId);
   if (isTarget(fromZoneId)) {

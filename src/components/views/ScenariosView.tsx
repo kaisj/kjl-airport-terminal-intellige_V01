@@ -5,6 +5,7 @@ import {
 } from 'recharts';
 import { compareScenarios } from '../../engines/scenarioEngine';
 import { HelpTip } from '../HelpTip';
+import { ScenarioPlanDiff } from '../canvas/ScenarioPlanDiff';
 import type { AirportProject, AppLanguage, Scenario, ScenarioOverride } from '../../schema/types';
 
 interface ScenariosViewProps {
@@ -28,6 +29,12 @@ export function ScenariosView({
   const [ovKind, setOvKind] = useState<ScenarioOverride['kind']>('SCALE_FLOW_RATE');
   const [ovTarget, setOvTarget] = useState('*');
   const [ovValue, setOvValue] = useState('1.25');
+  const [diffLevelId, setDiffLevelId] = useState<string>(() => project.levels[0]?.id ?? 'L0');
+  const [diffScenarioAId, setDiffScenarioAId] = useState<string>(() => project.scenarios.find((s) => !s.isArchived)?.id ?? activeScenarioId);
+  const [diffScenarioBId, setDiffScenarioBId] = useState<string>(() => {
+    const vis = project.scenarios.filter((s) => !s.isArchived);
+    return vis[1]?.id ?? activeScenarioId;
+  });
 
   const activeScenario: Scenario = project.scenarios.find((s) => s.id === activeScenarioId) ?? project.scenarios[0];
   const visibleScenarios = project.scenarios.filter((s) => !s.isArchived);
@@ -134,6 +141,18 @@ export function ScenariosView({
             );
           })}
         </div>
+
+        {/* Side-by-Side Visual Plan Comparison */}
+        <ScenarioPlanDiff
+          project={project}
+          scenarioAId={project.scenarios.some((s) => s.id === diffScenarioAId) ? diffScenarioAId : activeScenarioId}
+          scenarioBId={project.scenarios.some((s) => s.id === diffScenarioBId) ? diffScenarioBId : activeScenarioId}
+          levelId={project.levels.some((l) => l.id === diffLevelId) ? diffLevelId : (project.levels[0]?.id ?? 'L0')}
+          onChangeScenarioA={setDiffScenarioAId}
+          onChangeScenarioB={setDiffScenarioBId}
+          onChangeLevel={setDiffLevelId}
+          lang={lang}
+        />
 
         {/* Visual Comparison Chart */}
         <div className="rounded-xl border studio-border studio-surface p-5 space-y-3">

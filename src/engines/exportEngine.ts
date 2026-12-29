@@ -18,6 +18,7 @@ import {
   RESTRICTED_ACCESS_LEVELS,
   verifyAirsideZoneAccess,
 } from './airsideSecurityEngine';
+import { analyzePmrGraph, PMR_DEFAULT_MIN_WIDTH_M } from './pmrGraphEngine';
 
 function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -202,10 +203,124 @@ export function exportProjectXlsx(project: AirportProject, activeScenarioId: str
   const securityRows = buildSecurityComplianceRows(project);
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(securityRows), 'Surete_Badges_ABC');
 
+  // Sheet 9: Openings & Bays
+  const openingRows = buildOpeningsRows(project);
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(openingRows.length > 0 ? openingRows : [{ Note: 'Aucune ouverture enregistrée.' }]), 'Ouvertures_Baies');
+
+  // Sheet 10: PMR Compliance Summary
+  const pmrRows = buildPmrComplianceRows(project);
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pmrRows), 'Conformite_PMR');
+
   const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   triggerDownload(
     new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
     `${project.code.toLowerCase()}-report.xlsx`
+  );
+}
+
+function buildOpeningsRows(project: AirportProject) {
+  const lvById = new Map(project.levels.map((l) => [l.id, l]));
+  const zById = new Map(project.zones.map((z) => [z.id, z]));
+  return (project.openings ?? []).map((op) => {
+    const w = op.widthMeters?.value ?? null;
+    const isPed = op.kind !== 'VEHICLE_GATE' && op.kind !== 'BAGGAGE_PASS';
+    const pmrStatus = !isPed
+      ? 'N/A_NON_PIETON'
+      : op.state === 'CLOSED'
+        ? 'FERMEE'
+        : w === null
+          ? 'A_VERIFIER_LARGEUR_INCONNUE'
+          : w >= PMR_DEFAULT_MIN_WIDTH_M
+            ? 'CONFORME_PMR'
+            : 'NON_CONFORME_ETROITE';
+    return {
+      Code: op.code,
+      Type: op.kind,
+      Niveau: lvById.get(op.levelId)?.code ?? op.levelId,
+      Zone_A: zById.get(op.zoneAId)?.code ?? op.zoneAId,
+      Zone_B: op.zoneBId ? (zById.get(op.zoneBId)?.code ?? op.zoneBId) : 'EXT',
+      Largeur_m: w ?? 'N/D',
+      Direction: op.direction,
+      Etat: op.state,
+      Conformite_PMR: pmrStatus,
+      Source: op.source,
+      Confiance_Pct: Math.round(op.confidence * 100),
+    };
+  });
+}
+
+function buildPmrComplianceRows(project: AirportProject) {
+  const pmr = analyzePmrGraph(project);
+  const lvById = new Map(project.levels.map((l) => [l.id, l]));
+  const catById = new Map(project.categories.map((c) => [c.id, c]));
+  const unreachable = new Set(pmr.unreachableZones.map((z) => z.id));
+  const noEgress = new Set(pmr.noPmrEgressZones.map((z) => z.id));
+  const isolated = new Set(pmr.isolatedZones.map((z) => z.id));
+  return project.zones.map((z) => ({
+    Code_Zone: z.code,
+    Nom: z.name,
+    Niveau: lvById.get(z.levelId)?.code ?? z.levelId,
+    Categorie: catById.get(z.categoryId)?.name ?? z.categoryId,
+    Surface_m2: z.areaMeters2,
+    Entree_Publique: pmr.entryZoneIds.includes(z.id) ? 'OUI' : 'NON',
+    Atteignable_PMR: unreachable.has(z.id) ? 'NON' : 'OUI',
+    Issue_PMR_Ext: noEgress.has(z.id) ? 'NON' : 'OUI',
+    Isolee_Sans_Ouverture: isolated.has(z.id) ? 'OUI' : 'NON',
+    Seuil_Min_m: pmr.minWidthM,
+  }));
+}
+
+/** Focused Excel workbook for architects & quantity surveyors: Surfaces by Level/Category + Zones + Openings + PMR. */
+export function exportSurfacesAndOpeningsXlsx(project: AirportProject): void {
+  const wb = XLSX.utils.book_new();
+  const catById = new Map(project.categories.map((c) => [c.id, c]));
+  const lotById = new Map(project.lots.map((l) => [l.id, l]));
+  const lvById = new Map(project.levels.map((l) => [l.id, l]));
+
+  // Summary by Level & Category
+  const agg = new Map<string, { level: string; category: string; domain: string; count: number; area: number; perim: number }>();
+  for (const z of project.zones) {
+    const lv = lvById.get(z.levelId)?.code ?? z.levelId;
+    const cat = catById.get(z.categoryId);
+    const key = `${lv}|${cat?.name ?? z.categoryId}`;
+    const cur = agg.get(key) ?? { level: lv, category: cat?.name ?? z.categoryId, domain: cat?.domain ?? '', count: 0, area: 0, perim: 0 };
+    cur.count += 1;
+    cur.area += z.areaMeters2;
+    cur.perim += z.perimeterMeters;
+    agg.set(key, cur);
+  }
+  const recapRows = [...agg.values()].sort((a, b) => a.level.localeCompare(b.level) || a.category.localeCompare(b.category)).map((r) => ({
+    Niveau: r.level,
+    Categorie: r.category,
+    Domaine: r.domain,
+    Nb_Zones: r.count,
+    Surface_Totale_m2: Number(r.area.toFixed(2)),
+    Perimetre_Total_m: Number(r.perim.toFixed(2)),
+  }));
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(recapRows.length > 0 ? recapRows : [{ Note: 'Aucune zone.' }]), 'Recap_Surfaces');
+
+  const zoneRows = project.zones.map((z) => ({
+    Code: z.code,
+    Nom: z.name,
+    Niveau: lvById.get(z.levelId)?.code ?? z.levelId,
+    Categorie: catById.get(z.categoryId)?.name ?? '',
+    Lot: lotById.get(z.lotId ?? '')?.name ?? '',
+    Surface_m2: Number(z.areaMeters2.toFixed(2)),
+    Perimetre_m: Number(z.perimeterMeters.toFixed(2)),
+    Acces: z.accessRestriction,
+    Badge_Surete: getRequiredSecurityBadgeForZone(z, catById).code,
+  }));
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(zoneRows), 'Detail_Zones');
+
+  const opRows = buildOpeningsRows(project);
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(opRows.length > 0 ? opRows : [{ Note: 'Aucune ouverture enregistrée.' }]), 'Ouvertures_Baies');
+
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(buildPmrComplianceRows(project)), 'Conformite_PMR');
+
+  const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  triggerDownload(
+    new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    `${project.code.toLowerCase()}-surfaces-ouvertures.xlsx`,
   );
 }
 
@@ -371,6 +486,224 @@ export function printSecurityComplianceReport(project: AirportProject, activeSce
       iframe.contentWindow?.print();
       setTimeout(() => iframe.remove(), 1000);
     }, 120);
+  } else {
+    iframe.remove();
+  }
+}
+
+/**
+ * Generates a full Committee & Construction PDF dossier (safe hidden iframe print)
+ * combining KPIs, live plan SVG snapshot, surfaces recap, openings & PMR audit,
+ * security badges A/B/C summary, and open QA anomalies.
+ */
+export function printCommitteeDossier(
+  project: AirportProject,
+  activeLevelId: string,
+  activeScenarioId: string,
+  svgEl: SVGSVGElement | null,
+  customTitle?: string,
+): void {
+  const esc = (s: unknown) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const level = project.levels.find((l) => l.id === activeLevelId);
+  const scenario = project.scenarios.find((s) => s.id === activeScenarioId);
+  const catById = new Map(project.categories.map((c) => [c.id, c]));
+  const totalArea = project.zones.reduce((s, z) => s + z.areaMeters2, 0);
+  const pmr = analyzePmrGraph(project);
+  const secRows = buildSecurityComplianceRows(project);
+  const opRows = buildOpeningsRows(project);
+  const critSec = secRows.filter((r) => r.Statut_Conformite === 'CRITICAL').length;
+  const openIssues = project.validationIssues.filter((i) => i.status === 'OPEN');
+
+  // Level recap
+  const lvRecap = [...project.levels].sort((a, b) => a.order - b.order).map((lv) => {
+    const zs = project.zones.filter((z) => z.levelId === lv.id);
+    const ops = (project.openings ?? []).filter((o) => o.levelId === lv.id);
+    const area = zs.reduce((s, z) => s + z.areaMeters2, 0);
+    return { code: lv.code, name: lv.name, zones: zs.length, area, openings: ops.length };
+  });
+
+  // Category recap
+  const catMap = new Map<string, { name: string; domain: string; count: number; area: number }>();
+  for (const z of project.zones) {
+    const cat = catById.get(z.categoryId);
+    const k = cat?.name ?? z.categoryId;
+    const cur = catMap.get(k) ?? { name: k, domain: cat?.domain ?? '', count: 0, area: 0 };
+    cur.count += 1;
+    cur.area += z.areaMeters2;
+    catMap.set(k, cur);
+  }
+  const catRecap = [...catMap.values()].sort((a, b) => b.area - a.area);
+
+  const planMarkup = svgEl
+    ? buildFramedSvgSheet(svgEl, {
+        projectName: project.name,
+        projectCode: project.code,
+        levelLabel: level ? `${level.code} (${level.name})` : activeLevelId,
+        scenarioLabel: scenario ? `${scenario.code} · ${scenario.name}` : activeScenarioId,
+        title: customTitle ?? 'Dossier Comité & Chantier — Plan Directeur',
+        isDemo: project.isDemoData,
+        unitsLabel: 'Mètres (m)',
+      })
+    : '';
+
+  const html = `<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<title>${esc(project.code)} — Dossier Comité &amp; Chantier</title>
+<style>
+  @page { size: A4 landscape; margin: 10mm; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0F172A; margin: 0; font-size: 10px; line-height: 1.4; }
+  .page { page-break-after: always; padding: 8px 4px; }
+  .page:last-child { page-break-after: auto; }
+  .cover-head { border-bottom: 2px solid #0F172A; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-end; }
+  h1 { font-size: 20px; margin: 0 0 3px; letter-spacing: -0.02em; }
+  h2 { font-size: 12px; margin: 14px 0 6px; padding-bottom: 3px; border-bottom: 1px solid #CBD5E1; text-transform: uppercase; letter-spacing: 0.04em; color: #1E293B; }
+  .meta { color: #475569; font-size: 10px; }
+  .demo { background: #FEF3C7; border: 1px solid #D97706; color: #92400E; padding: 3px 8px; border-radius: 4px; font-weight: 700; font-size: 9px; }
+  .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 12px 0; }
+  .kpi { border: 1px solid #CBD5E1; border-radius: 6px; padding: 8px 10px; background: #F8FAFC; }
+  .kpi .v { font-size: 16px; font-weight: 800; font-family: monospace; }
+  .kpi .l { font-size: 8.5px; color: #64748B; text-transform: uppercase; margin-top: 2px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 9.2px; }
+  th, td { border: 1px solid #CBD5E1; padding: 4px 6px; text-align: left; }
+  th { background: #F1F5F9; font-size: 8.5px; text-transform: uppercase; color: #334155; }
+  .num { text-align: right; font-family: monospace; }
+  .ok { color: #047857; font-weight: 700; }
+  .warn { color: #B45309; font-weight: 700; }
+  .crit { color: #BE123C; font-weight: 700; }
+  .plan-wrap svg { width: 100%; height: auto; max-height: 175mm; display: block; border: 1px solid #CBD5E1; }
+  .foot { margin-top: 10px; font-size: 8.5px; color: #64748B; display: flex; justify-content: space-between; border-top: 1px solid #E2E8F0; padding-top: 4px; }
+</style>
+</head>
+<body>
+  <div class="page">
+    <div class="cover-head">
+      <div>
+        <h1>${esc(customTitle ?? 'Dossier Comité & Chantier — Terminal Aéroportuaire')}</h1>
+        <div class="meta">${esc(project.name)} (${esc(project.code)}) · Niveau : ${esc(level ? `${level.code} — ${level.name}` : activeLevelId)} · Scénario : ${esc(scenario ? `${scenario.code} · ${scenario.name}` : activeScenarioId)}</div>
+      </div>
+      <div style="text-align:right">
+        ${project.isDemoData ? '<span class="demo">DONNÉES DÉMO</span><br/>' : ''}
+        <span class="meta">${esc(new Date().toLocaleString('fr-FR'))}</span>
+      </div>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="v">${project.zones.length}</div><div class="l">Zones</div></div>
+      <div class="kpi"><div class="v">${Math.round(totalArea).toLocaleString('fr-FR')} m²</div><div class="l">Surface totale</div></div>
+      <div class="kpi"><div class="v">${(project.openings ?? []).length}</div><div class="l">Ouvertures / Baies</div></div>
+      <div class="kpi"><div class="v" style="color:${pmr.narrowPmrOpenings.length > 0 ? '#BE123C' : '#047857'}">${pmr.pmrReachableZoneIds.size}/${project.zones.length}</div><div class="l">Zones PMR OK</div></div>
+      <div class="kpi"><div class="v" style="color:${critSec > 0 ? '#BE123C' : '#047857'}">${critSec}</div><div class="l">Critiques Sûreté</div></div>
+      <div class="kpi"><div class="v" style="color:${openIssues.length > 0 ? '#B45309' : '#047857'}">${openIssues.length}</div><div class="l">Anomalies QA</div></div>
+    </div>
+
+    <div class="grid2">
+      <div>
+        <h2>Synthèse par niveau</h2>
+        <table>
+          <thead><tr><th>Niveau</th><th class="num">Zones</th><th class="num">Surface (m²)</th><th class="num">Ouvertures</th></tr></thead>
+          <tbody>
+            ${lvRecap.map((l) => `<tr><td><strong>${esc(l.code)}</strong> — ${esc(l.name)}</td><td class="num">${l.zones}</td><td class="num">${l.area.toFixed(1)}</td><td class="num">${l.openings}</td></tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <h2>Répartition par catégorie</h2>
+        <table>
+          <thead><tr><th>Catégorie</th><th>Domaine</th><th class="num">Nb</th><th class="num">Surface (m²)</th></tr></thead>
+          <tbody>
+            ${catRecap.slice(0, 12).map((c) => `<tr><td>${esc(c.name)}</td><td>${esc(c.domain)}</td><td class="num">${c.count}</td><td class="num">${c.area.toFixed(1)}</td></tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <h2>Inventaire des ouvertures &amp; conformité PMR (seuil ${pmr.minWidthM.toFixed(2)} m)</h2>
+    ${opRows.length === 0
+      ? '<p class="meta">Aucune ouverture enregistrée.</p>'
+      : `<table>
+          <thead><tr><th>Code</th><th>Type</th><th>Niv.</th><th>Liaison</th><th class="num">Largeur (m)</th><th>État</th><th>Conformité PMR</th></tr></thead>
+          <tbody>
+            ${opRows.slice(0, 24).map((o) => `<tr>
+              <td><strong>${esc(o.Code)}</strong></td>
+              <td>${esc(o.Type)}</td>
+              <td>${esc(o.Niveau)}</td>
+              <td>${esc(o.Zone_A)} ↔ ${esc(o.Zone_B)}</td>
+              <td class="num">${esc(o.Largeur_m)}</td>
+              <td>${esc(o.Etat)}</td>
+              <td class="${o.Conformite_PMR === 'CONFORME_PMR' ? 'ok' : o.Conformite_PMR === 'NON_CONFORME_ETROITE' ? 'crit' : 'warn'}">${esc(o.Conformite_PMR)}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>`}
+    <div class="foot"><span>KJL Terminal Studio — Dossier Comité &amp; Chantier</span><span>Page 1</span></div>
+  </div>
+
+  ${planMarkup ? `<div class="page">
+    <div class="plan-wrap">${planMarkup}</div>
+    <div class="foot"><span>Plan vectoriel avec cartouche — ${esc(project.code)}</span><span>Page 2</span></div>
+  </div>` : ''}
+
+  <div class="page">
+    <h2>Audit sûreté Airside (Badges A/B/C) &amp; anomalies QA ouvertes</h2>
+    <div class="grid2">
+      <div>
+        <table>
+          <thead><tr><th>Zone</th><th>Niv.</th><th>Badge</th><th>Conformité</th><th>PIF</th></tr></thead>
+          <tbody>
+            ${secRows.slice(0, 28).map((r) => `<tr>
+              <td><strong>${esc(r.Code_Zone)}</strong></td>
+              <td>${esc(r.Niveau)}</td>
+              <td>${esc(r.Code_Badge)}</td>
+              <td class="${r.Statut_Conformite === 'CRITICAL' ? 'crit' : r.Statut_Conformite === 'WARNING' ? 'warn' : 'ok'}">${esc(r.Statut_Conformite)}</td>
+              <td>${esc(r.PIF_Detectes)}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <table>
+          <thead><tr><th>Sévérité</th><th>Code</th><th>Anomalie</th></tr></thead>
+          <tbody>
+            ${openIssues.length === 0
+              ? '<tr><td colspan="3" class="ok">Aucune anomalie QA ouverte.</td></tr>'
+              : openIssues.slice(0, 24).map((i) => `<tr>
+                  <td class="${i.severity === 'critical' ? 'crit' : 'warn'}">${esc(i.severity)}</td>
+                  <td>${esc(i.code)}</td>
+                  <td>${esc(i.titleFr)}</td>
+                </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="foot"><span>KJL Terminal Studio — Annexes Sûreté &amp; QA</span><span>${planMarkup ? 'Page 3' : 'Page 2'}</span></div>
+  </div>
+</body>
+</html>`;
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const idoc = iframe.contentWindow?.document;
+  if (idoc) {
+    idoc.open();
+    idoc.write(html);
+    idoc.close();
+    setTimeout(() => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => iframe.remove(), 1200);
+    }, 180);
   } else {
     iframe.remove();
   }
