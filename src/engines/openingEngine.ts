@@ -545,6 +545,169 @@ export interface ManualOpeningInput {
   position: Point2D;
   angleRad?: number;
   kind?: OpeningKind;
+  name?: string;
+  widthMeters?: number | null;
+  direction?: Opening['direction'];
+  state?: Opening['state'];
+  requiredBadgeTier?: Opening['requiredBadgeTier'];
+}
+
+export interface OpeningKindMeta {
+  id: OpeningKind;
+  labelFr: string;
+  labelEn: string;
+  shortFr: string;
+  shortEn: string;
+  colorHex: string;
+  defaultWidthM: number;
+  presetsM: number[];
+  defaultState: Opening['state'];
+  descFr: string;
+  descEn: string;
+}
+
+export const OPENING_KIND_META: Record<OpeningKind, OpeningKindMeta> = {
+  DOOR: {
+    id: 'DOOR',
+    labelFr: 'Porte',
+    labelEn: 'Door',
+    shortFr: 'Porte',
+    shortEn: 'Door',
+    colorHex: '#0F766E',
+    defaultWidthM: 1.2,
+    presetsM: [0.9, 1.2, 1.8, 2.4],
+    defaultState: 'OPEN',
+    descFr: 'Simple ou double vantail (PMR ≥ 0,90 m)',
+    descEn: 'Single or double leaf (PMR ≥ 0.90 m)',
+  },
+  AIRLOCK_SAS: {
+    id: 'AIRLOCK_SAS',
+    labelFr: 'Sas / Airlock',
+    labelEn: 'Airlock / Sas',
+    shortFr: 'Sas',
+    shortEn: 'Sas',
+    colorHex: '#DC2626',
+    defaultWidthM: 2.0,
+    presetsM: [1.4, 1.8, 2.4, 3.0],
+    defaultState: 'CONTROLLED',
+    descFr: 'Sas d’étanchéité ou transition sûreté',
+    descEn: 'Pressure airlock or security transition',
+  },
+  SECURITY_CHECKPOINT: {
+    id: 'SECURITY_CHECKPOINT',
+    labelFr: 'Contrôle sûreté (PIF)',
+    labelEn: 'Security checkpoint',
+    shortFr: 'PIF',
+    shortEn: 'PIF',
+    colorHex: '#B91C1C',
+    defaultWidthM: 1.8,
+    presetsM: [1.2, 1.8, 2.4, 3.6],
+    defaultState: 'CONTROLLED',
+    descFr: 'Ligne de filtrage passagers / personnel',
+    descEn: 'Passenger / staff screening lane',
+  },
+  BAGGAGE_PASS: {
+    id: 'BAGGAGE_PASS',
+    labelFr: 'Passe-bagages (BHS)',
+    labelEn: 'Baggage pass (BHS)',
+    shortFr: 'BHS',
+    shortEn: 'BHS',
+    colorHex: '#0891B2',
+    defaultWidthM: 1.4,
+    presetsM: [1.0, 1.4, 2.0, 2.8],
+    defaultState: 'CONTROLLED',
+    descFr: 'Baie convoyeur, trappe ou rideau coupe-feu BHS',
+    descEn: 'Conveyor bay, chute or fire shutter',
+  },
+  VEHICLE_GATE: {
+    id: 'VEHICLE_GATE',
+    labelFr: 'Portail véhicule',
+    labelEn: 'Vehicle gate',
+    shortFr: 'Portail',
+    shortEn: 'Gate',
+    colorHex: '#EA580C',
+    defaultWidthM: 4.0,
+    presetsM: [3.0, 4.0, 5.0, 6.0],
+    defaultState: 'CONTROLLED',
+    descFr: 'Accès engins de piste, livraison ou pompiers',
+    descEn: 'GSE, delivery or fire truck bay',
+  },
+  PASSAGE: {
+    id: 'PASSAGE',
+    labelFr: 'Passage libre / Baie',
+    labelEn: 'Open passage / Bay',
+    shortFr: 'Baie',
+    shortEn: 'Bay',
+    colorHex: '#0284C7',
+    defaultWidthM: 2.4,
+    presetsM: [1.2, 1.8, 2.4, 3.6, 4.8],
+    defaultState: 'OPEN',
+    descFr: 'Trémie ouverte, circulation continue sans porte',
+    descEn: 'Open corridor bay, doorless flow link',
+  },
+  UNKNOWN: {
+    id: 'UNKNOWN',
+    labelFr: 'Non qualifié',
+    labelEn: 'Unqualified',
+    shortFr: 'N/Q',
+    shortEn: 'N/Q',
+    colorHex: '#64748B',
+    defaultWidthM: 1.2,
+    presetsM: [0.9, 1.2, 1.8],
+    defaultState: 'UNKNOWN',
+    descFr: 'À qualifier (type & largeur)',
+    descEn: 'To be qualified (kind & width)',
+  },
+};
+
+export const OPENING_KIND_ORDER: OpeningKind[] = [
+  'DOOR',
+  'PASSAGE',
+  'AIRLOCK_SAS',
+  'SECURITY_CHECKPOINT',
+  'BAGGAGE_PASS',
+  'VEHICLE_GATE',
+  'UNKNOWN',
+];
+
+export const PMR_MIN_CLEAR_WIDTH_M = 0.9;
+export const OPENING_MIN_WIDTH_M = 0.4;
+export const OPENING_MAX_WIDTH_M = 20.0;
+
+export interface OpeningStats {
+  total: number;
+  pmrCompliant: number;
+  pmrNonCompliant: number;
+  widthUnknown: number;
+  controlled: number;
+  byKind: Record<OpeningKind, number>;
+}
+
+/** Summarizes opening counts and PMR/security readiness for a level (or whole project when levelId is omitted). */
+export function computeOpeningStats(openings: Opening[], levelId?: string): OpeningStats {
+  const list = levelId ? openings.filter((o) => o.levelId === levelId) : openings;
+  const byKind: Record<OpeningKind, number> = {
+    DOOR: 0,
+    AIRLOCK_SAS: 0,
+    SECURITY_CHECKPOINT: 0,
+    BAGGAGE_PASS: 0,
+    VEHICLE_GATE: 0,
+    PASSAGE: 0,
+    UNKNOWN: 0,
+  };
+  let pmrCompliant = 0;
+  let pmrNonCompliant = 0;
+  let widthUnknown = 0;
+  let controlled = 0;
+  for (const op of list) {
+    byKind[op.kind] = (byKind[op.kind] ?? 0) + 1;
+    const w = op.widthMeters?.value;
+    if (w === null || w === undefined || !Number.isFinite(w)) widthUnknown += 1;
+    else if (w >= PMR_MIN_CLEAR_WIDTH_M) pmrCompliant += 1;
+    else pmrNonCompliant += 1;
+    if (openingIsControlled(op)) controlled += 1;
+  }
+  return { total: list.length, pmrCompliant, pmrNonCompliant, widthUnknown, controlled, byKind };
 }
 
 function nextOpeningCode(project: AirportProject): string {
@@ -565,32 +728,301 @@ export function findStoredOpeningNear(project: AirportProject, input: ManualOpen
   );
 }
 
-/** Builds a persisted manual opening (code OP-NN, deterministic id, width unknown). */
+/** Builds a persisted manual opening (code OP-NN, deterministic-safe id, explicit or unknown width). */
 export function createManualOpening(project: AirportProject, input: ManualOpeningInput): Opening {
   const code = nextOpeningCode(project);
   const zoneCodeById = new Map(project.zones.map((z) => [z.id, z.code]));
-  const seed = `manual:${pairKey(input.zoneAId, input.zoneBId)}:${input.position.x.toFixed(2)},${input.position.y.toFixed(2)}`;
+  const kind = input.kind ?? 'PASSAGE';
+  const meta = OPENING_KIND_META[kind];
+  const baseSeed = `manual:${pairKey(input.zoneAId, input.zoneBId)}:${input.position.x.toFixed(2)},${input.position.y.toFixed(2)}`;
+  const existingIds = new Set((project.openings ?? []).map((o) => o.id));
+  let id = `opening-${makeDeterministicUuid(baseSeed).slice(0, 12)}`;
+  let suffix = 1;
+  while (existingIds.has(id)) {
+    id = `opening-${makeDeterministicUuid(`${baseSeed}:${suffix}`).slice(0, 12)}`;
+    suffix += 1;
+  }
+  const hasExplicitWidth = input.widthMeters !== undefined && input.widthMeters !== null && Number.isFinite(input.widthMeters);
+  const widthMeters: MeasuredValue<number> = hasExplicitWidth
+    ? {
+        value: clampOpeningWidth(input.widthMeters as number),
+        unit: 'm',
+        dataSource: 'USER_INPUT',
+        isEstimate: false,
+      }
+    : unknownWidth();
   const now = new Date().toISOString();
+  const defaultName = `${code} · ${zoneCodeById.get(input.zoneAId) ?? input.zoneAId} ↔ ${input.zoneBId ? (zoneCodeById.get(input.zoneBId) ?? input.zoneBId) : 'EXT'}`;
   return {
-    id: `opening-${makeDeterministicUuid(seed).slice(0, 12)}`,
+    id,
     code,
-    name: `${code} · ${zoneCodeById.get(input.zoneAId) ?? input.zoneAId} ↔ ${input.zoneBId ? (zoneCodeById.get(input.zoneBId) ?? input.zoneBId) : 'EXT'}`,
+    name: input.name?.trim() || defaultName,
     levelId: input.levelId,
     zoneAId: input.zoneAId,
     zoneBId: input.zoneBId,
-    kind: input.kind ?? 'PASSAGE',
+    kind,
     position: input.position,
     angleRad: input.angleRad,
-    widthMeters: unknownWidth(),
-    direction: 'BIDIRECTIONAL',
-    state: 'UNKNOWN',
+    widthMeters,
+    direction: input.direction ?? 'BIDIRECTIONAL',
+    state: input.state ?? meta.defaultState,
+    requiredBadgeTier: input.requiredBadgeTier,
     source: 'MANUAL',
     confidence: 1,
-    evidenceFr: 'Ouverture posée manuellement sur la frontière partagée (clic sur le plan).',
-    evidenceEn: 'Opening placed manually on the shared boundary (plan click).',
+    evidenceFr: input.zoneBId
+      ? 'Baie / ouverture posée manuellement sur la frontière partagée.'
+      : 'Baie / ouverture posée manuellement sur le contour extérieur (façade).',
+    evidenceEn: input.zoneBId
+      ? 'Opening placed manually on the shared boundary.'
+      : 'Opening placed manually on the exterior zone contour (facade).',
     createdAt: now,
     updatedAt: now,
   };
+}
+
+/** Clamps and rounds an opening clear width (0.05 m step, 0.40 m – 20.0 m). */
+export function clampOpeningWidth(widthM: number): number {
+  const safe = Number.isFinite(widthM) ? widthM : 1.2;
+  const clamped = Math.min(OPENING_MAX_WIDTH_M, Math.max(OPENING_MIN_WIDTH_M, safe));
+  return Math.round(clamped * 20) / 20;
+}
+
+/** Returns a widthMeters MeasuredValue updated to the requested clear width (clamped to 0.40–20 m). */
+export function resizeOpeningWidth(opening: Opening, nextWidthM: number): MeasuredValue<number> {
+  return {
+    ...(opening.widthMeters ?? { unit: 'm', dataSource: 'USER_INPUT', isEstimate: false }),
+    value: clampOpeningWidth(nextWidthM),
+    unit: 'm',
+    dataSource: 'USER_INPUT',
+    isEstimate: false,
+  };
+}
+
+/**
+ * Collects boundary segments for a zone pair (zoneA ↔ zoneB shared wall,
+ * or zoneA's outer contour segments when zoneB is null).
+ */
+function getOpeningBoundarySegments(
+  zoneAId: string,
+  zoneBId: string | null,
+  levelId: string,
+  project: AirportProject,
+  topoReport?: TopoCoverageReport
+): Array<[Point2D, Point2D]> {
+  if (zoneBId && topoReport) {
+    const pair = pairKey(zoneAId, zoneBId);
+    const match = topoReport.sharedBoundaries.find(
+      (b) => b.levelId === levelId && pairKey(b.zoneAId, b.zoneBId) === pair
+    );
+    if (match && match.segments.length > 0) return match.segments;
+  }
+
+  const geomById = new Map(project.geometries.map((g) => [g.id, g]));
+  const factorByDrawing = new Map(project.drawings.map((d) => [d.id, d.unitToMetersFactor]));
+  const zoneA = project.zones.find((z) => z.id === zoneAId);
+  const ringsA = zoneA ? buildZoneRings(zoneA, geomById, factorByDrawing) : [];
+  if (zoneBId) {
+    const zoneB = project.zones.find((z) => z.id === zoneBId);
+    const ringsB = zoneB ? buildZoneRings(zoneB, geomById, factorByDrawing) : [];
+    const shared = ringsSharedBoundary(ringsA, ringsB).segments;
+    if (shared.length > 0) return shared;
+  }
+  const segs: Array<[Point2D, Point2D]> = [];
+  for (const ring of ringsA) {
+    for (let i = 0; i < ring.points.length; i++) {
+      const p1 = ring.points[i];
+      const p2 = ring.points[(i + 1) % ring.points.length];
+      if (Math.hypot(p2.x - p1.x, p2.y - p1.y) > 1e-6) segs.push([p1, p2]);
+    }
+  }
+  return segs;
+}
+
+/** Finds the best default anchor point (midpoint of the longest shared wall or exterior facade edge) for form-based creation. */
+export function findNearestOpeningAnchor(
+  zoneAId: string,
+  zoneBId: string | null,
+  levelId: string,
+  project: AirportProject,
+  topoReport?: TopoCoverageReport
+): { position: Point2D; angleRad: number; onSharedBoundary: boolean } | null {
+  let onSharedBoundary = false;
+  let segments: Array<[Point2D, Point2D]> = [];
+  if (zoneBId) {
+    if (topoReport) {
+      const pair = pairKey(zoneAId, zoneBId);
+      const match = topoReport.sharedBoundaries.find(
+        (b) => b.levelId === levelId && pairKey(b.zoneAId, b.zoneBId) === pair
+      );
+      if (match && match.segments.length > 0) {
+        segments = match.segments;
+        onSharedBoundary = true;
+      }
+    }
+    if (segments.length === 0) {
+      const geomById = new Map(project.geometries.map((g) => [g.id, g]));
+      const factorByDrawing = new Map(project.drawings.map((d) => [d.id, d.unitToMetersFactor]));
+      const zoneA = project.zones.find((z) => z.id === zoneAId);
+      const zoneB = project.zones.find((z) => z.id === zoneBId);
+      const ringsA = zoneA ? buildZoneRings(zoneA, geomById, factorByDrawing) : [];
+      const ringsB = zoneB ? buildZoneRings(zoneB, geomById, factorByDrawing) : [];
+      const shared = ringsSharedBoundary(ringsA, ringsB).segments;
+      if (shared.length > 0) {
+        segments = shared;
+        onSharedBoundary = true;
+      }
+    }
+  }
+  if (segments.length === 0) {
+    segments = getOpeningBoundarySegments(zoneAId, null, levelId, project, topoReport);
+  }
+  if (segments.length === 0) return null;
+
+  // Pick longest segment for clean architectural centering.
+  let best = segments[0];
+  let bestLen = Math.hypot(best[1].x - best[0].x, best[1].y - best[0].y);
+  for (let i = 1; i < segments.length; i++) {
+    const s = segments[i];
+    const len = Math.hypot(s[1].x - s[0].x, s[1].y - s[0].y);
+    if (len > bestLen) {
+      best = s;
+      bestLen = len;
+    }
+  }
+  return {
+    position: {
+      x: Number(((best[0].x + best[1].x) / 2).toFixed(3)),
+      y: Number(((best[0].y + best[1].y) / 2).toFixed(3)),
+    },
+    angleRad: Number(Math.atan2(best[1].y - best[0].y, best[1].x - best[0].x).toFixed(4)),
+    onSharedBoundary,
+  };
+}
+
+export interface SnappedOpeningCandidate {
+  levelId: string;
+  zoneAId: string;
+  zoneBId: string | null;
+  position: Point2D;
+  angleRad: number;
+  distanceM: number;
+  isSharedBoundary: boolean;
+}
+
+/**
+ * Snaps an arbitrary cursor position on the active level to the nearest
+ * shared boundary (preferred within tolerance) OR any zone exterior contour.
+ * Guarantees manual opening placement works even when no AutoCAD door blocks
+ * or shared interior boundaries exist.
+ */
+export function snapOpeningToAnyBoundaryOrContour(
+  targetWcs: Point2D,
+  levelId: string,
+  project: AirportProject,
+  topoReport?: TopoCoverageReport,
+  maxDistM = 4.0
+): SnappedOpeningCandidate | null {
+  const report = topoReport ?? analyzeTopoCoverage(project, { levelId });
+  let bestShared: SnappedOpeningCandidate | null = null;
+  for (const b of report.sharedBoundaries) {
+    if (b.levelId !== levelId) continue;
+    for (const [s1, s2] of b.segments) {
+      const pt = closestPointOnSegment(targetWcs, s1, s2);
+      const dist = Math.hypot(targetWcs.x - pt.x, targetWcs.y - pt.y);
+      if (dist <= maxDistM && (!bestShared || dist < bestShared.distanceM)) {
+        bestShared = {
+          levelId,
+          zoneAId: b.zoneAId,
+          zoneBId: b.zoneBId,
+          position: { x: Number(pt.x.toFixed(3)), y: Number(pt.y.toFixed(3)) },
+          angleRad: Number(Math.atan2(s2.y - s1.y, s2.x - s1.x).toFixed(4)),
+          distanceM: dist,
+          isSharedBoundary: true,
+        };
+      }
+    }
+  }
+  if (bestShared && bestShared.distanceM <= Math.min(maxDistM, 1.5)) return bestShared;
+
+  const geomById = new Map(project.geometries.map((g) => [g.id, g]));
+  const factorByDrawing = new Map(project.drawings.map((d) => [d.id, d.unitToMetersFactor]));
+  let bestContour: SnappedOpeningCandidate | null = null;
+  for (const z of project.zones) {
+    if (z.levelId !== levelId) continue;
+    const rings = buildZoneRings(z, geomById, factorByDrawing);
+    for (const ring of rings) {
+      for (let i = 0; i < ring.points.length; i++) {
+        const s1 = ring.points[i];
+        const s2 = ring.points[(i + 1) % ring.points.length];
+        if (Math.hypot(s2.x - s1.x, s2.y - s1.y) < 1e-6) continue;
+        const pt = closestPointOnSegment(targetWcs, s1, s2);
+        const dist = Math.hypot(targetWcs.x - pt.x, targetWcs.y - pt.y);
+        if (dist <= maxDistM && (!bestContour || dist < bestContour.distanceM)) {
+          bestContour = {
+            levelId,
+            zoneAId: z.id,
+            zoneBId: null,
+            position: { x: Number(pt.x.toFixed(3)), y: Number(pt.y.toFixed(3)) },
+            angleRad: Number(Math.atan2(s2.y - s1.y, s2.x - s1.x).toFixed(4)),
+            distanceM: dist,
+            isSharedBoundary: false,
+          };
+        }
+      }
+    }
+  }
+  if (bestShared && (!bestContour || bestShared.distanceM <= bestContour.distanceM + 0.25)) {
+    return bestShared;
+  }
+  return bestContour ?? bestShared;
+}
+
+/**
+ * Slides an opening by deltaM along its wall tangent and re-projects it
+ * cleanly onto its shared boundary (or zone exterior contour).
+ */
+export function nudgeOpeningAlongBoundary(
+  opening: Pick<Opening, 'zoneAId' | 'zoneBId' | 'levelId' | 'position' | 'angleRad'>,
+  deltaM: number,
+  project: AirportProject,
+  topoReport?: TopoCoverageReport
+): { position: Point2D; angleRad: number } {
+  const angle = opening.angleRad ?? 0;
+  const shifted: Point2D = {
+    x: opening.position.x + Math.cos(angle) * deltaM,
+    y: opening.position.y + Math.sin(angle) * deltaM,
+  };
+  const snapped = snapOpeningToSharedBoundary(opening, shifted, project, topoReport);
+  return {
+    position: { x: Number(snapped.position.x.toFixed(3)), y: Number(snapped.position.y.toFixed(3)) },
+    angleRad: Number(snapped.angleRad.toFixed(4)),
+  };
+}
+
+/** Builds a duplicated opening slightly offset along the same wall with the next OP-NN code. */
+export function duplicateOpeningOffset(
+  opening: Opening,
+  project: AirportProject,
+  topoReport?: TopoCoverageReport
+): Opening {
+  const offsetDist = Math.max(1.6, (opening.widthMeters?.value ?? 1.2) + 0.6);
+  const moved = nudgeOpeningAlongBoundary(opening, offsetDist, project, topoReport);
+  const displaced = Math.hypot(moved.position.x - opening.position.x, moved.position.y - opening.position.y);
+  const finalPose = displaced > 0.25 ? moved : nudgeOpeningAlongBoundary(opening, -offsetDist, project, topoReport);
+  const created = createManualOpening(project, {
+    levelId: opening.levelId,
+    zoneAId: opening.zoneAId,
+    zoneBId: opening.zoneBId,
+    position: finalPose.position,
+    angleRad: finalPose.angleRad,
+    kind: opening.kind,
+    name: `${opening.name} (copie)`,
+    widthMeters: opening.widthMeters?.value ?? null,
+    direction: opening.direction,
+    state: opening.state,
+    requiredBadgeTier: opening.requiredBadgeTier,
+  });
+  return created;
 }
 
 /**
@@ -603,35 +1035,13 @@ export function snapOpeningToSharedBoundary(
   project: AirportProject,
   topoReport?: TopoCoverageReport
 ): { position: Point2D; angleRad: number; distanceM: number } {
-  let segments: Array<[Point2D, Point2D]> = [];
-
-  if (opening.zoneBId && topoReport) {
-    const pair = pairKey(opening.zoneAId, opening.zoneBId);
-    const match = topoReport.sharedBoundaries.find(
-      (b) => b.levelId === opening.levelId && pairKey(b.zoneAId, b.zoneBId) === pair
-    );
-    if (match) segments = match.segments;
-  }
-
-  if (segments.length === 0) {
-    const geomById = new Map(project.geometries.map((g) => [g.id, g]));
-    const factorByDrawing = new Map(project.drawings.map((d) => [d.id, d.unitToMetersFactor]));
-    const zoneA = project.zones.find((z) => z.id === opening.zoneAId);
-    const ringsA = zoneA ? buildZoneRings(zoneA, geomById, factorByDrawing) : [];
-    if (opening.zoneBId) {
-      const zoneB = project.zones.find((z) => z.id === opening.zoneBId);
-      const ringsB = zoneB ? buildZoneRings(zoneB, geomById, factorByDrawing) : [];
-      segments = ringsSharedBoundary(ringsA, ringsB).segments;
-    } else {
-      for (const ring of ringsA) {
-        for (let i = 0; i < ring.points.length; i++) {
-          const p1 = ring.points[i];
-          const p2 = ring.points[(i + 1) % ring.points.length];
-          if (Math.hypot(p2.x - p1.x, p2.y - p1.y) > 1e-6) segments.push([p1, p2]);
-        }
-      }
-    }
-  }
+  const segments = getOpeningBoundarySegments(
+    opening.zoneAId,
+    opening.zoneBId,
+    opening.levelId,
+    project,
+    topoReport
+  );
 
   let best: { position: Point2D; angleRad: number; distanceM: number } | null = null;
   for (const [s1, s2] of segments) {

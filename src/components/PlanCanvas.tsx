@@ -83,14 +83,20 @@ import {
 } from '../engines/zoneEditor';
 import { analyzeTopoCoverage, closestPointOnSegment } from '../engines/topoTwinEngine';
 import {
+  OPENING_KIND_META,
+  PMR_MIN_CLEAR_WIDTH_M,
+  clampOpeningWidth,
   detectOpenings,
   openingCandidateMatchesStored,
+  snapOpeningToAnyBoundaryOrContour,
   snapOpeningToSharedBoundary,
   type ManualOpeningInput,
+  type SnappedOpeningCandidate,
 } from '../engines/openingEngine';
 import { findPmrPath, PMR_EXTERIOR } from '../engines/pmrGraphEngine';
 import { evaluateHourlyPulse } from '../engines/pulseTimelineEngine';
 import { PmrPathPanel } from './canvas/PmrPathPanel';
+import { OpeningsManagerPanel, type OpeningPlacementPreset } from './canvas/OpeningsManagerPanel';
 import { applyScenarioOverrides } from '../engines/scenarioEngine';
 import { analyzePassengerFlows } from '../engines/passengerFlowEngine';
 import { analyzeBhsSystem } from '../engines/bhsEngine';
@@ -226,10 +232,20 @@ interface PlanCanvasProps {
   domainFilter?: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
   badgeTierFilter?: 'ALL' | SecurityBadgeTier;
   showSelectedZoneRestrictions?: boolean;
-  /** TopoTwin : création manuelle d'une ouverture au clic sur une frontière partagée. */
+  /** TopoTwin : création manuelle d'une ouverture au clic ou via le gestionnaire des baies. */
   onCreateOpening?: (input: ManualOpeningInput) => void;
+  /** TopoTwin : mise à jour des attributs d'une ouverture (nom, type, sens, état, badge, largeur). */
+  onUpdateOpening?: (openingId: string, patch: Partial<Opening>) => void;
+  /** TopoTwin : redimensionnement rapide (agrandir / diminuer) d'une ouverture. */
+  onResizeOpening?: (openingId: string, widthM: number) => void;
   /** TopoTwin : déplacement d'une ouverture enregistré (aimanté à la frontière partagée). */
   onMoveOpening?: (openingId: string, position: Point2D, angleRad: number) => void;
+  /** TopoTwin : duplication d'une ouverture le long de la même paroi. */
+  onDuplicateOpening?: (openingId: string) => void;
+  /** TopoTwin : suppression d'une ouverture (annulable Ctrl+Z). */
+  onDeleteOpening?: (openingId: string) => void;
+  /** TopoTwin : enregistrement en lot des ouvertures détectées (blocs AutoCAD / croisements). */
+  onRegisterDetectedOpenings?: () => void;
   onMoveZone?: (zoneId: string, dx: number, dy: number) => void;
   onMoveNode?: (nodeId: string, pos: Point2D) => void;
   /** Case « Déplacer zones » (barre supérieure) : false = positions verrouillées, le glisser ne déplace plus rien. */
@@ -300,7 +316,8 @@ export function PlanCanvas({
   canUndo = false, canRedo = false, onUndo, onRedo,
   progressiveReveal, onToggleProgressiveReveal, densityFactor, onChangeDensity,
   timelineMaxSec = 60, showTimelineBar, domainFilter = 'ALL', badgeTierFilter = 'ALL', showSelectedZoneRestrictions = true,
-  onMoveZone, onMoveNode, mouseMoveEnabled = true, onCreateOpening, onMoveOpening,
+  onMoveZone, onMoveNode, mouseMoveEnabled = true,
+  onCreateOpening, onUpdateOpening, onResizeOpening, onMoveOpening, onDuplicateOpening, onDeleteOpening, onRegisterDetectedOpenings,
   snapSettings: snapSettingsProp, onChangeSnapSettings,
   onReplaceZoneGeometry, onMoveFlowLinePoint, onRemoveFlowLinePoint,
 }: PlanCanvasProps) {
@@ -395,6 +412,27 @@ export function PlanCanvas({
     angleRad: number;
   } | null>(null);
   const openingDragMovedRef = useRef(false);
+
+  // Poignées de redimensionnement direct (agrandir / diminuer une baie sur le plan).
+  const [openingResizeDrag, setOpeningResizeDrag] = useState<{
+    id: string;
+    widthM: number;
+  } | null>(null);
+  const openingResizeMovedRef = useRef(false);
+
+  // Fenêtre dédiée « Baies & Ouvertures » (ajout, déplacement, redimensionnement, suppression).
+  const [openingsPanelOpen, setOpeningsPanelOpen] = useState(false);
+  const [showOpeningsAllModes, setShowOpeningsAllModes] = useState(true);
+  const [openingPlacementPreset, setOpeningPlacementPreset] = useState<OpeningPlacementPreset>({
+    kind: 'DOOR',
+    widthMeters: 1.2,
+    direction: 'BIDIRECTIONAL',
+    state: 'OPEN',
+  });
+  const [openingHoverPreview, setOpeningHoverPreview] = useState<SnappedOpeningCandidate | null>(null);
+  useEffect(() => {
+    if (tool !== 'add-opening') setOpeningHoverPreview(null);
+  }, [tool]);
 
   // Parcours PMR / évacuation interactif sur le plan.
   const [pmrPanelOpen, setPmrPanelOpen] = useState(false);
@@ -617,19 +655,20 @@ export function PlanCanvas({
 
   const levelGeomsAll = useMemo(() => project.geometries.filter((g) => g.levelId === activeLevelId), [project.geometries, activeLevelId]);
   const levelZones = useMemo(() => project.zones.filter((z) => z.levelId === activeLevelId), [project.zones, activeLevelId]);
-  // TopoTwin (MVP) : rapport exact calculé seulement en symbologie Couverture.
+  // TopoTwin : rapport exact calculé en symbologie Couverture, quand le panneau Baies est ouvert ou en mode pose.
+  const topoActive = symbology === 'TOPO_COVERAGE' || openingsPanelOpen || tool === 'add-opening';
   const topoReport = useMemo(
-    () => (symbology === 'TOPO_COVERAGE' ? analyzeTopoCoverage(project, { levelId: activeLevelId }) : null),
-    [symbology, project, activeLevelId]
+    () => (topoActive ? analyzeTopoCoverage(project, { levelId: activeLevelId }) : null),
+    [topoActive, project, activeLevelId]
   );
   const topoStatusByZone = useMemo(
     () => new Map((topoReport?.zoneStatus ?? []).map((s) => [s.zoneId, s])),
     [topoReport]
   );
-  // Openings détectées (TopoTwin) : calculées seulement en symbologie Couverture.
+  // Openings détectées (TopoTwin) : calculées en Couverture ou quand le panneau Baies est ouvert.
   const topoOpenings = useMemo(
-    () => (symbology === 'TOPO_COVERAGE' ? detectOpenings(project, topoReport ?? undefined) : null),
-    [symbology, project, topoReport]
+    () => (topoActive ? detectOpenings(project, topoReport ?? undefined) : null),
+    [topoActive, project, topoReport]
   );
   const levelNodes = useMemo(() => project.nodes.filter((n) => n.levelId === activeLevelId), [project.nodes, activeLevelId]);
   const levelSegments = useMemo(
@@ -1582,6 +1621,26 @@ export function PlanCanvas({
       return;
     }
 
+    if (tool === 'add-opening') {
+      const snapHit =
+        openingHoverPreview ??
+        snapOpeningToAnyBoundaryOrContour(rawPt, activeLevelId, project, topoReport ?? undefined, 8.0);
+      if (snapHit && onCreateOpening) {
+        onCreateOpening({
+          levelId: snapHit.levelId,
+          zoneAId: snapHit.zoneAId,
+          zoneBId: snapHit.zoneBId,
+          position: snapHit.position,
+          angleRad: snapHit.angleRad,
+          kind: openingPlacementPreset.kind,
+          widthMeters: openingPlacementPreset.widthMeters,
+          direction: openingPlacementPreset.direction,
+          state: openingPlacementPreset.state,
+          requiredBadgeTier: openingPlacementPreset.requiredBadgeTier,
+        });
+      }
+      return;
+    }
     if (tool === 'measure-dist' || tool === 'measure-area') {
       setMeasurePts((prev) => [...prev, snapped]);
     } else if (tool === 'add-node') {
@@ -1609,6 +1668,24 @@ export function PlanCanvas({
       } else {
         setSnapState({ point: rawPt, kind: 'NONE' });
         setCursorWcs(rawPt);
+      }
+      if (tool === 'add-opening') {
+        const hit = snapOpeningToAnyBoundaryOrContour(rawPt, activeLevelId, project, topoReport ?? undefined, 8.0);
+        setOpeningHoverPreview(hit);
+        return;
+      }
+      if (openingResizeDrag) {
+        const op = (project.openings ?? []).find((o) => o.id === openingResizeDrag.id);
+        if (op) {
+          const angle = op.angleRad ?? 0;
+          const projHalf = Math.abs(
+            (rawPt.x - op.position.x) * Math.cos(angle) + (rawPt.y - op.position.y) * Math.sin(angle)
+          );
+          const nextWidth = clampOpeningWidth(projHalf * 2);
+          openingResizeMovedRef.current = true;
+          setOpeningResizeDrag({ id: op.id, widthM: nextWidth });
+        }
+        return;
       }
       if (openingDrag) {
         const op = (project.openings ?? []).find((o) => o.id === openingDrag.id);
@@ -1726,6 +1803,21 @@ export function PlanCanvas({
           onSelect(null);
           setPickStack(null);
         }
+      }
+      return;
+    }
+    if (openingResizeDrag) {
+      const done = openingResizeDrag;
+      setOpeningResizeDrag(null);
+      if (openingResizeMovedRef.current) {
+        if (onResizeOpening) {
+          onResizeOpening(done.id, done.widthM);
+        } else if (onUpdateOpening) {
+          onUpdateOpening(done.id, {
+            widthMeters: { value: done.widthM, unit: 'm', dataSource: 'USER_INPUT', isEstimate: false },
+          });
+        }
+        setTimeout(() => { openingResizeMovedRef.current = false; }, 0);
       }
       return;
     }
@@ -2213,70 +2305,6 @@ export function PlanCanvas({
                   />
                 ))
               )}
-            {/* Openings enregistrées : glyphes cliquables (édition dans l'inspecteur) */}
-            {(project.openings ?? [])
-              .filter((op) => op.levelId === activeLevelId)
-              .map((op: Opening) => {
-                const liveOp = openingDrag && openingDrag.id === op.id ? openingDrag : null;
-                const pos = liveOp ? liveOp.position : op.position;
-                const angle = liveOp ? liveOp.angleRad : (op.angleRad ?? 0);
-                const half = Math.max(0.3, (op.widthMeters?.value ?? 1.2) / 2);
-                const dx = Math.cos(angle) * half;
-                const dy = Math.sin(angle) * half;
-                const tick = Math.max(0.7, vb.w * 0.008);
-                const px = -Math.sin(angle) * tick;
-                const py = Math.cos(angle) * tick;
-                const isSelOp = selectedIds.has(`OPENING:${op.id}`) || !!liveOp;
-                return (
-                  <g
-                    key={`topo-opening-${op.id}`}
-                    className={onMoveOpening ? (liveOp ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-pointer'}
-                    onPointerDown={(e) => {
-                      if (e.button !== 0 || !onMoveOpening) return;
-                      e.stopPropagation();
-                      openingDragMovedRef.current = false;
-                      setOpeningDrag({ id: op.id, position: op.position, angleRad: op.angleRad ?? 0 });
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (openingDragMovedRef.current) return;
-                      onSelect({ kind: 'OPENING', id: op.id });
-                    }}
-                  >
-                    <line
-                      x1={pos.x - dx} y1={-(pos.y - dy)}
-                      x2={pos.x + dx} y2={-(pos.y + dy)}
-                      stroke="transparent"
-                      strokeWidth={Math.max(1.4, vb.w * 0.02)}
-                      pointerEvents="stroke"
-                    />
-                    <line
-                      x1={pos.x - dx} y1={-(pos.y - dy)}
-                      x2={pos.x + dx} y2={-(pos.y + dy)}
-                      stroke={isSelOp ? '#0284C7' : op.kind === 'SECURITY_CHECKPOINT' || op.kind === 'AIRLOCK_SAS' ? '#B91C1C' : '#0F766E'}
-                      strokeWidth={Math.max(0.55, vb.w * 0.0075)}
-                      strokeLinecap="round"
-                      pointerEvents="none"
-                    />
-                    <line
-                      x1={pos.x - dx - px / 2} y1={-(pos.y - dy - py / 2)}
-                      x2={pos.x - dx + px / 2} y2={-(pos.y - dy + py / 2)}
-                      stroke={isSelOp ? '#0284C7' : '#0F766E'}
-                      strokeWidth={Math.max(0.4, vb.w * 0.005)}
-                      strokeLinecap="round"
-                      pointerEvents="none"
-                    />
-                    <line
-                      x1={pos.x + dx - px / 2} y1={-(pos.y + dy - py / 2)}
-                      x2={pos.x + dx + px / 2} y2={-(pos.y + dy + py / 2)}
-                      stroke={isSelOp ? '#0284C7' : '#0F766E'}
-                      strokeWidth={Math.max(0.4, vb.w * 0.005)}
-                      strokeLinecap="round"
-                      pointerEvents="none"
-                    />
-                  </g>
-                );
-              })}
             {/* Openings détectées non encore enregistrées : tirets ambre */}
             {(topoOpenings ?? [])
               .filter((cand) => !openingCandidateMatchesStored(cand, project.openings ?? []))
@@ -2298,36 +2326,297 @@ export function PlanCanvas({
                   />
                 );
               })}
-            {/* Mode création manuelle : zones de clic sur les frontières partagées */}
-            {tool === 'add-opening' &&
-              topoReport.sharedBoundaries.flatMap((s, si) =>
-                s.segments.map(([p1, p2], pi) => (
-                  <line
-                    key={`topo-opening-hit-${s.zoneAId}-${s.zoneBId}-${si}-${pi}`}
-                    x1={p1.x} y1={-p1.y} x2={p2.x} y2={-p2.y}
-                    stroke="transparent"
-                    strokeWidth={Math.max(1.6, vb.w * 0.022)}
-                    pointerEvents="stroke"
-                    className="cursor-crosshair"
-                    onClick={(e) => {
+          </g>
+        )}
+
+        {/* Baies & Ouvertures enregistrées : visibles dans toutes les symbologies (ou via toggle dans la fenêtre Baies) */}
+        {(symbology === 'TOPO_COVERAGE' || showOpeningsAllModes || openingsPanelOpen || tool === 'add-opening') && (
+          <g>
+            {/* Guides de pose interactive (frontières partagées + contours façades) */}
+            {tool === 'add-opening' && (
+              <g pointerEvents="none">
+                {levelZones.map((z) =>
+                  z.geometryRefs.map((ref) => {
+                    const g = geomById.get(ref);
+                    if (!g?.svgPath) return null;
+                    return (
+                      <path
+                        key={`op-contour-guide-${z.id}-${ref}`}
+                        d={g.svgPath}
+                        fill="none"
+                        stroke="#06B6D4"
+                        strokeWidth={Math.max(0.22, vb.w * 0.0028)}
+                        strokeDasharray={`${Math.max(0.6, vb.w * 0.01)} ${Math.max(0.5, vb.w * 0.007)}`}
+                        opacity={0.55}
+                      />
+                    );
+                  })
+                )}
+                {(topoReport?.sharedBoundaries ?? []).flatMap((s, si) =>
+                  s.segments.map(([p1, p2], pi) => (
+                    <line
+                      key={`op-shared-guide-${si}-${pi}`}
+                      x1={p1.x} y1={-p1.y} x2={p2.x} y2={-p2.y}
+                      stroke="#14B8A6"
+                      strokeWidth={Math.max(0.55, vb.w * 0.0065)}
+                      strokeLinecap="round"
+                      opacity={0.8}
+                    />
+                  ))
+                )}
+                {openingHoverPreview && (() => {
+                  const angle = openingHoverPreview.angleRad;
+                  const half = Math.max(0.35, openingPlacementPreset.widthMeters / 2);
+                  const dx = Math.cos(angle) * half;
+                  const dy = Math.sin(angle) * half;
+                  const px = -Math.sin(angle) * Math.max(0.8, vb.w * 0.01);
+                  const py = Math.cos(angle) * Math.max(0.8, vb.w * 0.01);
+                  const meta = OPENING_KIND_META[openingPlacementPreset.kind];
+                  return (
+                    <g>
+                      <line
+                        x1={openingHoverPreview.position.x - dx}
+                        y1={-(openingHoverPreview.position.y - dy)}
+                        x2={openingHoverPreview.position.x + dx}
+                        y2={-(openingHoverPreview.position.y + dy)}
+                        stroke={meta.colorHex}
+                        strokeWidth={Math.max(0.75, vb.w * 0.009)}
+                        strokeLinecap="round"
+                        opacity={0.92}
+                      />
+                      <line
+                        x1={openingHoverPreview.position.x - dx - px * 0.55}
+                        y1={-(openingHoverPreview.position.y - dy - py * 0.55)}
+                        x2={openingHoverPreview.position.x - dx + px * 0.55}
+                        y2={-(openingHoverPreview.position.y - dy + py * 0.55)}
+                        stroke="#FFFFFF"
+                        strokeWidth={Math.max(0.35, vb.w * 0.004)}
+                      />
+                      <line
+                        x1={openingHoverPreview.position.x + dx - px * 0.55}
+                        y1={-(openingHoverPreview.position.y + dy - py * 0.55)}
+                        x2={openingHoverPreview.position.x + dx + px * 0.55}
+                        y2={-(openingHoverPreview.position.y + dy + py * 0.55)}
+                        stroke="#FFFFFF"
+                        strokeWidth={Math.max(0.35, vb.w * 0.004)}
+                      />
+                      <circle
+                        cx={openingHoverPreview.position.x}
+                        cy={-openingHoverPreview.position.y}
+                        r={Math.max(0.45, vb.w * 0.006)}
+                        fill={meta.colorHex}
+                        stroke="#FFFFFF"
+                        strokeWidth={Math.max(0.18, vb.w * 0.0022)}
+                      />
+                      <text
+                        x={openingHoverPreview.position.x + px * 1.1}
+                        y={-(openingHoverPreview.position.y + py * 1.1)}
+                        fontSize={Math.max(1.2, vb.w * 0.015)}
+                        fontWeight={700}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill={meta.colorHex}
+                        stroke={theme === 'dark' ? '#070C16' : '#FFFFFF'}
+                        strokeWidth={Math.max(0.28, vb.w * 0.004)}
+                        paintOrder="stroke"
+                        className="font-mono select-none"
+                      >
+                        {`${openingPlacementPreset.widthMeters.toFixed(2)}m · ${openingHoverPreview.isSharedBoundary ? (lang === 'fr' ? 'paroi' : 'wall') : (lang === 'fr' ? 'façade' : 'facade')}`}
+                      </text>
+                    </g>
+                  );
+                })()}
+              </g>
+            )}
+
+            {/* Glyphes architecturaux des baies enregistrées + poignées de redimensionnement */}
+            {(project.openings ?? [])
+              .filter((op) => op.levelId === activeLevelId)
+              .map((op: Opening) => {
+                const liveMove = openingDrag && openingDrag.id === op.id ? openingDrag : null;
+                const liveResize = openingResizeDrag && openingResizeDrag.id === op.id ? openingResizeDrag : null;
+                const pos = liveMove ? liveMove.position : op.position;
+                const angle = liveMove ? liveMove.angleRad : (op.angleRad ?? 0);
+                const widthM = liveResize ? liveResize.widthM : (op.widthMeters?.value ?? 1.2);
+                const hasDeclaredWidth = liveResize !== null || (op.widthMeters?.value !== null && op.widthMeters?.value !== undefined);
+                const half = Math.max(0.28, widthM / 2);
+                const cosA = Math.cos(angle);
+                const sinA = Math.sin(angle);
+                const dx = cosA * half;
+                const dy = sinA * half;
+                const tick = Math.max(0.65, vb.w * 0.0085);
+                const px = -sinA * tick;
+                const py = cosA * tick;
+                const meta = OPENING_KIND_META[op.kind] ?? OPENING_KIND_META.UNKNOWN;
+                const isSelOp = selectedIds.has(`OPENING:${op.id}`) || !!liveMove || !!liveResize;
+                const baseStroke = isSelOp ? '#0284C7' : meta.colorHex;
+                const pmrWarn = hasDeclaredWidth && widthM < PMR_MIN_CLEAR_WIDTH_M;
+                const handleR = Math.max(0.55, vb.w * 0.0075);
+
+                const p1x = pos.x - dx;
+                const p1y = -(pos.y - dy);
+                const p2x = pos.x + dx;
+                const p2y = -(pos.y + dy);
+
+                return (
+                  <g
+                    key={`opening-glyph-${op.id}`}
+                    className={onMoveOpening ? (liveMove ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-pointer'}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 || tool === 'add-opening') return;
                       e.stopPropagation();
-                      const clickWcs = clientToWcs(e.clientX, e.clientY);
-                      const snapped = closestPointOnSegment(
-                        clickWcs ?? { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 },
-                        p1,
-                        p2
-                      );
-                      onCreateOpening?.({
-                        levelId: s.levelId,
-                        zoneAId: s.zoneAId,
-                        zoneBId: s.zoneBId,
-                        position: snapped,
-                        angleRad: Math.atan2(p2.y - p1.y, p2.x - p1.x),
-                      });
+                      if (onMoveOpening) {
+                        openingDragMovedRef.current = false;
+                        setOpeningDrag({ id: op.id, position: op.position, angleRad: op.angleRad ?? 0 });
+                      }
                     }}
-                  />
-                ))
-              )}
+                    onClick={(e) => {
+                      if (tool === 'add-opening') return;
+                      e.stopPropagation();
+                      if (openingDragMovedRef.current || openingResizeMovedRef.current) return;
+                      onSelect({ kind: 'OPENING', id: op.id });
+                      setOpeningsPanelOpen(true);
+                    }}
+                  >
+                    {/* Large invisible hit strip */}
+                    <line
+                      x1={p1x} y1={p1y} x2={p2x} y2={p2y}
+                      stroke="transparent"
+                      strokeWidth={Math.max(1.8, vb.w * 0.025)}
+                      pointerEvents="stroke"
+                    />
+                    {/* Subtle wall break mask */}
+                    <line
+                      x1={p1x} y1={p1y} x2={p2x} y2={p2y}
+                      stroke={theme === 'dark' ? '#070C16' : '#F8FAFC'}
+                      strokeWidth={Math.max(0.95, vb.w * 0.012)}
+                      strokeLinecap="butt"
+                      pointerEvents="none"
+                      opacity={0.9}
+                    />
+                    {/* Kind-specific architectural symbol */}
+                    {op.kind === 'DOOR' && (
+                      <path
+                        d={`M ${p1x} ${p1y} L ${p1x - sinA * widthM * 0.72} ${p1y - cosA * widthM * 0.72} A ${widthM * 0.72} ${widthM * 0.72} 0 0 1 ${p2x} ${p2y}`}
+                        fill={baseStroke}
+                        fillOpacity={isSelOp ? 0.16 : 0.08}
+                        stroke={baseStroke}
+                        strokeWidth={Math.max(0.18, vb.w * 0.0024)}
+                        strokeDasharray={isSelOp ? undefined : `${Math.max(0.25, vb.w * 0.004)} ${Math.max(0.2, vb.w * 0.003)}`}
+                        pointerEvents="none"
+                      />
+                    )}
+                    {op.kind === 'AIRLOCK_SAS' && (
+                      <polygon
+                        points={`${p1x - px * 0.45},${p1y + py * 0.45} ${p2x - px * 0.45},${p2y + py * 0.45} ${p2x + px * 0.45},${p2y - py * 0.45} ${p1x + px * 0.45},${p1y - py * 0.45}`}
+                        fill={baseStroke}
+                        fillOpacity={0.22}
+                        stroke={baseStroke}
+                        strokeWidth={Math.max(0.28, vb.w * 0.0035)}
+                        pointerEvents="none"
+                      />
+                    )}
+                    {/* Main bay bar */}
+                    <line
+                      x1={p1x} y1={p1y} x2={p2x} y2={p2y}
+                      stroke={baseStroke}
+                      strokeWidth={Math.max(0.55, vb.w * (isSelOp ? 0.0085 : 0.0068))}
+                      strokeDasharray={
+                        op.kind === 'PASSAGE'
+                          ? `${Math.max(0.45, vb.w * 0.008)} ${Math.max(0.3, vb.w * 0.005)}`
+                          : op.kind === 'BAGGAGE_PASS'
+                            ? `${Math.max(0.3, vb.w * 0.005)} ${Math.max(0.2, vb.w * 0.0035)}`
+                            : undefined
+                      }
+                      strokeLinecap="round"
+                      pointerEvents="none"
+                    />
+                    {/* Jamb ticks */}
+                    <line
+                      x1={p1x - px * 0.55} y1={p1y + py * 0.55}
+                      x2={p1x + px * 0.55} y2={p1y - py * 0.55}
+                      stroke={baseStroke}
+                      strokeWidth={Math.max(0.36, vb.w * 0.0048)}
+                      strokeLinecap="round"
+                      pointerEvents="none"
+                    />
+                    <line
+                      x1={p2x - px * 0.55} y1={p2y + py * 0.55}
+                      x2={p2x + px * 0.55} y2={p2y - py * 0.55}
+                      stroke={baseStroke}
+                      strokeWidth={Math.max(0.36, vb.w * 0.0048)}
+                      strokeLinecap="round"
+                      pointerEvents="none"
+                    />
+                    {/* Security checkpoint center diamond */}
+                    {op.kind === 'SECURITY_CHECKPOINT' && (
+                      <circle
+                        cx={pos.x}
+                        cy={-pos.y}
+                        r={Math.max(0.45, vb.w * 0.006)}
+                        fill="#FFFFFF"
+                        stroke={baseStroke}
+                        strokeWidth={Math.max(0.28, vb.w * 0.0038)}
+                        pointerEvents="none"
+                      />
+                    )}
+                    {/* Compact code + width label when selected, dragging, or panel open */}
+                    {(isSelOp || openingsPanelOpen || !!liveResize) && (
+                      <text
+                        x={pos.x + px * 0.95}
+                        y={-(pos.y + py * 0.95)}
+                        fontSize={Math.max(1.05, vb.w * 0.0125)}
+                        fontWeight={700}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill={pmrWarn ? '#E11D48' : baseStroke}
+                        stroke={theme === 'dark' ? '#070C16' : '#FFFFFF'}
+                        strokeWidth={Math.max(0.25, vb.w * 0.0036)}
+                        paintOrder="stroke"
+                        pointerEvents="none"
+                        className="font-mono select-none"
+                      >
+                        {`${op.code} ${hasDeclaredWidth ? `${widthM.toFixed(2)}m` : '?'}`}
+                      </text>
+                    )}
+                    {/* Live draggable jamb resize handles when selected */}
+                    {isSelOp && (onResizeOpening || onUpdateOpening) && (
+                      <>
+                        <circle
+                          cx={p1x}
+                          cy={p1y}
+                          r={handleR}
+                          fill="#FFFFFF"
+                          stroke="#0284C7"
+                          strokeWidth={Math.max(0.25, vb.w * 0.0035)}
+                          className="cursor-ew-resize"
+                          onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            openingResizeMovedRef.current = false;
+                            setOpeningResizeDrag({ id: op.id, widthM });
+                          }}
+                        />
+                        <circle
+                          cx={p2x}
+                          cy={p2y}
+                          r={handleR}
+                          fill="#FFFFFF"
+                          stroke="#0284C7"
+                          strokeWidth={Math.max(0.25, vb.w * 0.0035)}
+                          className="cursor-ew-resize"
+                          onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            openingResizeMovedRef.current = false;
+                            setOpeningResizeDrag({ id: op.id, widthM });
+                          }}
+                        />
+                      </>
+                    )}
+                  </g>
+                );
+              })}
           </g>
         )}
 
@@ -3369,25 +3658,41 @@ export function PlanCanvas({
 
         <button
           type="button"
-          title={lang === 'fr' ? 'Poser une ouverture : active l’outil puis cliquez une frontière partagée (symbologie Couverture TopoTwin)' : 'Place an opening: activate the tool then click a shared boundary (TopoTwin Coverage symbology)'}
+          title={lang === 'fr' ? 'Ouvrir le gestionnaire des Baies & Ouvertures (ajouter, déplacer, agrandir/diminuer, supprimer)' : 'Open Bays & Openings manager (add, move, resize, delete)'}
           onClick={() => {
-            if (tool === 'add-opening') {
+            const next = !openingsPanelOpen;
+            setOpeningsPanelOpen(next);
+            if (next) {
+              setPmrPanelOpen(false);
+              setPmrPickTarget(null);
+              setSpeedPanelOpen(false);
+            } else if (tool === 'add-opening') {
               setTool('select');
-            } else {
-              setTool('add-opening');
-              onChangeSymbology('TOPO_COVERAGE');
             }
           }}
           className={`inline-flex items-center gap-1 px-1.5 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
-            tool === 'add-opening'
+            openingsPanelOpen || tool === 'add-opening'
               ? 'bg-teal-600 text-white shadow-sm ring-2 ring-teal-400/50'
               : 'text-teal-600 dark:text-teal-400 hover:bg-teal-500/10'
           }`}
         >
           <DoorOpen className="w-3.5 h-3.5" />
           <span className="hidden xl:inline text-[10.5px] font-semibold leading-none">
-            {lang === 'fr' ? 'Ouverture' : 'Opening'}
+            {lang === 'fr' ? 'Ouvertures' : 'Openings'}
           </span>
+          {(() => {
+            const count = (project.openings ?? []).filter((o) => o.levelId === activeLevelId).length;
+            if (count === 0) return null;
+            return (
+              <span className={`font-mono text-[9px] font-bold px-1 rounded ${
+                openingsPanelOpen || tool === 'add-opening'
+                  ? 'bg-white/25 text-white'
+                  : 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+              }`}>
+                {count}
+              </span>
+            );
+          })()}
         </button>
 
         {[
@@ -3709,6 +4014,45 @@ export function PlanCanvas({
           onClose={() => {
             setPmrPanelOpen(false);
             setPmrPickTarget(null);
+          }}
+        />
+      )}
+
+      {/* Floating Dedicated Bays & Openings Manager Window */}
+      {openingsPanelOpen && (
+        <OpeningsManagerPanel
+          lang={lang}
+          project={project}
+          activeLevelId={activeLevelId}
+          selectedOpeningId={selectedTargets.find((t) => t.kind === 'OPENING')?.id ?? null}
+          topoReport={topoReport}
+          detectedCandidates={topoOpenings ?? []}
+          placementActive={tool === 'add-opening'}
+          placementPreset={openingPlacementPreset}
+          showAllModes={showOpeningsAllModes}
+          onToggleShowAllModes={setShowOpeningsAllModes}
+          onChangePlacementPreset={setOpeningPlacementPreset}
+          onTogglePlacementMode={(active) => {
+            setTool(active ? 'add-opening' : 'select');
+            if (active) setShowOpeningsAllModes(true);
+          }}
+          onSelectOpening={(id) => onSelect(id ? { kind: 'OPENING', id } : null)}
+          onFocusPoint={(pt) => {
+            setVb((prev) => ({ ...prev, x: pt.x - prev.w / 2, y: -pt.y - prev.h / 2 }));
+          }}
+          onCreateOpening={(input) => onCreateOpening?.(input)}
+          onUpdateOpening={(id, patch) => onUpdateOpening?.(id, patch)}
+          onResizeOpening={(id, w) => {
+            if (onResizeOpening) onResizeOpening(id, w);
+            else onUpdateOpening?.(id, { widthMeters: { value: w, unit: 'm', dataSource: 'USER_INPUT', isEstimate: false } });
+          }}
+          onMoveOpening={(id, pos, ang) => onMoveOpening?.(id, pos, ang)}
+          onDuplicateOpening={(id) => onDuplicateOpening?.(id)}
+          onDeleteOpening={(id) => onDeleteOpening?.(id)}
+          onRegisterDetected={onRegisterDetectedOpenings}
+          onClose={() => {
+            setOpeningsPanelOpen(false);
+            if (tool === 'add-opening') setTool('select');
           }}
         />
       )}

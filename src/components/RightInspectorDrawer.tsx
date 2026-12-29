@@ -1516,15 +1516,11 @@ export function RightInspectorDrawer({
           {onDeleteOpening && (
             <button
               type="button"
-              onClick={() => {
-                if (window.confirm(lang === 'fr' ? `Supprimer l’ouverture ${op.code} ?` : `Delete opening ${op.code}?`)) {
-                  onDeleteOpening(op.id);
-                }
-              }}
+              onClick={() => onDeleteOpening(op.id)}
               className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-red-500/40 text-red-600 dark:text-red-400 text-[11px] font-semibold hover:bg-red-500/10 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              {lang === 'fr' ? 'Supprimer l’ouverture' : 'Delete opening'}
+              {lang === 'fr' ? 'Supprimer l’ouverture (Ctrl+Z)' : 'Delete opening (Ctrl+Z)'}
             </button>
           )}
         </div>

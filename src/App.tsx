@@ -82,7 +82,15 @@ import {
   type CadTextRecord,
 } from './engines/zoneAuditEngine';
 import { applyIncrementalDiff, type IncrementalDiffReport } from './engines/incrementalImportEngine';
-import { createManualOpening, detectOpenings, findStoredOpeningNear, registerDetectedOpenings, type ManualOpeningInput } from './engines/openingEngine';
+import {
+  createManualOpening,
+  detectOpenings,
+  duplicateOpeningOffset,
+  findStoredOpeningNear,
+  registerDetectedOpenings,
+  resizeOpeningWidth,
+  type ManualOpeningInput,
+} from './engines/openingEngine';
 import type { Opening } from './schema/types';
 import { DxfImportWizardModal } from './components/DxfImportWizardModal';
 import { ImportDrawingModal, type PrefilledDrawingFile } from './components/ImportDrawingModal';
@@ -666,28 +674,27 @@ export default function App() {
     });
   };
 
-  /** TopoTwin : création manuelle d'une ouverture au clic sur une frontière partagée. */
+  /** TopoTwin : création manuelle d'une ouverture (clic sur une paroi ou formulaire du gestionnaire des baies). */
   const handleCreateOpening = (input: ManualOpeningInput) => {
-    const existing = findStoredOpeningNear(project, input, 1.0);
+    const existing = findStoredOpeningNear(projectRef.current, input, 0.8);
     if (existing) {
       setSelectedTargets([{ kind: 'OPENING', id: existing.id }]);
-      setUi((u) => ({ ...u, rightDrawerOpen: true }));
       showToast(
         ui.language === 'fr'
-          ? `Une ouverture existe déjà à cet endroit (${existing.code}) — sélectionnée dans l'inspecteur.`
-          : `An opening already exists here (${existing.code}) — selected in the inspector.`,
+          ? `Une baie existe déjà à cet endroit (${existing.code}) — sélectionnée pour édition.`
+          : `An opening already exists here (${existing.code}) — selected for editing.`,
         'info'
       );
       return;
     }
-    const opening = createManualOpening(project, input);
+    const opening = createManualOpening(projectRef.current, input);
     commitProject((prev) => ({ ...prev, openings: [...(prev.openings ?? []), opening] }));
     setSelectedTargets([{ kind: 'OPENING', id: opening.id }]);
-    setUi((u) => ({ ...u, rightDrawerOpen: true }));
+    const widthTxt = opening.widthMeters.value !== null ? `${opening.widthMeters.value.toFixed(2)} m` : (ui.language === 'fr' ? 'largeur n/d' : 'width n/a');
     showToast(
       ui.language === 'fr'
-        ? `${opening.code} créée sur la frontière — renseignez sa largeur libre dans l'inspecteur. Cliquez une autre frontière pour continuer, ou l'outil Sélection pour arrêter.`
-        : `${opening.code} created on the boundary — set its clear width in the inspector. Click another boundary to continue, or the Select tool to stop.`,
+        ? `${opening.code} ajoutée (${widthTxt}). Ctrl+Z pour annuler.`
+        : `${opening.code} added (${widthTxt}). Ctrl+Z to undo.`,
       'success'
     );
   };
@@ -699,6 +706,32 @@ export default function App() {
     }));
   };
 
+  const handleResizeOpening = (id: string, widthM: number) => {
+    commitProject((prev) => ({
+      ...prev,
+      openings: (prev.openings ?? []).map((op) =>
+        op.id === id
+          ? { ...op, widthMeters: resizeOpeningWidth(op, widthM), updatedAt: new Date().toISOString() }
+          : op
+      ),
+    }));
+  };
+
+  const handleDuplicateOpening = (id: string) => {
+    const current = projectRef.current;
+    const source = (current.openings ?? []).find((o) => o.id === id);
+    if (!source) return;
+    const copy = duplicateOpeningOffset(source, current);
+    commitProject((prev) => ({ ...prev, openings: [...(prev.openings ?? []), copy] }));
+    setSelectedTargets([{ kind: 'OPENING', id: copy.id }]);
+    showToast(
+      ui.language === 'fr'
+        ? `${source.code} dupliquée → ${copy.code} (Ctrl+Z pour annuler).`
+        : `${source.code} duplicated → ${copy.code} (Ctrl+Z to undo).`,
+      'success'
+    );
+  };
+
   const handleMoveOpening = (openingId: string, position: Point2D, angleRad: number) => {
     commitProject((prev) => ({
       ...prev,
@@ -708,8 +741,8 @@ export default function App() {
     }));
     showToast(
       ui.language === 'fr'
-        ? 'Ouverture repositionnée sur la frontière (Ctrl+Z pour annuler).'
-        : 'Opening repositioned along boundary (Ctrl+Z to undo).',
+        ? 'Baie repositionnée sur la paroi (Ctrl+Z pour annuler).'
+        : 'Opening repositioned along wall (Ctrl+Z to undo).',
       'info'
     );
   };
@@ -751,8 +784,15 @@ export default function App() {
   };
 
   const handleDeleteOpening = (id: string) => {
+    const existing = (projectRef.current.openings ?? []).find((op) => op.id === id);
     commitProject((prev) => ({ ...prev, openings: (prev.openings ?? []).filter((op) => op.id !== id) }));
     setSelectedTargets((prev) => prev.filter((t) => !(t.kind === 'OPENING' && t.id === id)));
+    showToast(
+      ui.language === 'fr'
+        ? `${existing ? existing.code : 'Baie'} supprimée (Ctrl+Z pour annuler).`
+        : `${existing ? existing.code : 'Opening'} deleted (Ctrl+Z to undo).`,
+      'info'
+    );
   };
 
   /** TopoTwin : enregistre les ouvertures détectées (portes/sas) non encore présentes. */
@@ -1954,7 +1994,12 @@ export default function App() {
               onSelectMany={handleSelectManyTargets}
               mouseMoveEnabled={ui.mouseMoveEnabled}
               onCreateOpening={handleCreateOpening}
+              onUpdateOpening={handleUpdateOpening}
+              onResizeOpening={handleResizeOpening}
               onMoveOpening={handleMoveOpening}
+              onDuplicateOpening={handleDuplicateOpening}
+              onDeleteOpening={handleDeleteOpening}
+              onRegisterDetectedOpenings={handleRegisterDetectedOpenings}
               snapSettings={ui.snap}
               onChangeSnapSettings={(next) => setUi((u) => ({ ...u, snap: next }))}
               onJumpToLevel={setActiveLevelId}

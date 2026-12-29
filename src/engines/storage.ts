@@ -66,7 +66,26 @@ export function loadSavedProject(): AirportProject | null {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AirportProject;
-    if (parsed && parsed.schemaVersion === '2.0.0' && Array.isArray(parsed.levels) && parsed.levels.length > 0) {
+    const hasRequiredArrays =
+      Array.isArray(parsed?.levels) &&
+      parsed.levels.length > 0 &&
+      Array.isArray(parsed.zones) &&
+      Array.isArray(parsed.geometries) &&
+      Array.isArray(parsed.nodes) &&
+      Array.isArray(parsed.segments) &&
+      Array.isArray(parsed.equipment) &&
+      Array.isArray(parsed.passengerFlows) &&
+      Array.isArray(parsed.categories) &&
+      Array.isArray(parsed.lots) &&
+      Array.isArray(parsed.progressRecords) &&
+      Array.isArray(parsed.constructionStatuses) &&
+      Array.isArray(parsed.scenarios) &&
+      parsed.scenarios.length > 0 &&
+      Array.isArray(parsed.layerPresets) &&
+      Array.isArray(parsed.separationRules) &&
+      Array.isArray(parsed.validationIssues) &&
+      Boolean(parsed.graphicStyle && parsed.graphicStyle.flowColors);
+    if (parsed && parsed.schemaVersion === '2.0.0' && hasRequiredArrays) {
       // Migration douce : rattache les entités importées avant le correctif
       // de niveau cible (levelId orphelin) au premier niveau du projet.
       return remapOrphanProjectLevels(parsed);
