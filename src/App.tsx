@@ -59,8 +59,9 @@ import {
 import { duplicateScenario } from './engines/scenarioEngine';
 import {
   loadSavedProject,
+  loadSavedProjectAsync,
   loadUiPrefs,
-  saveProject,
+  saveProjectAsync,
   saveUiPrefs,
   type UiPreferences,
 } from './engines/storage';
@@ -192,6 +193,7 @@ export default function App() {
   const bridgeWsRef = useRef<ReturnType<typeof connectBridgeWebSocket> | null>(null);
   const projectRef = useRef(project);
   projectRef.current = project;
+  const userEditedRef = useRef(false);
   const skipNextCadPushRef = useRef(false);
 
   // Visual Animation State (strictly decoupled!)
@@ -468,17 +470,47 @@ export default function App() {
   const autosaveWarnedRef = useRef<string | null>(null);
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      if (!saveProject(project)) {
-        if (autosaveWarnedRef.current !== project.id) {
-          autosaveWarnedRef.current = project.id;
-          toastBus.push('warning', 'Autosave navigateur impossible', 'Projet trop volumineux pour le stockage local : exportez-le en .json pour le conserver durablement.');
+      void saveProjectAsync(project).then((ok) => {
+        if (!ok) {
+          if (autosaveWarnedRef.current !== project.id) {
+            autosaveWarnedRef.current = project.id;
+            toastBus.push('warning', 'Autosave navigateur impossible', 'Projet trop volumineux pour le stockage local : exportez-le en .json pour le conserver durablement.');
+          }
+        } else {
+          autosaveWarnedRef.current = null;
         }
-      } else {
-        autosaveWarnedRef.current = null;
-      }
+      });
     }, 800);
     return () => window.clearTimeout(timer);
   }, [project]);
+
+  // Hydratation IndexedDB au boot : l'autosave vit en IDB (quota large) ;
+  // le premier paint utilise le miroir localStorage synchrone s'il existe.
+  // Si l'IDB contient un projet plus récent (ou le seul projet), on
+  // l'hydrate — sauf si l'utilisateur a déjà édité entre-temps.
+  useEffect(() => {
+    let cancelled = false;
+    loadSavedProjectAsync()
+      .then((loaded) => {
+        if (cancelled || !loaded || userEditedRef.current) return;
+        const current = projectRef.current;
+        if (loaded.id === current.id && (loaded.updatedAt ?? '') <= (current.updatedAt ?? '')) return;
+        userEditedRef.current = true;
+        projectRef.current = loaded;
+        setProject(loaded);
+        setUndoStack([]);
+        setRedoStack([]);
+        setSelectedTargets([]);
+        setActiveLevelId(loaded.levels.find((l) => l.code === 'L1')?.id ?? loaded.levels[0]?.id ?? '');
+        setActiveScenarioId(loaded.scenarios[0]?.id ?? '');
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // Boot uniquement : les gardes (userEditedRef / updatedAt) protègent l'édition.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Keep valid level & scenario ids
   useEffect(() => {
@@ -496,6 +528,7 @@ export default function App() {
     scenarioIdOverride?: string,
     options?: { validate?: boolean },
   ) => {
+    userEditedRef.current = true;
     const prev = projectRef.current;
     const next = updater(prev);
     if (next === prev) return;
@@ -1620,9 +1653,11 @@ export default function App() {
     // l'ancien projet dans le stockage navigateur. Sans cela (ou si
     // l'écriture échoue silencieusement), un rechargement restaurerait
     // l'ancien projet — l'utilisateur croirait que la création a échoué.
-    if (!saveProject(fresh)) {
-      toastBus.push('warning', 'Nouveau projet créé, mais autosave impossible', 'Stockage navigateur plein ou indisponible : exportez le projet en .json pour le conserver.');
-    }
+    void saveProjectAsync(fresh).then((ok) => {
+      if (!ok) {
+        toastBus.push('warning', 'Nouveau projet créé, mais autosave impossible', 'Stockage navigateur plein ou indisponible : exportez le projet en .json pour le conserver.');
+      }
+    });
     toastBus.push('success', 'Nouveau projet créé', `« ${fresh.name} » — vierge, prêt pour vos imports DWG/DXF (aucun Bridge requis).`);
   }, [applyOpenedProject]);
 

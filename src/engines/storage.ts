@@ -3,7 +3,13 @@
  * In Electron desktop mode, this layer swaps transparently to SQLite IPC.
  */
 import type { AirportProject } from '../schema/types';
-import { createBlankProject, OPTIONAL_ARRAY_FIELDS, remapOrphanProjectLevels } from './projectFileManager';
+import {
+  createBlankProject,
+  OPTIONAL_ARRAY_FIELDS,
+  remapOrphanProjectLevels,
+  restoreProjectGeometryPaths,
+  slimProjectForStorage,
+} from './projectFileManager';
 import { DEFAULT_CATEGORIES, DEFAULT_GRAPHIC_STYLE } from '../schema/catalogs';
 import { DEFAULT_SNAP_SETTINGS, type SnapSettings } from './cadDrawingEngine';
 
@@ -103,8 +109,9 @@ export function normalizeLoadedProject(raw: unknown): AirportProject | null {
         : base;
   }
   // Migration douce : rattache les entités importées avant le correctif
-  // de niveau cible (levelId orphelin) au premier niveau du projet.
-  return remapOrphanProjectLevels(project);
+  // de niveau cible (levelId orphelin) au premier niveau du projet, puis
+  // recalcule les svgPath évincés par le payload allégé (slimProjectForStorage).
+  return restoreProjectGeometryPaths(remapOrphanProjectLevels(project));
 }
 
 export function loadSavedProject(): AirportProject | null {
@@ -119,7 +126,7 @@ export function loadSavedProject(): AirportProject | null {
 
 export function saveProject(project: AirportProject): boolean {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(project));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(slimProjectForStorage(project)));
     return true;
   } catch {
     return false;
@@ -132,4 +139,130 @@ export function clearSavedProject(): void {
   } catch {
     // ignore
   }
+  void idbDelete(AUTOSAVE_IDB_KEY);
+}
+
+/* ------------------------------------------------------------------ */
+/* IndexedDB — autosave hors quota localStorage                        */
+/* ------------------------------------------------------------------ */
+/**
+ * Le quota localStorage (~5 Mo/origine, partagé autosave + bibliothèque +
+ * préférences) sature sur les gros plans importés (« Enregistrement
+ * impossible »). L'autosave migre donc vers IndexedDB (quota navigateur
+ * bien supérieur, écriture en clone structuré sans stringify) :
+ * - `saveProjectAsync` écrit en IDB (payload allégé), puis LIBÈRE le quota
+ *   localStorage en supprimant l'ancien autosave `STORAGE_KEY` ;
+ * - repli localStorage allégé si IDB est indisponible (vieux navigateur,
+ *   mode privé strict…) ;
+ * - `loadSavedProjectAsync` lit IDB prioritairement, sinon l'ancien
+ *   autosave localStorage (migré silencieusement vers IDB au passage).
+ * `loadSavedProject()` synchrone reste le chemin de premier paint au boot.
+ */
+const IDB_NAME = 'kjl-terminal-studio';
+const IDB_STORE = 'kv';
+const AUTOSAVE_IDB_KEY = 'autosave-project-v2';
+
+let idbDbPromise: Promise<IDBDatabase> | null = null;
+
+function idbDb(): Promise<IDBDatabase> | null {
+  try {
+    if (typeof indexedDB === 'undefined') return null;
+  } catch {
+    return null;
+  }
+  if (!idbDbPromise) {
+    idbDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    idbDbPromise.catch(() => {
+      idbDbPromise = null;
+    });
+  }
+  return idbDbPromise;
+}
+
+async function idbGet(key: string): Promise<unknown> {
+  const opening = idbDb();
+  if (!opening) return null;
+  try {
+    const db = await opening;
+    return await new Promise<unknown>((resolve) => {
+      const req = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function idbSet(key: string, value: unknown): Promise<boolean> {
+  const opening = idbDb();
+  if (!opening) return false;
+  try {
+    const db = await opening;
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function idbDelete(key: string): Promise<boolean> {
+  const opening = idbDb();
+  if (!opening) return false;
+  try {
+    const db = await opening;
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function loadSavedProjectAsync(): Promise<AirportProject | null> {
+  const fromIdb = await idbGet(AUTOSAVE_IDB_KEY);
+  if (fromIdb) return normalizeLoadedProject(fromIdb);
+  const legacy = loadSavedProject();
+  if (!legacy) return null;
+  // Migration silencieuse : copie IDB puis libération du quota localStorage.
+  void idbSet(AUTOSAVE_IDB_KEY, slimProjectForStorage(legacy)).then((ok) => {
+    if (ok) clearSavedProject();
+  });
+  return legacy;
+}
+
+let saveChain: Promise<unknown> = Promise.resolve();
+
+export function saveProjectAsync(project: AirportProject): Promise<boolean> {
+  const run = async (): Promise<boolean> => {
+    const slim = slimProjectForStorage(project);
+    if (await idbSet(AUTOSAVE_IDB_KEY, slim)) {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // ignore : l'ancien autosave localStorage sera remplacé à terme
+      }
+      return true;
+    }
+    return saveProject(project);
+  };
+  saveChain = saveChain.then(run, run);
+  return saveChain as Promise<boolean>;
 }
