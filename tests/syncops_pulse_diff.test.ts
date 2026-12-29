@@ -16,10 +16,11 @@ import {
   computeIncrementalDiff,
   extractIncomingContoursFromDxf,
   type IncomingContourCandidate,
+  type IncrementalDiffReport,
 } from '../src/engines/incrementalImportEngine';
 import { resolveTopoSlivers } from '../src/engines/zoneAuditEngine';
 import { analyzeTopoCoverage } from '../src/engines/topoTwinEngine';
-import type { AirportProject, Opening } from '../src/schema/types';
+import type { AirportProject, Drawing, Opening } from '../src/schema/types';
 
 function makeTwoAdjacentZonesProject(): AirportProject {
   const base = buildDemoAirportProject();
@@ -261,6 +262,99 @@ describe('incrementalImportEngine', () => {
     }
     const smallAfter = applied.nextProject.geometries.find((g) => g.id === small.geometry.id)!;
     expect(smallAfter.areaMeters2).toBeCloseTo(4, 1);
+  });
+
+  it('attaches added zones to the target-level drawing and source layer, preserves bulges, and recomputes adjacency', () => {
+    const base = makeTwoAdjacentZonesProject();
+    const levelId = base.levels[0].id;
+    const levelDrawing: Drawing = { ...base.drawings[0], id: 'dwg-level', fileName: 'level.dxf' };
+    const otherDrawing: Drawing = { ...base.drawings[0], id: 'dwg-other', fileName: 'other.dxf' };
+    const project: AirportProject = {
+      ...base,
+      // drawings[0] appartient à un AUTRE contexte : le dessin d'accueil doit
+      // venir de Level.drawingIds du niveau cible, pas de drawings[0].
+      drawings: [otherDrawing, levelDrawing, ...base.drawings],
+      levels: base.levels.map((l, i) => (i === 0 ? { ...l, drawingIds: ['dwg-level'] } : l)),
+    };
+
+    const incoming: IncomingContourCandidate[] = [{
+      key: 'inc-added-c', layer: 'A-NEW-LAYER',
+      vertices: [{ x: 20, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 10 }, { x: 20, y: 10 }],
+      bulges: [0.5, 0, 0, 0],
+      centroid: { x: 25, y: 5 }, areaM2: 100,
+      bbox: { minX: 20, minY: 0, maxX: 30, maxY: 10 },
+    }];
+    // Rapport 'added' construit directement : via computeIncrementalDiff ce
+    // contour (bord partagé avec Z-B) serait matché 'updated' (centroïde à
+    // < 15 m) — ici on teste l'application d'un ajout, matching déjà couvert.
+    const report: IncrementalDiffReport = {
+      levelId,
+      fileName: 'rev3.dxf',
+      incomingCount: 1,
+      counts: { unchanged: 0, updated: 0, added: 1, removed: 0 },
+      items: [{
+        id: 'diff-add-inc-added-c', status: 'added', incoming: incoming[0],
+        defaultSelected: true, reasonFr: '', reasonEn: '',
+      }],
+    };
+    const applied = applyIncrementalDiff(project, report, new Set(['diff-add-inc-added-c']));
+    expect(applied.addedCount).toBe(1);
+
+    const addedZone = applied.nextProject.zones.find((z) => z.code.startsWith('INC-'))!;
+    expect(addedZone).toBeDefined();
+    const addedGeom = applied.nextProject.geometries.find((g) => g.id === addedZone.geometryRefs[0])!;
+    expect(addedGeom.drawingId).toBe('dwg-level');
+
+    // Calque source inexistant au projet : créé sur le bon dessin, pas layers[0].
+    const createdLayer = applied.nextProject.layers.find((l) => l.name === 'A-NEW-LAYER')!;
+    expect(createdLayer).toBeDefined();
+    expect(createdLayer.drawingId).toBe('dwg-level');
+    expect(createdLayer.entityCount).toBe(1);
+    expect(addedGeom.layerId).toBe(createdLayer.id);
+
+    // Catégorie honnête : Non classée si présente au catalogue.
+    const expectedCat = project.categories.find((c) => c.id === 'cat-unclassified')?.id ?? project.categories[0].id;
+    expect(addedZone.categoryId).toBe(expectedCat);
+
+    // Bulge de l'arc préservé sur la géométrie ajoutée.
+    expect(addedGeom.rawGeometry.kind).toBe('Polyline');
+    if (addedGeom.rawGeometry.kind === 'Polyline') {
+      expect(addedGeom.rawGeometry.vertices[0].bulge).toBeCloseTo(0.5, 6);
+    }
+
+    // Adjacence recalculée : la nouvelle zone (20..30) partage x=20 avec Z-B (10..20).
+    const zoneB = applied.nextProject.zones.find((z) => z.code === 'Z-B')!;
+    expect(addedZone.adjacentZoneIds).toContain(zoneB.id);
+    expect(zoneB.adjacentZoneIds).toContain(addedZone.id);
+  });
+
+  it('purges removed-zone ids (and stale ghosts) from surviving zones adjacency', () => {
+    const base = makeTwoAdjacentZonesProject();
+    const levelId = base.levels[0].id;
+    const zoneB = base.zones.find((z) => z.code === 'Z-B')!;
+    const project: AirportProject = {
+      ...base,
+      zones: base.zones.map((z) =>
+        z.code === 'Z-A' ? { ...z, adjacentZoneIds: [zoneB.id, 'zone-ghost-id'] } : z,
+      ),
+    };
+
+    const incoming: IncomingContourCandidate[] = [{
+      key: 'inc-same-a', layer: 'A-ZONE',
+      vertices: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }],
+      centroid: { x: 5, y: 5 }, areaM2: 100,
+      bbox: { minX: 0, minY: 0, maxX: 10, maxY: 10 },
+    }];
+    const report = computeIncrementalDiff(project, levelId, incoming, 'rev4.dxf');
+    // Tout appliquer, y compris la suppression de Z-B (non sélectionnée par défaut).
+    const sel = new Set(report.items.map((i) => i.id));
+    const applied = applyIncrementalDiff(project, report, sel);
+    expect(applied.removedCount).toBeGreaterThanOrEqual(1);
+    expect(applied.nextProject.zones.find((z) => z.code === 'Z-B')).toBeUndefined();
+    const zoneA = applied.nextProject.zones.find((z) => z.code === 'Z-A')!;
+    expect(zoneA.adjacentZoneIds).not.toContain(zoneB.id);
+    expect(zoneA.adjacentZoneIds).not.toContain('zone-ghost-id');
+    expect(zoneA.adjacentZoneIds).toEqual([]);
   });
 });
 

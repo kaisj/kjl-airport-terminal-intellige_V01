@@ -4,11 +4,12 @@
  * categories, lots, access restrictions, openings, verification status).
  * Pure TypeScript — zero UI dependencies.
  */
-import type { AirportProject, CadVertex, EntityGeometry, Point2D, Zone } from '../schema/types';
+import type { AirportProject, CadVertex, EntityGeometry, Layer, Point2D, Zone } from '../schema/types';
 import { buildZoneFromPolygon } from './cadDrawingEngine';
 import { parseDxfRawAsync } from './dxfParser';
 import { polygonArea, polygonSignedArea } from './topoTwinEngine';
-import { UNIT_TO_METERS } from './geometryEngine';
+import { hashString, UNIT_TO_METERS } from './geometryEngine';
+import { computeZoneAdjacencies } from './zoneIntelligenceEngine';
 
 export type IncrementalDiffStatus = 'unchanged' | 'updated' | 'added' | 'removed';
 
@@ -301,9 +302,57 @@ export function applyIncrementalDiff(
   let addedCount = 0;
   let removedCount = 0;
 
-  const drawingId = project.drawings[0]?.id ?? 'dwg-main';
-  const defaultLayerId = project.layers[0]?.id ?? 'layer-web-drawn';
-  const defaultCategoryId = project.categories[0]?.id ?? 'cat-unclassified';
+  // Contexte d'accueil des zones ajoutées : le dessin RÉEL du niveau cible
+  // (Level.drawingIds), pas drawings[0] qui peut appartenir à un autre étage.
+  const targetLevel = project.levels.find((l) => l.id === report.levelId);
+  const levelDrawingId = targetLevel?.drawingIds?.find((id) => project.drawings.some((d) => d.id === id));
+  const drawingId = levelDrawingId ?? project.drawings[0]?.id ?? 'dwg-main';
+  // Catégorie honnête pour un contour jamais zoné : « Non classée » si elle
+  // existe, sinon la première — jamais une catégorie métier arbitraire.
+  const defaultCategory =
+    project.categories.find((c) => c.id === 'cat-unclassified') ?? project.categories[0];
+  const defaultCategoryId = defaultCategory?.id ?? 'cat-unclassified';
+  let layers: Layer[] = [...project.layers];
+  const layerByName = new Map<string, Layer>();
+  const resolveLayerForContour = (layerName: string): Layer => {
+    const key = layerName.toLowerCase();
+    const cached = layerByName.get(key);
+    if (cached) return cached;
+    const existing =
+      layers.find((l) => l.drawingId === drawingId && l.name.toLowerCase() === key) ??
+      layers.find((l) => l.name.toLowerCase() === key);
+    if (existing) {
+      layerByName.set(key, existing);
+      return existing;
+    }
+    // Calque source absent du projet : on le crée (id déterministe) plutôt
+    // que de rattacher la zone à un calque sans rapport (layers[0]).
+    const created: Layer = {
+      id: `layer-inc-${hashString(`${drawingId}:${layerName}`).slice(0, 10)}`,
+      drawingId,
+      levelId: report.levelId,
+      name: layerName,
+      category: 'DXF Layer',
+      colorHex: '#0284C7',
+      aciColor: 5,
+      visible: true,
+      locked: false,
+      frozen: false,
+      isBackground: false,
+      entityCount: 0,
+    };
+    layers.push(created);
+    layerByName.set(key, created);
+    return created;
+  };
+  const bumpLayer = (layer: Layer): Layer => {
+    const idx = layers.findIndex((l) => l.id === layer.id);
+    if (idx === -1) return layer;
+    const updated = { ...layers[idx], entityCount: layers[idx].entityCount + 1 };
+    layers[idx] = updated;
+    layerByName.set(updated.name.toLowerCase(), updated);
+    return updated;
+  };
   const now = new Date().toISOString();
   const removeZoneIds = new Set<string>();
   let addSeq = 0;
@@ -356,20 +405,40 @@ export function applyIncrementalDiff(
     } else if (item.status === 'added' && item.incoming) {
       addSeq += 1;
       const code = `INC-${String(addSeq).padStart(2, '0')}`;
+      const contourLayer = bumpLayer(resolveLayerForContour(item.incoming.layer));
       const built = buildZoneFromPolygon({
         drawingId,
         levelId: report.levelId,
-        layerId: defaultLayerId,
+        layerId: contourLayer.id,
         vertices: item.incoming.vertices,
         code,
         name: `${item.incoming.layer} (${Math.round(item.incoming.areaM2)} m²)`,
         categoryId: defaultCategoryId,
-        accessRestriction: 'PUBLIC',
+        accessRestriction: defaultCategory?.defaultAccessLevel ?? 'PUBLIC',
         idSuffix: `INC${addSeq}`,
       });
       if (built) {
-        geometries.push(built.geometry);
-        zones.push(built.zone);
+        let geometry = built.geometry;
+        let zone = built.zone;
+        // buildZoneFromPolygon ne porte pas les bulges : les réinjecter pour
+        // ne pas aplatir les arcs des contours ajoutés (fidélité source).
+        const inc = item.incoming;
+        if (inc.bulges?.some((b) => b !== 0)) {
+          const verts: CadVertex[] = inc.vertices.map((pt, pi) => ({
+            x: Math.round(pt.x * 10000) / 10000,
+            y: Math.round(pt.y * 10000) / 10000,
+            bulge: inc.bulges?.[pi] ?? 0,
+          }));
+          const area = Math.round(inc.areaM2 * 100) / 100;
+          geometry = {
+            ...geometry,
+            areaMeters2: area,
+            rawGeometry: { kind: 'Polyline', vertices: verts, closed: true },
+          };
+          zone = { ...zone, areaMeters2: area };
+        }
+        geometries.push(geometry);
+        zones.push(zone);
         addedCount += 1;
       }
     } else if (item.status === 'removed' && item.existingZoneId) {
@@ -394,11 +463,39 @@ export function applyIncrementalDiff(
     geometries = geometries.filter((g) => !removedGeomIds.has(g.id) || stillUsed.has(g.id));
   }
 
+  // Adjacences : purge des ids supprimés dans TOUTES les zones survivantes
+  // (sinon l'inspecteur affiche des voisines fantômes jusqu'au prochain
+  // recalcul global), puis recalcul du seul niveau touché si le diff a
+  // ajouté/déplacé/supprimé des contours.
+  if (removeZoneIds.size > 0) {
+    zones = zones.map((z) => {
+      const adj = z.adjacentZoneIds.filter((id) => !removeZoneIds.has(id));
+      const conn = (z.connectedZoneIds ?? []).filter((id) => !removeZoneIds.has(id));
+      return adj.length === z.adjacentZoneIds.length && conn.length === (z.connectedZoneIds?.length ?? 0)
+        ? z
+        : { ...z, adjacentZoneIds: adj, connectedZoneIds: conn };
+    });
+  }
+  if (addedCount > 0 || updatedCount > 0 || removedCount > 0) {
+    const levelZones = zones.filter((z) => z.levelId === report.levelId);
+    if (levelZones.length > 0) {
+      const adj = computeZoneAdjacencies(levelZones, geometries, 2.0);
+      zones = zones.map((z) => {
+        if (z.levelId !== report.levelId) return z;
+        const next = adj[z.id] ?? [];
+        const same =
+          next.length === z.adjacentZoneIds.length && next.every((id, i) => id === z.adjacentZoneIds[i]);
+        return same ? z : { ...z, adjacentZoneIds: next };
+      });
+    }
+  }
+
   return {
     nextProject: {
       ...project,
       zones,
       geometries,
+      layers,
       openings: (project.openings ?? []).filter(
         (op) => !removeZoneIds.has(op.zoneAId) && (!op.zoneBId || !removeZoneIds.has(op.zoneBId))
       ),

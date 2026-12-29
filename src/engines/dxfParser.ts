@@ -54,7 +54,7 @@ export interface DxfInspectionSummary {
   closedContourCount: number;
   openEntityCount: number;
   textCount: number;
-  layers: Array<{ name: string; colorHex: string; count: number; closedCount: number; suggestedLevelHint: string | null }>;
+  layers: Array<{ name: string; colorHex: string; count: number; closedCount: number; vertexCount?: number; suggestedLevelHint: string | null }>;
   warnings: string[];
   bbox: { minX: number; minY: number; maxX: number; maxY: number };
 }
@@ -1011,8 +1011,11 @@ function summarizeInspection(raw: RawDxfParseResult, fileName: string): DxfInspe
     maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
   };
 
+  const vertexByLayer = new Map<string, number>();
   for (const e of entities) {
     entityCounts[e.type] = (entityCounts[e.type] ?? 0) + 1;
+    const vCount = e.vertices.length + e.hatchPaths.reduce((s, hp) => s + hp.points.length, 0);
+    if (vCount > 0) vertexByLayer.set(e.layer, (vertexByLayer.get(e.layer) ?? 0) + vCount);
     if (e.type === 'TEXT' || e.type === 'MTEXT') {
       textCount++;
       expand(e.x1, e.y1);
@@ -1061,6 +1064,7 @@ function summarizeInspection(raw: RawDxfParseResult, fileName: string): DxfInspe
       colorHex: aciToHex(Math.abs(l.aci)),
       count: l.count,
       closedCount: l.closedCount,
+      vertexCount: vertexByLayer.get(l.name) ?? 0,
       suggestedLevelHint: guessLevelHint(l.name),
     })),
     warnings,

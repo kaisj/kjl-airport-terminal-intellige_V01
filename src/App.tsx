@@ -491,12 +491,21 @@ export default function App() {
   }, [project.levels, project.scenarios, activeLevelId, activeScenarioId]);
 
   // Commit helper with clean Undo/Redo history (no nested setState inside updater) + live validation refresh
-  const commitProject = useCallback((updater: (prev: AirportProject) => AirportProject, scenarioIdOverride?: string) => {
+  const commitProject = useCallback((
+    updater: (prev: AirportProject) => AirportProject,
+    scenarioIdOverride?: string,
+    options?: { validate?: boolean },
+  ) => {
     const prev = projectRef.current;
     const next = updater(prev);
     if (next === prev) return;
     const stamped: AirportProject = { ...next, updatedAt: new Date().toISOString() };
-    stamped.validationIssues = runProjectValidation(stamped, scenarioIdOverride ?? activeScenarioId);
+    // validate:false = paliers intermédiaires d'import par paliers : snapshot
+    // undo quand même (1 Ctrl+Z = 1 palier), mais sans validation globale
+    // coûteuse à chaque palier (elle tourne au palier final / import simple).
+    if (options?.validate !== false) {
+      stamped.validationIssues = runProjectValidation(stamped, scenarioIdOverride ?? activeScenarioId);
+    }
     projectRef.current = stamped;
     setUndoStack((u) => [...u.slice(-29), prev]);
     setRedoStack([]);
@@ -1424,7 +1433,7 @@ export default function App() {
     result: DxfImportResult,
     autoDetectZones: boolean,
     newLevelsCreated: Level[],
-    options?: { isBatchIntermediate?: boolean; isBatchFinal?: boolean; batchTotalEntities?: number; batchStageCount?: number },
+    options?: { isBatchIntermediate?: boolean; isBatchFinal?: boolean; batchTotalEntities?: number; batchStageCount?: number; batchWarnings?: string[] },
   ) => {
     const isIntermediate = !!options?.isBatchIntermediate;
     const isFinal = !!options?.isBatchFinal;
@@ -1450,7 +1459,13 @@ export default function App() {
       const existingDrawingIds = new Set(prev.drawings.map((d) => d.id));
       const allGeoms = [...prev.geometries, ...importedGeometries.filter((g) => !existingGeomIds.has(g.id))];
       const allLayers = [...prev.layers, ...importedLayers.filter((l) => !existingLayerIds.has(l.id))];
-      const allDrawings = existingDrawingIds.has(result.drawing.id) ? prev.drawings : [...prev.drawings, result.drawing];
+      const allDrawings = existingDrawingIds.has(result.drawing.id)
+        ? prev.drawings.map((d) =>
+            d.id === result.drawing.id
+              ? { ...d, revision: (d.revision ?? 1) + 1, extractedAt: result.drawing.extractedAt, notes: result.drawing.notes }
+              : d,
+          )
+        : [...prev.drawings, result.drawing];
       const candidateSet = new Set(result.candidateZoneGeomIds);
       let candidateGeoms = autoDetectZones
         ? importedGeometries.filter((g) => candidateSet.has(g.id))
@@ -1495,12 +1510,20 @@ export default function App() {
             allLayers, result.texts, prev.classificationRules, prev.categories, existingGeomIds
           )
         : [];
-      const mergedZones = [...prev.zones, ...newZones];
+      let mergedZones = [...prev.zones, ...newZones];
       // Pour les paliers intermédiaires d'un import automatique, on diffère le
       // calcul d'adjacence et la validation globale jusqu'au palier final.
+      // IMMUABLE : on ne mute jamais les objets Zone de l'état précédent
+      // (ils sont référencés par les snapshots undo !).
       if (!isIntermediate) {
         const adj = computeZoneAdjacencies(mergedZones, allGeoms, 2.0);
-        for (const z of mergedZones) z.adjacentZoneIds = adj[z.id] ?? [];
+        mergedZones = mergedZones.map((z) => {
+          const nextAdj = adj[z.id] ?? [];
+          const same =
+            nextAdj.length === z.adjacentZoneIds.length &&
+            nextAdj.every((id, i) => id === z.adjacentZoneIds[i]);
+          return same ? z : { ...z, adjacentZoneIds: nextAdj };
+        });
       }
       const newCadTexts: CadTextRecord[] = result.texts.map((t) => ({
         handle: t.handle,
@@ -1509,7 +1532,16 @@ export default function App() {
         layer: t.layer,
         levelId: importedLevelId,
       }));
-      const mergedCadTexts = [...(prev.cadTexts ?? []), ...newCadTexts].slice(-15000);
+      const textKeyOf = (tx: CadTextRecord) =>
+        `${tx.handle}|${tx.text}|${Math.round(tx.position.x * 1000)}|${Math.round(tx.position.y * 1000)}|${tx.layer}|${tx.levelId}`;
+      const seenTextKeys = new Set((prev.cadTexts ?? []).map(textKeyOf));
+      const freshCadTexts = newCadTexts.filter((tx) => {
+        const k = textKeyOf(tx);
+        if (seenTextKeys.has(k)) return false;
+        seenTextKeys.add(k);
+        return true;
+      });
+      const mergedCadTexts = [...(prev.cadTexts ?? []), ...freshCadTexts].slice(-15000);
       return {
         ...prev,
         isDemoData: false,
@@ -1523,7 +1555,10 @@ export default function App() {
     };
 
     if (isIntermediate) {
-      setProject((prev) => ({ ...applyImport(prev), updatedAt: new Date().toISOString() }));
+      // Commit SANS validation globale (coûteuse) mais AVEC snapshot undo :
+      // chaque palier est annulable/rétablissable indépendamment (Ctrl+Z par
+      // palier), au lieu d'un undo qui ne retirait que le palier final.
+      commitProject(applyImport, undefined, { validate: false });
       if (importedLevelId) setActiveLevelId(importedLevelId);
       return;
     }
@@ -1542,6 +1577,12 @@ export default function App() {
       ? ` (${options.batchStageCount} paliers)`
       : '';
     showToast(`DXF importé : ${totalCount.toLocaleString('fr-FR')} entités${stageSuffix}${autoDetectZones ? ' + zones détectées' : ''}${importedLevelCode ? ` sur ${importedLevelCode}` : ''}.`);
+    const importWarnings = options?.batchWarnings?.length ? options.batchWarnings : result.warnings;
+    if (importWarnings.length > 0) {
+      const firstWarning = importWarnings[0];
+      const preview = firstWarning.length > 170 ? `${firstWarning.slice(0, 167)}…` : firstWarning;
+      showToast(`Import DXF : ${importWarnings.length} avertissement(s) — ${preview}`, 'warning');
+    }
   };
 
   // === Gestionnaire de projets fichiers (nouveau / enregistrer / ouvrir) ===
