@@ -106,6 +106,7 @@ export function DxfImportWizardModal({
   // peut activer/désactiver la classification des zones selon la légende.
   const [usePlanLegend, setUsePlanLegend] = useState(true);
   const [detectedLegend, setDetectedLegend] = useState<PlanLegendEntry[] | null>(null);
+  const [disabledLegendKeys, setDisabledLegendKeys] = useState<Set<string>>(new Set());
   const [extraLevels, setExtraLevels] = useState<Level[]>([]);
   const [newLevelCode, setNewLevelCode] = useState('');
   const [newLevelName, setNewLevelName] = useState('');
@@ -142,8 +143,20 @@ export function DxfImportWizardModal({
     } catch {
       setDetectedLegend([]);
     }
+    setDisabledLegendKeys(new Set());
     setUsePlanLegend(true);
   }, [inspection]);
+
+  const legendEntryKey = useCallback(
+    (en: PlanLegendEntry, i: number) => en.swatchHandle ?? en.textHandle ?? `${en.code ?? ''}-${en.label}-${i}`,
+    [],
+  );
+
+  const activeLegendEntries = useMemo(() => {
+    if (!usePlanLegend || !detectedLegend || detectedLegend.length === 0) return undefined;
+    const filtered = detectedLegend.filter((en, i) => !disabledLegendKeys.has(legendEntryKey(en, i)));
+    return filtered.length > 0 ? filtered : undefined;
+  }, [usePlanLegend, detectedLegend, disabledLegendKeys, legendEntryKey]);
 
   useEffect(() => () => {
     abortRef.current?.abort();
@@ -461,7 +474,7 @@ export function DxfImportWizardModal({
             originOffset: { x: Number(offsetX) || 0, y: Number(offsetY) || 0 },
             expandBlocks: blockMode !== 'fast',
             maxExpandedChildren: blockMode === 'partial' ? PARTIAL_BLOCK_CAP : undefined,
-            legendEntries: usePlanLegend && detectedLegend && detectedLegend.length > 0 ? detectedLegend : undefined,
+            legendEntries: activeLegendEntries,
           },
           allLevels,
           {
@@ -567,7 +580,7 @@ export function DxfImportWizardModal({
           originOffset: { x: Number(offsetX) || 0, y: Number(offsetY) || 0 },
           expandBlocks: blockMode !== 'fast',
           maxExpandedChildren: blockMode === 'partial' ? PARTIAL_BLOCK_CAP : undefined,
-          legendEntries: usePlanLegend && detectedLegend && detectedLegend.length > 0 ? detectedLegend : undefined,
+          legendEntries: activeLegendEntries,
         },
         allLevels,
         {
@@ -911,33 +924,79 @@ export function DxfImportWizardModal({
                 {/* Légende du plan détectée (option d'import) */}
                 {detectedLegend && detectedLegend.length > 0 && (
                   <div className="rounded-xl border studio-border studio-surface px-3 py-2 space-y-2">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input type="checkbox" checked={usePlanLegend} onChange={(e) => setUsePlanLegend(e.target.checked)} disabled={isBusy} className="rounded accent-sky-600" />
-                      <span className="text-xs font-semibold studio-ink">
-                        {lang === 'fr' ? 'Classifier les zones selon la légende du plan' : 'Classify zones using the plan legend'}
-                      </span>
-                      <span className="text-[10px] font-mono studio-ink-muted">
-                        {detectedLegend.length} {lang === 'fr' ? 'entrées' : 'entries'} ·{' '}
-                        {detectedLegend.reduce((s, en) => s + (en.matchCount ?? 0), 0).toLocaleString(lang === 'fr' ? 'fr-FR' : 'en-US')}{' '}
-                        {lang === 'fr' ? 'entités fermées correspondantes' : 'matching closed entities'}
-                      </span>
-                    </label>
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input type="checkbox" checked={usePlanLegend} onChange={(e) => setUsePlanLegend(e.target.checked)} disabled={isBusy} className="rounded accent-sky-600" />
+                        <span className="text-xs font-semibold studio-ink">
+                          {lang === 'fr' ? 'Classifier les zones selon la légende du plan' : 'Classify zones using the plan legend'}
+                        </span>
+                        <span className="text-[10px] font-mono studio-ink-muted">
+                          {(activeLegendEntries?.length ?? 0)}/{detectedLegend.length} {lang === 'fr' ? 'actives' : 'active'} ·{' '}
+                          {detectedLegend
+                            .filter((en, i) => !disabledLegendKeys.has(legendEntryKey(en, i)))
+                            .reduce((s, en) => s + (en.matchCount ?? 0), 0)
+                            .toLocaleString(lang === 'fr' ? 'fr-FR' : 'en-US')}{' '}
+                          {lang === 'fr' ? 'entités fermées' : 'closed entities'}
+                        </span>
+                      </label>
+                      {usePlanLegend && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setDisabledLegendKeys(new Set())}
+                            className="px-1.5 py-0.5 rounded border studio-border text-[10px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer disabled:opacity-40"
+                          >
+                            {lang === 'fr' ? 'Tout' : 'All'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setDisabledLegendKeys(new Set(detectedLegend.map((en, i) => legendEntryKey(en, i))))}
+                            className="px-1.5 py-0.5 rounded border studio-border text-[10px] studio-ink-2 hover:bg-slate-500/10 cursor-pointer disabled:opacity-40"
+                          >
+                            {lang === 'fr' ? 'Aucun' : 'None'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <p className="text-[10px] studio-ink-muted leading-snug">
                       {lang === 'fr'
-                        ? 'Légende lue dans le fichier (rectangles colorés + textes codés). Les zones seront nommées et classées selon la couleur, le calque ou le motif correspondant ; les rectangles de la légende sont exclus des zones.'
-                        : 'Legend read from the file (coloured swatches + coded texts). Zones will be named and classified by matching colour, layer or pattern; legend swatches are excluded from zones.'}
+                        ? 'Légende lue dans le fichier (hachures/rectangles colorés + textes codés). Activez ou décochez chaque entrée ; la couleur d’origine est reprise et les carrés de la légende (avec leur bordure) sont exclus des zones.'
+                        : 'Legend read from the file (coloured hatches/swatches + coded texts). Toggle each entry individually; original colours are applied and legend swatches (with their borders) are excluded from zones.'}
                     </p>
                     <div className="max-h-36 overflow-y-auto rounded-lg border studio-border divide-y studio-border">
-                      {detectedLegend.map((en, i) => (
-                        <div key={`${en.code ?? ''}-${en.label}-${i}`} className="px-2.5 py-1.5 flex items-center gap-2 text-[11px] studio-surface">
-                          <span className="w-3 h-3 rounded-sm shrink-0 border studio-border" style={{ backgroundColor: en.colorHex ?? 'transparent' }} />
-                          <span className="font-mono font-semibold studio-ink shrink-0">{en.code ?? '—'}</span>
-                          <span className="truncate studio-ink-2">{en.label}</span>
-                          <span className="ml-auto font-mono text-[10px] studio-ink-muted tabular-nums shrink-0">
-                            {(en.matchCount ?? 0).toLocaleString(lang === 'fr' ? 'fr-FR' : 'en-US')}
-                          </span>
-                        </div>
-                      ))}
+                      {detectedLegend.map((en, i) => {
+                        const key = legendEntryKey(en, i);
+                        const checked = usePlanLegend && !disabledLegendKeys.has(key);
+                        return (
+                          <label
+                            key={key}
+                            className={`px-2.5 py-1.5 flex items-center gap-2 text-[11px] studio-surface cursor-pointer ${checked ? '' : 'opacity-50'}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={isBusy || !usePlanLegend}
+                              onChange={(e) => {
+                                setDisabledLegendKeys((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.delete(key);
+                                  else next.add(key);
+                                  return next;
+                                });
+                              }}
+                              className="rounded accent-sky-600 shrink-0"
+                            />
+                            <span className="w-3 h-3 rounded-sm shrink-0 border studio-border" style={{ backgroundColor: en.colorHex ?? 'transparent' }} />
+                            <span className="font-mono font-semibold studio-ink shrink-0">{en.code ?? '—'}</span>
+                            <span className="truncate studio-ink-2">{en.label}</span>
+                            <span className="ml-auto font-mono text-[10px] studio-ink-muted tabular-nums shrink-0">
+                              {(en.matchCount ?? 0).toLocaleString(lang === 'fr' ? 'fr-FR' : 'en-US')}
+                            </span>
+                          </label>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

@@ -1301,7 +1301,24 @@ export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
     bbox: LegendEntityBBox;
     colorHex: string;
     aci?: number;
+    isHatch: boolean;
+    coLocatedHandles: string[];
   }
+  const sameSwatchBBox = (a: LegendEntityBBox, b: LegendEntityBBox): boolean => {
+    const aw = a.maxX - a.minX;
+    const ah = a.maxY - a.minY;
+    const bw = b.maxX - b.minX;
+    const bh = b.maxY - b.minY;
+    const mw = Math.max(aw, bw);
+    const mh = Math.max(ah, bh);
+    if (mw <= 0 || mh <= 0) return false;
+    if (Math.abs(aw - bw) > mw * 0.25 || Math.abs(ah - bh) > mh * 0.25) return false;
+    const acx = (a.minX + a.maxX) / 2;
+    const acy = (a.minY + a.maxY) / 2;
+    const bcx = (b.minX + b.maxX) / 2;
+    const bcy = (b.minY + b.maxY) / 2;
+    return Math.hypot(acx - bcx, acy - bcy) <= Math.max(mw, mh) * 0.25;
+  };
   const swatches: Swatch[] = [];
   for (const e of raw.entities) {
     if (!isClosedShape(e) || e.handle.includes('#')) continue;
@@ -1315,16 +1332,39 @@ export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
     const layerAci = raw.layers.get(e.layer)?.aci ?? 0;
     const swatchAci = rawAci || (layerAci >= 1 && layerAci <= 255 ? Math.abs(layerAci) : 0);
     swatches.push({
-      handle: e.handle, bbox: bb, colorHex: entityColorOf(e),
+      handle: e.handle,
+      bbox: bb,
+      colorHex: entityColorOf(e),
       aci: swatchAci > 0 ? swatchAci : undefined,
+      isHatch: e.type === 'HATCH',
+      coLocatedHandles: [e.handle],
     });
   }
   if (swatches.length === 0) return [];
+
+  // Regroupe les cadres/bordures (ex. LWPOLYLINE blanche) superposés à une
+  // hachure colorée au même emplacement : la hachure porte la vraie couleur
+  // de la légende et le cadre est conservé uniquement pour l'exclusion.
+  const shadowedBorderHandles = new Set<string>();
+  for (const sw of swatches) {
+    if (!sw.isHatch) continue;
+    for (const other of swatches) {
+      if (other === sw || other.isHatch) continue;
+      if (sameSwatchBBox(sw.bbox, other.bbox)) {
+        shadowedBorderHandles.add(other.handle);
+        if (!sw.coLocatedHandles.includes(other.handle)) {
+          sw.coLocatedHandles.push(other.handle);
+        }
+      }
+    }
+  }
+  const activeSwatches = swatches.filter((sw) => !shadowedBorderHandles.has(sw.handle));
 
   const textRe = /^([A-Za-z]{0,4}\d{1,3}|\d{1,3})\s*[_\-–—:.]+\s*(.+)$/;
   interface PairCandidate {
     textHandle: string;
     swatchHandle: string;
+    swatchHandles: string[];
     colorHex: string;
     aci?: number;
     code: string;
@@ -1340,21 +1380,23 @@ export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
     const label = m[2].trim().replace(/\s+/g, ' ');
     if (label.length < 2 || /^\d+$/.test(label)) continue;
     const code = m[1].toUpperCase();
-    for (const sw of swatches) {
+    for (const sw of activeSwatches) {
       const swW = sw.bbox.maxX - sw.bbox.minX;
       const swH = sw.bbox.maxY - sw.bbox.minY;
       const swCy = (sw.bbox.minY + sw.bbox.maxY) / 2;
       const dx = e.x1 - sw.bbox.maxX;
       const dy = Math.abs(swCy - e.y1);
+      const hatchBonus = sw.isHatch ? -1e-3 : 0;
       if (dx >= -swW * 0.5 && dx <= width * 0.06 && dy <= swH * 1.25) {
         pairs.push({
           textHandle: e.handle,
           swatchHandle: sw.handle,
+          swatchHandles: sw.coLocatedHandles,
           colorHex: sw.colorHex,
           aci: sw.aci,
           code,
           label,
-          score: dx + dy * 2,
+          score: dx + dy * 2 + hatchBonus,
         });
         continue;
       }
@@ -1365,11 +1407,12 @@ export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
         pairs.push({
           textHandle: e.handle,
           swatchHandle: sw.handle,
+          swatchHandles: sw.coLocatedHandles,
           colorHex: sw.colorHex,
           aci: sw.aci,
           code,
           label,
-          score: 1_000_000 + dist,
+          score: 1_000_000 + dist + hatchBonus,
         });
       }
     }
@@ -1383,20 +1426,21 @@ export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
   for (const pair of pairs) {
     if (usedTexts.has(pair.textHandle) || usedSwatches.has(pair.swatchHandle)) continue;
     usedTexts.add(pair.textHandle);
-    usedSwatches.add(pair.swatchHandle);
+    for (const sh of pair.swatchHandles) usedSwatches.add(sh);
     entries.push({
       code: pair.code,
       label: pair.label,
       colorHex: pair.colorHex,
       aci: pair.aci,
       swatchHandle: pair.swatchHandle,
+      swatchHandles: pair.swatchHandles.length > 1 ? pair.swatchHandles : undefined,
       textHandle: pair.textHandle,
       matchCount: 0,
     });
   }
   if (entries.length === 0) return [];
 
-  // Estimation des correspondances sur le parse brut (hors rectangles eux-mêmes).
+  // Estimation des correspondances sur le parse brut (hors rectangles et cadres de légende).
   const tally = new Map<PlanLegendEntry, number>(entries.map((en) => [en, 0]));
   for (const e of raw.entities) {
     if (e.type === 'TEXT' || e.type === 'MTEXT' || e.handle.includes('#')) continue;
@@ -1454,9 +1498,13 @@ function* buildImportResultGen(
   // Légende du plan (option wizard) : attributs LEGEND_* sur les géométries
   // correspondantes + rectangles de légende exclus des zones candidates.
   const legendEntries = options.legendEntries ?? [];
-  const legendSwatchHandles = new Set(
-    legendEntries.map((en) => en.swatchHandle).filter((h): h is string => Boolean(h)),
-  );
+  const legendSwatchHandles = new Set<string>();
+  for (const en of legendEntries) {
+    if (en.swatchHandle) legendSwatchHandles.add(en.swatchHandle);
+    if (en.swatchHandles) {
+      for (const h of en.swatchHandles) if (h) legendSwatchHandles.add(h);
+    }
+  }
   const applyLegend = (geom: EntityGeometry, colorHex: string, layerName: string, hatchPattern?: string, aci?: number | null) => {
     if (legendEntries.length === 0) return;
     const matched = matchPlanLegendEntry({ colorHex, layerName, hatchPattern, aci: aci ?? null }, legendEntries);
@@ -1817,14 +1865,18 @@ function* buildImportResultGen(
   let finalCandidateIds = candidateZoneGeomIds;
   if (legendSwatchHandles.size > 0) {
     const handleByGeomId = new Map(geometries.map((g) => [g.id, g.dwgHandle]));
-    finalCandidateIds = finalCandidateIds.filter((id) => !legendSwatchHandles.has(handleByGeomId.get(id) ?? ''));
+    const baseHandle = (h: string | undefined) => (h ? h.replace(/-h\d+$/, '') : '');
+    finalCandidateIds = finalCandidateIds.filter((id) => {
+      const h = handleByGeomId.get(id);
+      return !legendSwatchHandles.has(h ?? '') && !legendSwatchHandles.has(baseHandle(h));
+    });
   }
-  if (candidateZoneGeomIds.length > 1) {
+  if (finalCandidateIds.length > 1) {
     const geomById = new Map<string, EntityGeometry>();
     for (const g of geometries) geomById.set(g.id, g);
     const layerNameById = new Map<string, string>();
     for (const l of outLayers) layerNameById.set(l.id, l.name);
-    const { keptIds, droppedCount } = dedupeCandidateZoneGeoms(candidateZoneGeomIds, geomById, layerNameById);
+    const { keptIds, droppedCount } = dedupeCandidateZoneGeoms(finalCandidateIds, geomById, layerNameById);
     finalCandidateIds = keptIds;
     if (droppedCount > 0) {
       warnings.push(`${droppedCount} zone(s) en doublon ignorée(s) (contour de hachure de même surface/emprise qu'une polyligne ou zone déjà candidate).`);
@@ -1928,30 +1980,45 @@ export function dedupeCandidateZoneGeoms(
   const bucketKey = (levelId: string, bIdx: number) => `${levelId}:${bIdx}`;
   const areaBucket = (area: number) => Math.floor(Math.log(Math.max(area, 0.5)) / Math.log(1.05));
 
+  const transferLegendAttributes = (target: EntityGeometry, source: EntityGeometry) => {
+    const srcLabel = source.attributes?.LEGEND_LABEL;
+    const srcCode = source.attributes?.LEGEND_CODE;
+    if (!srcLabel && !srcCode) return;
+    if (target.attributes?.LEGEND_LABEL || target.attributes?.LEGEND_CODE) return;
+    target.attributes = {
+      ...(target.attributes ?? {}),
+      LEGEND_CODE: srcCode ?? '',
+      LEGEND_LABEL: srcLabel ?? '',
+      LEGEND_COLOR: source.attributes?.LEGEND_COLOR ?? '',
+    };
+  };
+
   for (const entry of entries) {
     const g = entry.geom;
     const bi = areaBucket(g.areaMeters2);
-    let duplicate = false;
-    for (let d = -1; d <= 1 && !duplicate; d++) {
+    let duplicateOf: EntityGeometry | null = null;
+    for (let d = -1; d <= 1 && !duplicateOf; d++) {
       const list = buckets.get(bucketKey(g.levelId, bi + d));
       if (!list) continue;
       for (const existing of list) {
         if (isDuplicateZoneGeometry(existing, g)) {
-          duplicate = true;
+          duplicateOf = existing;
           break;
         }
       }
     }
-    if (duplicate) {
+    if (duplicateOf) {
+      transferLegendAttributes(duplicateOf, g);
       droppedCount++;
       continue;
     }
     // Même pièce par contenance (hachure inset face à son contour natif).
     const entryIsHatch = Boolean(g.attributes?.HATCH_PATTERN);
-    const coveredBySameRoom = entryIsHatch
-      ? keptNative.some((n) => isHatchContourSameRoom(g, n))
-      : keptHatch.some((h) => isHatchContourSameRoom(h, g));
-    if (coveredBySameRoom) {
+    const coveringGeom = entryIsHatch
+      ? keptNative.find((n) => isHatchContourSameRoom(g, n))
+      : keptHatch.find((h) => isHatchContourSameRoom(h, g));
+    if (coveringGeom) {
+      transferLegendAttributes(coveringGeom, g);
       droppedCount++;
       continue;
     }

@@ -6,6 +6,9 @@ import {
   matchPlanLegendEntry,
   parseDxfRawAsync,
 } from '../src/engines/dxfParser';
+import { createEntityGeometry } from '../src/engines/geometryEngine';
+import { convertGeometriesToZones } from '../src/engines/zoneIntelligenceEngine';
+import { DEFAULT_CATEGORIES } from '../src/schema/catalogs';
 import type { PlanLegendEntry } from '../src/schema/types';
 
 /**
@@ -125,3 +128,147 @@ describe('légende du plan (détection + application)', () => {
     expect(matchPlanLegendEntry({ colorHex: '#FF0000', layerName: 'X', aci: 6 }, magentaEntry)?.code).toBe('09');
   });
 });
+
+describe('légende du plan — régressions hachures, bordures et catégories', () => {
+  const hatchRect = (handle: string, layer: string, trueColor: number, x0: number, y0: number, x1: number, y1: number) => [
+    '0', 'HATCH', '5', handle, '8', layer,
+    '420', String(trueColor),
+    '2', 'SOLID', '70', '1', '91', '1',
+    '92', '2', '72', '0', '73', '1', '93', '4',
+    '10', String(x0), '20', String(y0),
+    '10', String(x1), '20', String(y0),
+    '10', String(x1), '20', String(y1),
+    '10', String(x0), '20', String(y1),
+    '97', '0',
+  ];
+  const lwpolyLayer = (handle: string, layer: string, aci: number, pts: [number, number][]) => {
+    const p: string[] = ['0', 'LWPOLYLINE', '5', handle, '8', layer, '62', String(aci), '70', '1', '90', String(pts.length)];
+    for (const [x, y] of pts) p.push('10', String(x), '20', String(y));
+    return p;
+  };
+  const textEnt = (handle: string, x: number, y: number, s: string) =>
+    ['0', 'TEXT', '5', handle, '8', 'LEGEND', '10', String(x), '20', String(y), '40', '20', '1', s];
+
+  it('privilégie la hachure colorée sur sa bordure blanche et exclut les deux (y compris suffixe -h0)', async () => {
+    const parts: string[] = [
+      '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '4', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'TABLES',
+      '0', 'TABLE', '2', 'LAYER',
+      '0', 'LAYER', '2', 'LEGEND', '70', '0', '62', '7',
+      '0', 'LAYER', '2', 'ZONES', '70', '0', '62', '7',
+      '0', 'ENDTAB', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      // Bordure blanche AVANT la hachure colorée (doit être ignorée comme couleur, mais exclue des zones)
+      ...lwpolyLayer('B1', 'LEGEND', 7, [[1000, 1000], [1400, 1000], [1400, 1400], [1000, 1400]]),
+      ...hatchRect('H1', 'LEGEND', 0xf29df2, 1000, 1000, 1400, 1400),
+      ...textEnt('TL1', 1500, 1200, '02_PASS & ID CHECKING'),
+      ...lwpolyLayer('B2', 'LEGEND', 7, [[1000, 1600], [1400, 1600], [1400, 2000], [1000, 2000]]),
+      ...hatchRect('H2', 'LEGEND', 0x6ab4f5, 1000, 1600, 1400, 2000),
+      ...textEnt('TL2', 1500, 1800, '07_RESTROOM'),
+      // Vraie pièce 1 : contour neutre + hachure rose superposée (dédoublonnage doit conserver LEGEND_*)
+      ...lwpolyLayer('R1', 'ZONES', 7, [[5000, 1000], [9000, 1000], [9000, 5000], [5000, 5000]]),
+      ...hatchRect('RH1', 'ZONES', 0xf29df2, 5000, 1000, 9000, 5000),
+      // Vraie pièce 2 : hachure seule bleu ciel + texte de pièce interne
+      ...hatchRect('RH2', 'ZONES', 0x6ab4f5, 12000, 1000, 18000, 7000),
+      ...textEnt('TR2', 14000, 4000, 'WC-104'),
+      // Grande emprise globale pour que les carrés de légende soient ≤ 4,5 %
+      ...lwpolyLayer('FRAME', 'ZONES', 7, [[0, 0], [30000, 0], [30000, 20000], [0, 20000]]),
+      '0', 'ENDSEC', '0', 'EOF',
+    ];
+    const dxf = parts.join('\n');
+    const raw = await parseDxfRawAsync(dxf);
+    const entries = detectPlanLegend(raw);
+    expect(entries).toHaveLength(2);
+    const passEntry = entries.find((e) => e.code === '02');
+    const wcEntry = entries.find((e) => e.code === '07');
+    expect(passEntry?.colorHex?.toUpperCase()).toBe('#F29DF2');
+    expect(passEntry?.swatchHandle).toBe('H1');
+    expect(passEntry?.swatchHandles).toEqual(['H1', 'B1']);
+    expect(wcEntry?.colorHex?.toUpperCase()).toBe('#6AB4F5');
+    expect(wcEntry?.matchCount).toBe(1);
+
+    const res = importDxfFile(dxf, 'terminal.dxf', {
+      targetLevelId: 'lvl-0',
+      mode: 'SINGLE_LEVEL',
+      legendEntries: entries,
+    });
+    const geomById = new Map(res.geometries.map((g) => [g.id, g]));
+    const candHandles = new Set(res.candidateZoneGeomIds.map((id) => geomById.get(id)?.dwgHandle));
+
+    // Aucun carré de légende (ni HATCH -h0 ni bordure blanche) ne revient après dédoublonnage
+    expect(candHandles.has('H1-h0')).toBe(false);
+    expect(candHandles.has('B1')).toBe(false);
+    expect(candHandles.has('H2-h0')).toBe(false);
+    expect(candHandles.has('B2')).toBe(false);
+
+    // Le contour R1 gagne le dédoublonnage mais récupère LEGEND_* de RH1
+    expect(candHandles.has('R1')).toBe(true);
+    const r1 = res.geometries.find((g) => g.dwgHandle === 'R1');
+    expect(r1?.attributes?.LEGEND_CODE).toBe('02');
+    expect(r1?.attributes?.LEGEND_LABEL).toBe('PASS & ID CHECKING');
+    expect(r1?.attributes?.LEGEND_COLOR?.toUpperCase()).toBe('#F29DF2');
+
+    // Conversion en zones : colorOverride, nom interne conservé, confiance relevée et catégories OK
+    const candidateGeoms = res.candidateZoneGeomIds.map((id) => geomById.get(id)!).filter(Boolean);
+    const zones = convertGeometriesToZones(candidateGeoms, res.layers, res.texts, [], DEFAULT_CATEGORIES, new Set());
+    const zPass = zones.find((z) => z.code.startsWith('02-'));
+    const zWc = zones.find((z) => z.code.startsWith('07-'));
+    expect(zPass?.categoryId).toBe('cat-passport');
+    expect(zPass?.colorOverride?.toUpperCase()).toBe('#F29DF2');
+    expect(zPass?.identificationConfidence).toBeGreaterThanOrEqual(0.85);
+    expect(zPass?.identificationSource).not.toBe('MANUAL');
+    expect(zWc?.categoryId).toBe('cat-toilets');
+    expect(zWc?.name).toBe('RESTROOM — WC-104');
+    expect(zWc?.colorOverride?.toUpperCase()).toBe('#6AB4F5');
+  });
+
+  it('classe les 10 entrées typiques d’une légende terminal (aucune en cat-unclassified)', () => {
+    const labels = [
+      ['02', 'PASS & ID CHECKING', '#F29DF2'],
+      ['03', 'SECURITY/ SCREENING', '#F462DF'],
+      ['04', 'ARRIVAL/ IN-TRANSIT', '#C6C2DF'],
+      ['07', 'RESTROOM', '#6AB4F5'],
+      ['11', 'FIRST AID CLINIC', '#F4AC0A'],
+      ['12', 'OFFICE', '#FFFF00'],
+      ['14', 'SUPPORT FACILITY', '#E67399'],
+      ['15', 'BOH', '#A3AB00'],
+      ['16', 'CIRCULATION', '#FFA07A'],
+      ['17', 'MEP', '#8C8C8C'],
+    ] as const;
+
+    const geoms = labels.map(([code, label, colorHex], i) =>
+      createEntityGeometry({
+        dwgHandle: `H${i}`,
+        drawingId: 'dwg-1',
+        levelId: 'lvl-0',
+        layerId: 'lyr-1',
+        entityType: 'LightweightPolyline',
+        rawGeometry: {
+          kind: 'Polyline',
+          closed: true,
+          vertices: [{ x: i * 10, y: 0 }, { x: i * 10 + 8, y: 0 }, { x: i * 10 + 8, y: 8 }, { x: i * 10, y: 8 }],
+        },
+        unitToMeters: 1,
+        aciColor: 7,
+        trueColorHex: colorHex,
+        attributes: { LEGEND_CODE: code, LEGEND_LABEL: label, LEGEND_COLOR: colorHex },
+      }),
+    );
+
+    const zones = convertGeometriesToZones(geoms, [{ id: 'lyr-1', drawingId: 'dwg-1', name: 'ZONES', category: 'ZONES', colorHex: '#FFFFFF', aciColor: 7, visible: true, locked: false, frozen: false, isBackground: false, entityCount: geoms.length }], [], [], DEFAULT_CATEGORIES, new Set());
+    expect(zones).toHaveLength(10);
+    expect(zones.filter((z) => z.categoryId === 'cat-unclassified')).toEqual([]);
+    const byPrefix = new Map(zones.map((z) => [z.code.slice(0, 2), z]));
+    expect(byPrefix.get('02')?.categoryId).toBe('cat-passport');
+    expect(byPrefix.get('03')?.categoryId).toBe('cat-security');
+    expect(byPrefix.get('04')?.categoryId).toBe('cat-transfer');
+    expect(byPrefix.get('07')?.categoryId).toBe('cat-toilets');
+    expect(byPrefix.get('11')?.categoryId).toBe('cat-admin');
+    expect(byPrefix.get('12')?.categoryId).toBe('cat-airline-off');
+    expect(byPrefix.get('14')?.categoryId).toBe('cat-storage');
+    expect(byPrefix.get('15')?.categoryId).toBe('cat-storage');
+    expect(byPrefix.get('16')?.categoryId).toBe('cat-pub-circ');
+    expect(byPrefix.get('17')?.categoryId).toBe('cat-tech');
+  });
+});
+

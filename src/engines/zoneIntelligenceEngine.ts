@@ -23,9 +23,9 @@ export interface IdentificationResult {
 }
 
 const KEYWORD_CATEGORY_MAP: Array<{ pattern: RegExp; categoryId: string }> = [
-  { pattern: /check[-_\s]?in|enregistr|chk/i, categoryId: 'cat-checkin' },
+  { pattern: /\bcheck[-_\s]?in\b|enregistr|\bchk\b/i, categoryId: 'cat-checkin' },
   { pattern: /secur|sûret|suret|pif|screen/i, categoryId: 'cat-security' },
-  { pattern: /passport|passeport|immig|border|paf/i, categoryId: 'cat-passport' },
+  { pattern: /passport|passeport|immig|border|paf|\bpass\b|id\s*check/i, categoryId: 'cat-passport' },
   { pattern: /gate|porte|embarqu/i, categoryId: 'cat-gate' },
   { pattern: /lounge|salon|attente\s*emb/i, categoryId: 'cat-lounge' },
   { pattern: /reclaim|livraison\s*bag|carrousel|rcl/i, categoryId: 'cat-reclaim' },
@@ -35,7 +35,8 @@ const KEYWORD_CATEGORY_MAP: Array<{ pattern: RegExp; categoryId: string }> = [
   { pattern: /depart|départ|dep[-_\s]/i, categoryId: 'cat-dep-hall' },
   { pattern: /retail|duty|commerc|shop|boutiq/i, categoryId: 'cat-retail' },
   { pattern: /restaur|cafe|café|f&b|food/i, categoryId: 'cat-fb' },
-  { pattern: /toilet|wc|sanit/i, categoryId: 'cat-toilets' },
+  { pattern: /toilet|wc|sanit|restroom|washroom|lavator/i, categoryId: 'cat-toilets' },
+  { pattern: /circulat|corridor|couloir|concourse/i, categoryId: 'cat-pub-circ' },
   { pattern: /park|prk|stationn/i, categoryId: 'cat-parking' },
   { pattern: /curb|drop[-_\s]?off|d[ée]pose|mse|ramp/i, categoryId: 'cat-dropoff' },
   { pattern: /ebs|early\s*bag/i, categoryId: 'cat-bhs-ebs' },
@@ -43,6 +44,8 @@ const KEYWORD_CATEGORY_MAP: Array<{ pattern: RegExp; categoryId: string }> = [
   { pattern: /sort|tri\s*auto|srt/i, categoryId: 'cat-bhs-sort' },
   { pattern: /bhs|baggag|bagag/i, categoryId: 'cat-bhs-screen' },
   { pattern: /tech|mep|hvac|elec|cvc/i, categoryId: 'cat-tech' },
+  { pattern: /first\s*aid|clinic|medical|infirm|secours|health/i, categoryId: 'cat-admin' },
+  { pattern: /support\s*facilit|facilit|\bboh\b|back\s*of\s*house/i, categoryId: 'cat-storage' },
   { pattern: /office|bureau|admin|airline|compagn/i, categoryId: 'cat-airline-off' },
   { pattern: /hall/i, categoryId: 'cat-public-hall' },
 ];
@@ -161,15 +164,28 @@ export function convertGeometriesToZones(
     // catégorie viennent de la légende lue dans le fichier.
     const legendCode = g.attributes?.LEGEND_CODE?.trim();
     const legendLabel = g.attributes?.LEGEND_LABEL?.trim();
+    const rawLegendColor = g.attributes?.LEGEND_COLOR?.trim();
+    const legendColor = rawLegendColor && /^#[0-9A-Fa-f]{6}$/.test(rawLegendColor) ? rawLegendColor : undefined;
     if (legendCode || legendLabel) {
+      const hasContainedText = ident.source === 'CONTAINED_TEXT';
+      const baseName = ident.name.trim();
+      const preservedName = hasContainedText && legendLabel
+        ? (baseName.toLowerCase().includes(legendLabel.toLowerCase()) ? baseName : `${legendLabel} — ${baseName}`)
+        : (legendLabel || ident.name);
       ident = {
         ...ident,
-        name: legendLabel || ident.name,
+        name: preservedName,
         code: legendCode ? `${legendCode}-${String(zones.length + 1).padStart(3, '0')}` : ident.code,
+        source: hasContainedText ? ident.source : 'NAMING_CONVENTION',
+        confidence: Math.max(ident.confidence, hasContainedText ? 0.9 : 0.85),
         evidence: `Légende du plan${legendCode ? ` ${legendCode}` : ''}${legendLabel ? ` — ${legendLabel}` : ''} · ${ident.evidence}`,
       };
     }
-    const catId = suggestCategoryId(ident.name, layer?.name ?? '', rules);
+    const catId = suggestCategoryId(
+      legendLabel ? `${legendLabel} ${ident.name}` : ident.name,
+      layer?.name ?? '',
+      rules,
+    );
     const cat = catMap.get(catId);
     zones.push({
       id: `zone-${makeDeterministicUuid(g.id).slice(0, 12)}`,
@@ -183,6 +199,7 @@ export function convertGeometriesToZones(
       perimeterMeters: g.perimeterMeters,
       theoreticalCapacity: { value: null, unit: 'pax', dataSource: 'USER_INPUT', isEstimate: false, assumptions: ['Non renseigné — ne jamais déduire automatiquement une capacité réglementaire de la surface seule.'] },
       targetCapacity: { value: null, unit: 'pax', dataSource: 'USER_INPUT', isEstimate: false },
+      ...(legendColor ? { colorOverride: legendColor } : {}),
       accessRestriction: cat?.defaultAccessLevel ?? 'PUBLIC',
       adjacentZoneIds: [],
       connectedZoneIds: [],

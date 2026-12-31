@@ -205,6 +205,8 @@ export interface PlanLegendEntry {
   aci?: number;
   /** Handle DXF du rectangle de légende (exclu des zones candidates). */
   swatchHandle?: string;
+  /** Handles additionnels (ex. cadre/bordure blanche entourant une hachure de légende). */
+  swatchHandles?: string[];
   /** Handle du texte de légende apparié. */
   textHandle?: string;
   /** Estimation (parse brut) du nombre d'entités fermées correspondantes. */
