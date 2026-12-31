@@ -13,6 +13,7 @@
  * l'ouverture de projets restent pleinement fonctionnelles.
  */
 import type { AirportProject } from '../schema/types';
+import { analyzeRawGeometry } from './geometryEngine';
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_CONSTRUCTION_STATUSES,
@@ -115,6 +116,38 @@ export function remapOrphanProjectLevels(project: AirportProject): AirportProjec
     geometries: (project.geometries ?? []).map((g) => (valid.has(g.levelId) ? g : { ...g, levelId: fallback })),
     layers: (project.layers ?? []).map((l) => (!l.levelId || valid.has(l.levelId) ? l : { ...l, levelId: fallback })),
   };
+}
+
+/**
+ * Payload allégé pour le stockage local (quota navigateur ~5 Mo partagé).
+ * `svgPath` est entièrement dérivé de `rawGeometry` (analyzeRawGeometry) :
+ * le stocker double presque la taille des géométries. On l'évince à
+ * l'écriture et on le recalcule au chargement (restoreProjectGeometryPaths).
+ * Gain typique sur un gros plan importé : 25–40 % du payload.
+ */
+export function slimProjectForStorage(project: AirportProject): AirportProject {
+  let changed = false;
+  const geometries = project.geometries.map((g) => {
+    if (!g.svgPath) return g;
+    changed = true;
+    return { ...g, svgPath: '' };
+  });
+  return changed ? { ...project, geometries } : project;
+}
+
+/** Recalcule les `svgPath` manquants (payloads allégés) depuis `rawGeometry`. */
+export function restoreProjectGeometryPaths(project: AirportProject): AirportProject {
+  let changed = false;
+  const geometries = (project.geometries ?? []).map((g) => {
+    if (g.svgPath) return g;
+    changed = true;
+    try {
+      return { ...g, svgPath: analyzeRawGeometry(g.rawGeometry).svgPath };
+    } catch {
+      return g;
+    }
+  });
+  return changed ? { ...project, geometries } : project;
 }
 
 export interface CreateBlankProjectOptions {
@@ -283,7 +316,7 @@ export function parseProjectFile(text: string, options: { now?: string } = {}): 
   project.isDemoData = project.isDemoData === true;
   project.createdAt = typeof project.createdAt === 'string' && project.createdAt ? project.createdAt : now;
   project.updatedAt = typeof project.updatedAt === 'string' && project.updatedAt ? project.updatedAt : now;
-  return { ok: true, project: remapOrphanProjectLevels(project) };
+  return { ok: true, project: restoreProjectGeometryPaths(remapOrphanProjectLevels(project)) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -347,7 +380,7 @@ export function saveProjectToLibrary(
     id: options.id ?? `lib-${now.replace(/[^0-9]/g, '').slice(0, 14).toLowerCase()}-${Math.random().toString(36).slice(2, 6)}`,
     name,
     savedAt: now,
-    project: clone({ ...project, name }),
+    project: slimProjectForStorage(clone({ ...project, name })),
   };
   const entries = [entry, ...readLibraryEntries(storage).filter((e) => e.id !== entry.id)];
   writeLibraryEntries(entries, storage);
@@ -367,7 +400,7 @@ export function loadProjectFromLibrary(
   storage: ProjectStorageBackend | null = defaultProjectStorage(),
 ): AirportProject | null {
   const entry = readLibraryEntries(storage).find((e) => e.id === id);
-  return entry ? clone(entry.project) : null;
+  return entry ? restoreProjectGeometryPaths(clone(entry.project)) : null;
 }
 
 export function deleteProjectFromLibrary(

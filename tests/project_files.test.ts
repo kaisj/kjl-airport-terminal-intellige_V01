@@ -9,6 +9,7 @@ import {
   remapOrphanProjectLevels,
   saveProjectToLibrary,
   serializeProjectFile,
+  slimProjectForStorage,
   type ProjectStorageBackend,
 } from '../src/engines/projectFileManager';
 import { normalizeLoadedProject } from '../src/engines/storage';
@@ -203,6 +204,30 @@ describe('local project library', () => {
     expect(() => saveProjectToLibrary(blank, storage)).toThrow(/insuffisant.*\.json/);
     expect(() => saveProjectToLibrary(blank, null)).toThrow(/indisponible.*\.json/);
   });
+
+  it('stores slimmed entries (svgPath evicted) and restores paths on load', () => {
+    const storage = fakeStorage();
+    const demo = buildDemoAirportProject();
+    const sampled = demo.geometries.find((g) => g.svgPath);
+    expect(sampled).toBeDefined();
+
+    saveProjectToLibrary(demo, storage, { id: 'lib-slim', now: NOW });
+    const entries = JSON.parse(storage.getItem('kjl_project_library_v1')!) as Array<{
+      project: { geometries: Array<{ id: string; svgPath: string }> };
+    }>;
+    const storedGeom = entries[0].project.geometries.find((g) => g.id === sampled!.id)!;
+    expect(storedGeom.svgPath).toBe('');
+
+    const loaded = loadProjectFromLibrary('lib-slim', storage)!;
+    expect(loaded).not.toBeNull();
+    const reloaded = loaded.geometries.find((g) => g.id === sampled!.id)!;
+    expect(reloaded.svgPath).toBe(sampled!.svgPath);
+    // Toutes les géométries qui avaient un chemin le retrouvent à l'identique.
+    for (const g of demo.geometries) {
+      if (!g.svgPath) continue;
+      expect(loaded.geometries.find((x) => x.id === g.id)?.svgPath).toBe(g.svgPath);
+    }
+  });
 });
 
 describe('normalizeLoadedProject (autosave tolérant)', () => {
@@ -233,6 +258,17 @@ describe('normalizeLoadedProject (autosave tolérant)', () => {
     expect(normalizeLoadedProject({ schemaVersion: '1.0.0', levels: [{ id: 'l' }] })).toBeNull();
     expect(normalizeLoadedProject({ schemaVersion: '2.0.0', levels: [], scenarios: [{ id: 's' }] })).toBeNull();
     expect(normalizeLoadedProject({ schemaVersion: '2.0.0', scenarios: [{ id: 's' }] })).toBeNull();
+  });
+
+  it('restores svgPaths evicted by the slim storage payload', () => {
+    const demo = buildDemoAirportProject();
+    const sampled = demo.geometries.find((g) => g.svgPath)!;
+    const slim = slimProjectForStorage(demo);
+    expect(slim.geometries.every((g) => !g.svgPath)).toBe(true);
+
+    const restored = normalizeLoadedProject(JSON.parse(JSON.stringify(slim)) as unknown);
+    expect(restored).not.toBeNull();
+    expect(restored!.geometries.find((g) => g.id === sampled.id)?.svgPath).toBe(sampled.svgPath);
   });
 
   it('creates a default scenario when missing instead of losing the project', () => {
