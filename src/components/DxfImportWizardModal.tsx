@@ -275,8 +275,8 @@ export function DxfImportWizardModal({
               setAlreadyImportedLayers(new Set(restored));
               setInfoMsg(
                 lang === 'fr'
-                  ? `Reprise détectée : ${restored.length} calque(s) déjà importé(s) pour ce fichier — marqués « importé » et exclus du plan automatique. Décochez-en un pour le réimporter.`
-                  : `Resume detected: ${restored.length} layer(s) already imported for this file — marked as done and excluded from the automatic plan. Uncheck one to re-import it.`,
+                  ? `Reprise détectée : ${restored.length} calque(s) déjà importé(s) pour ce fichier — marqués « importé » et exclus du plan automatique. Cliquez sur « Tout réimporter » pour relancer le plan complet.`
+                  : `Resume detected: ${restored.length} layer(s) already imported for this file — marked as done and excluded from the automatic plan. Click "Re-import all" to run the full plan again.`,
               );
             }
           }
@@ -379,15 +379,34 @@ export function DxfImportWizardModal({
     }
   };
 
+  const resetResumeJournal = useCallback(() => {
+    setStageStatuses({});
+    setActiveBatchStages(null);
+    setAlreadyImportedLayers(new Set());
+    setExcludedLayers(new Set());
+    setInfoMsg(null);
+    const key = journalKeyRef.current;
+    if (key) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // stockage indisponible
+      }
+    }
+  }, []);
+
   const applyLayerPreset = (preset: 'all' | 'none' | 'closed' | 'light') => {
     setStageStatuses({});
     setActiveBatchStages(null);
+    if (preset === 'all') {
+      resetResumeJournal();
+      return;
+    }
     const next = new Set<string>();
     for (const l of nonEmptyLayers) {
       if (preset === 'none') next.add(l.name);
       else if (preset === 'closed' && l.closedCount === 0) next.add(l.name);
       else if (preset === 'light' && l.count > HEAVY_LAYER_THRESHOLD) next.add(l.name);
-      else if (preset === 'all' && alreadyImportedLayers.has(l.name)) next.add(l.name);
     }
     setExcludedLayers(next);
   };
@@ -700,8 +719,17 @@ export function DxfImportWizardModal({
           )}
 
           {infoMsg && (
-            <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
-              {infoMsg}
+            <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-3 flex-wrap">
+              <span>{infoMsg}</span>
+              {alreadyImportedLayers.size > 0 && !isBusy && (
+                <button
+                  type="button"
+                  onClick={resetResumeJournal}
+                  className="shrink-0 px-2.5 py-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 cursor-pointer"
+                >
+                  {lang === 'fr' ? 'Tout réimporter' : 'Re-import all'}
+                </button>
+              )}
             </div>
           )}
 
@@ -758,12 +786,20 @@ export function DxfImportWizardModal({
 
               {inspection.warnings.length > 0 && (
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-1">
-                  {inspection.warnings.map((w, idx) => (
-                    <div key={idx} className="flex items-start gap-2 text-[11px] text-amber-800 dark:text-amber-300">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      <span>{w}</span>
-                    </div>
-                  ))}
+                  {inspection.warnings.map((w, idx) => {
+                    const displayWarning =
+                      blockMode === 'fast' && /INSERT/i.test(w)
+                        ? lang === 'fr'
+                          ? `Présence de ${insertCount} blocs INSERT — mode Rapide actif : conservés en repères seuls (aucun dépliage géométrique).`
+                          : `${insertCount} INSERT blocks detected — Fast mode active: kept as markers only (no geometry expansion).`
+                        : w;
+                    return (
+                      <div key={idx} className="flex items-start gap-2 text-[11px] text-amber-800 dark:text-amber-300">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{displayWarning}</span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -802,6 +838,24 @@ export function DxfImportWizardModal({
                       </button>
                     </div>
                   </div>
+
+                  {autoPlanMode && plannedStages.length === 0 && alreadyImportedLayers.size > 0 && (
+                    <div className="px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 flex items-center justify-between gap-2 flex-wrap text-[11px] text-amber-800 dark:text-amber-200">
+                      <span>
+                        {lang === 'fr'
+                          ? `Tous les calques sélectionnés (${alreadyImportedLayers.size}) sont déjà marqués « importé ».`
+                          : `All selected layers (${alreadyImportedLayers.size}) are already marked as imported.`}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={resetResumeJournal}
+                        className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-700 text-white font-semibold text-[10px] cursor-pointer disabled:opacity-40"
+                      >
+                        {lang === 'fr' ? 'Réinitialiser et préparer les paliers' : 'Reset & rebuild stages'}
+                      </button>
+                    </div>
+                  )}
 
                   {autoPlanMode && (activeBatchStages ?? plannedStages).length > 0 && (
                     <div className="max-h-36 overflow-y-auto rounded-lg border studio-border divide-y divide-slate-500/15 studio-surface">

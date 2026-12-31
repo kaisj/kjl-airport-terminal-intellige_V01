@@ -270,5 +270,62 @@ describe('légende du plan — régressions hachures, bordures et catégories', 
     expect(byPrefix.get('16')?.categoryId).toBe('cat-pub-circ');
     expect(byPrefix.get('17')?.categoryId).toBe('cat-tech');
   });
+
+  it('ignore les faux positifs (3.11.1, 3.12.2, carrés dispersés) et lit uniquement le bloc LEGEND quel que soit le nombre d’entrées', async () => {
+    const legendDefs: Array<[string, number]> = [
+      ['02_PASS & ID CHECKING', 0xf29df2],
+      ['03_SECURITY/ SCREENING', 0xf462df],
+      ['04_ARRIVAL/ IN-TRANSIT', 0xc6c2df],
+      ['07_RESTROOM', 0x6ab4f5],
+      ['11_FIRST AID CLINIC', 0xf4ac0a],
+      ['12_OFFICE', 0xffff00],
+      ['14_SUPPORT FACILITY', 0xe67399],
+      ['15_BOH', 0xa3ab00],
+      ['16_CIRCULATION', 0xffa07a],
+      ['17_MEP', 0x8c8c8c],
+      ['18_LOUNGE', 0x5c7cfa],
+      ['19_RETAIL', 0x20c997],
+    ];
+    const parts: string[] = [
+      '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '4', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'TABLES',
+      '0', 'TABLE', '2', 'LAYER',
+      '0', 'LAYER', '2', '0', '70', '0', '62', '7',
+      '0', 'LAYER', '2', 'ZONES', '70', '0', '62', '7',
+      '0', 'ENDTAB', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      // Titre LEGEND :- au-dessus de la colonne de 12 entrées
+      ...textEnt('HDR', 1000, 12400, 'LEGEND :-'),
+    ];
+    legendDefs.forEach(([label, color], i) => {
+      const y0 = 11400 - i * 650;
+      parts.push(...lwpolyLayer(`LB${i}`, '0', 7, [[1000, y0], [1400, y0], [1400, y0 + 400], [1000, y0 + 400]]));
+      parts.push(...hatchRect(`LH${i}`, '0', color, 1000, y0, 1400, y0 + 400));
+      parts.push(...textEnt(`LT${i}`, 1520, y0 + 200, label));
+    });
+    // Faux positifs dispersés dans le plan (comme 3.11.1, 3.11.2, 3.12.1, 3.12.2 sur PTB l3-zonage.dxf)
+    const noise: Array<[string, number, number, number]> = [
+      ['3.11.1', 12000, 9000, 0xffff00],
+      ['3.11.2', 14000, 8200, 0xffa500],
+      ['3.12.1', 16000, 7400, 0xff69b4],
+      ['3.12.2', 18000, 6600, 0xff69b4],
+      ['05_FAKE ROOM', 21000, 4200, 0x00ff00],
+    ];
+    noise.forEach(([txt, x, y, color], i) => {
+      parts.push(...hatchRect(`NH${i}`, 'ZONES', color, x, y, x + 400, y + 400));
+      parts.push(...textEnt(`NT${i}`, x + 520, y + 200, txt));
+    });
+    // Grande emprise globale
+    parts.push(...lwpolyLayer('FRAME', 'ZONES', 7, [[0, 0], [40000, 0], [40000, 20000], [0, 20000]]));
+    parts.push('0', 'ENDSEC', '0', 'EOF');
+
+    const raw = await parseDxfRawAsync(parts.join('\n'));
+    const entries = detectPlanLegend(raw);
+    expect(entries).toHaveLength(12);
+    expect(entries.some((e) => e.label === '11.1' || e.label === '12.2' || e.label === 'FAKE ROOM')).toBe(false);
+    expect(entries.find((e) => e.code === '02')?.colorHex?.toUpperCase()).toBe('#F29DF2');
+    expect(entries.find((e) => e.code === '19')?.label).toBe('RETAIL');
+  });
 });
+
 

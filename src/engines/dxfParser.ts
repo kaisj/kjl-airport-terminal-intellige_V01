@@ -1295,10 +1295,16 @@ export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
 
   const isClosedShape = (e: RawDxfEntity) =>
     e.closed || e.type === 'CIRCLE' || (e.type === 'HATCH' && e.hatchPaths.some((p) => p.closed));
+  const isLegendLayerName = (name: string) => /legend|l[eé]gende|nomencl|\bkey\b/i.test(name);
 
   interface Swatch {
     handle: string;
+    layer: string;
     bbox: LegendEntityBBox;
+    w: number;
+    h: number;
+    cx: number;
+    cy: number;
     colorHex: string;
     aci?: number;
     isHatch: boolean;
@@ -1319,6 +1325,7 @@ export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
     const bcy = (b.minY + b.maxY) / 2;
     return Math.hypot(acx - bcx, acy - bcy) <= Math.max(mw, mh) * 0.25;
   };
+
   const swatches: Swatch[] = [];
   for (const e of raw.entities) {
     if (!isClosedShape(e) || e.handle.includes('#')) continue;
@@ -1327,15 +1334,28 @@ export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
     const w = bb.maxX - bb.minX;
     const h = bb.maxY - bb.minY;
     if (w <= 0 || h <= 0) continue;
+    // Rejette les micro-fragments et les grandes zones ; garde les vrais échantillons carrés/rectangulaires.
+    if (w < diag * 0.0005 || h < diag * 0.0005) continue;
     if (w > width * 0.045 || h > height * 0.045) continue;
-    const rawAci = e.aci >= 1 && e.aci <= 255 ? Math.abs(e.aci) : 0;
-    const layerAci = raw.layers.get(e.layer)?.aci ?? 0;
-    const swatchAci = rawAci || (layerAci >= 1 && layerAci <= 255 ? Math.abs(layerAci) : 0);
+    const ratio = w / h;
+    if (ratio < 0.25 || ratio > 4.5) continue;
+    const hasTrueColor = e.trueColor >= 0;
+    const rawAci = !hasTrueColor && e.aci >= 1 && e.aci <= 255 ? Math.abs(e.aci) : 0;
+    const layerAci = !hasTrueColor ? (raw.layers.get(e.layer)?.aci ?? 0) : 0;
+    const resolvedAci = rawAci || (layerAci >= 1 && layerAci <= 255 ? Math.abs(layerAci) : 0);
+    // Ne jamais utiliser ACI 7 (blanc/noir par défaut AutoCAD) comme clé d'appariement :
+    // sinon tous les cadres, murs et contours du calque 0 matchent à tort cette entrée.
+    const swatchAci = resolvedAci > 0 && resolvedAci !== 7 ? resolvedAci : undefined;
     swatches.push({
       handle: e.handle,
+      layer: e.layer,
       bbox: bb,
+      w,
+      h,
+      cx: (bb.minX + bb.maxX) / 2,
+      cy: (bb.minY + bb.maxY) / 2,
       colorHex: entityColorOf(e),
-      aci: swatchAci > 0 ? swatchAci : undefined,
+      aci: swatchAci,
       isHatch: e.type === 'HATCH',
       coLocatedHandles: [e.handle],
     });
@@ -1360,85 +1380,260 @@ export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
   }
   const activeSwatches = swatches.filter((sw) => !shadowedBorderHandles.has(sw.handle));
 
+  // Titres d'ancrage (« LEGEND :- », « LÉGENDE », « AREA LEGEND »…)
+  const headerRe = /^(?:(?:PLAN|ZONE|AREA|FLOOR|SYMBOL|COLOR|COLOUR)\s+)?(?:LEGEND|L[ÉE]GENDE|NOMENCLATURE|KEY)\b/i;
+  interface LegendHeader { x: number; y: number; text: string; layer: string; }
+  const headers: LegendHeader[] = [];
+  for (const e of raw.entities) {
+    if (e.type !== 'TEXT' && e.type !== 'MTEXT') continue;
+    const cleaned = cleanMText(e.text).trim();
+    if (cleaned.length > 42 || !headerRe.test(cleaned)) continue;
+    headers.push({ x: e.x1, y: e.y1, text: cleaned, layer: e.layer });
+  }
+
+  // Libellé valide : doit contenir au moins 2 lettres et ne pas être un numéro/dimension.
+  const isValidLegendLabel = (label: string): boolean => {
+    const t = label.trim();
+    if (t.length < 2 || t.length > 72) return false;
+    if (!/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/.test(t)) return false;
+    if (/^\d+(?:[.,]\d+)?\s*(?:mm|cm|m|m2|m²|ft|in|km|deg|%)?$/i.test(t)) return false;
+    if (headerRe.test(t) && t.length <= 24) return false;
+    if (/^(?:note|scale|[eé]chelle|rev|date)\b\s*[:\-]/i.test(t)) return false;
+    return true;
+  };
+
   const textRe = /^([A-Za-z]{0,4}\d{1,3}|\d{1,3})\s*[_\-–—:.]+\s*(.+)$/;
   interface PairCandidate {
     textHandle: string;
-    swatchHandle: string;
-    swatchHandles: string[];
-    colorHex: string;
-    aci?: number;
-    code: string;
+    textLayer: string;
+    textX: number;
+    textY: number;
+    sw: Swatch;
+    code: string | null;
     label: string;
+    hasCode: boolean;
     score: number;
   }
+
+  // Appariement strict : le texte doit être juste à droite du carré et aligné verticalement.
   const pairs: PairCandidate[] = [];
   for (const e of raw.entities) {
     if (e.type !== 'TEXT' && e.type !== 'MTEXT') continue;
-    const cleaned = cleanMText(e.text);
+    const cleaned = cleanMText(e.text).trim().replace(/\s+/g, ' ');
+    if (!cleaned || cleaned.length < 2) continue;
     const m = textRe.exec(cleaned);
-    if (!m) continue;
-    const label = m[2].trim().replace(/\s+/g, ' ');
-    if (label.length < 2 || /^\d+$/.test(label)) continue;
-    const code = m[1].toUpperCase();
+    const code = m ? m[1].toUpperCase() : null;
+    const label = (m ? m[2] : cleaned).trim().replace(/\s+/g, ' ');
+    if (!isValidLegendLabel(label)) continue;
+    const hasCode = Boolean(m);
+
     for (const sw of activeSwatches) {
-      const swW = sw.bbox.maxX - sw.bbox.minX;
-      const swH = sw.bbox.maxY - sw.bbox.minY;
-      const swCy = (sw.bbox.minY + sw.bbox.maxY) / 2;
       const dx = e.x1 - sw.bbox.maxX;
-      const dy = Math.abs(swCy - e.y1);
+      const dy = Math.abs(sw.cy - e.y1);
+      // Strictement à droite de l'échantillon (évite les faux appariements à travers le plan).
+      if (dx < -sw.w * 0.25 || dx > sw.w * 4.5 || dy > sw.h * 0.9) continue;
       const hatchBonus = sw.isHatch ? -1e-3 : 0;
-      if (dx >= -swW * 0.5 && dx <= width * 0.06 && dy <= swH * 1.25) {
-        pairs.push({
-          textHandle: e.handle,
-          swatchHandle: sw.handle,
-          swatchHandles: sw.coLocatedHandles,
-          colorHex: sw.colorHex,
-          aci: sw.aci,
-          code,
-          label,
-          score: dx + dy * 2 + hatchBonus,
-        });
-        continue;
-      }
-      // Repli : rectangle le plus proche du texte (centres), dans un rayon raisonnable.
-      const swCx = (sw.bbox.minX + sw.bbox.maxX) / 2;
-      const dist = Math.hypot(swCx - e.x1, swCy - e.y1);
-      if (dist <= diag * 0.06) {
-        pairs.push({
-          textHandle: e.handle,
-          swatchHandle: sw.handle,
-          swatchHandles: sw.coLocatedHandles,
-          colorHex: sw.colorHex,
-          aci: sw.aci,
-          code,
-          label,
-          score: 1_000_000 + dist + hatchBonus,
-        });
-      }
+      pairs.push({
+        textHandle: e.handle,
+        textLayer: e.layer,
+        textX: e.x1,
+        textY: e.y1,
+        sw,
+        code,
+        label,
+        hasCode,
+        score: dx + dy * 2 + hatchBonus,
+      });
     }
   }
   if (pairs.length === 0) return [];
 
+  // Garde le meilleur appariement unique par texte (et par carré).
   pairs.sort((a, b) => a.score - b.score);
-  const usedTexts = new Set<string>();
+  const bestPairByText = new Set<string>();
+  const bestPairBySwatch = new Set<string>();
+  const uniquePairs: PairCandidate[] = [];
+  for (const p of pairs) {
+    if (bestPairByText.has(p.textHandle) || bestPairBySwatch.has(p.sw.handle)) continue;
+    bestPairByText.add(p.textHandle);
+    bestPairBySwatch.add(p.sw.handle);
+    uniquePairs.push(p);
+  }
+  if (uniquePairs.length === 0) return [];
+
+  // Regroupe en colonnes verticales de légende (carrés de même taille, même X, espacement régulier).
+  const sortedByCol = [...uniquePairs].sort((a, b) => a.sw.cx - b.sw.cx || b.sw.cy - a.sw.cy);
+  interface LegendColumn {
+    items: PairCandidate[];
+    avgCx: number;
+    avgW: number;
+    avgH: number;
+    avgTextX: number;
+    topY: number;
+    bottomY: number;
+    minX: number;
+    maxX: number;
+    headerAnchor: LegendHeader | null;
+    legendLayerHits: number;
+    codedCount: number;
+    distinctColors: number;
+    isRegularSpacing: boolean;
+    score: number;
+  }
+
+  const rawClusters: PairCandidate[][] = [];
+  for (const p of sortedByCol) {
+    let target: PairCandidate[] | null = null;
+    for (const cl of rawClusters) {
+      const ref = cl[0];
+      const wRatio = Math.min(p.sw.w, ref.sw.w) / Math.max(p.sw.w, ref.sw.w);
+      const hRatio = Math.min(p.sw.h, ref.sw.h) / Math.max(p.sw.h, ref.sw.h);
+      if (wRatio < 0.55 || hRatio < 0.55) continue;
+      if (Math.abs(p.sw.cx - ref.sw.cx) > Math.max(p.sw.w, ref.sw.w) * 0.8) continue;
+      if (Math.abs(p.textX - ref.textX) > Math.max(p.sw.w, ref.sw.w) * 2.5) continue;
+      target = cl;
+      break;
+    }
+    if (target) target.push(p);
+    else rawClusters.push([p]);
+  }
+
+  // Découpe une colonne si un grand saut vertical sépare deux blocs sans rapport.
+  const splitClusters: PairCandidate[][] = [];
+  for (const cl of rawClusters) {
+    cl.sort((a, b) => b.sw.cy - a.sw.cy);
+    const avgH = cl.reduce((s, p) => s + p.sw.h, 0) / cl.length;
+    let cur: PairCandidate[] = [cl[0]];
+    for (let i = 1; i < cl.length; i++) {
+      const gap = Math.abs(cl[i - 1].sw.cy - cl[i].sw.cy);
+      if (gap > avgH * 6.0) {
+        splitClusters.push(cur);
+        cur = [cl[i]];
+      } else {
+        cur.push(cl[i]);
+      }
+    }
+    splitClusters.push(cur);
+  }
+
+  const columns: LegendColumn[] = splitClusters.map((items) => {
+    const avgCx = items.reduce((s, p) => s + p.sw.cx, 0) / items.length;
+    const avgW = items.reduce((s, p) => s + p.sw.w, 0) / items.length;
+    const avgH = items.reduce((s, p) => s + p.sw.h, 0) / items.length;
+    const avgTextX = items.reduce((s, p) => s + p.textX, 0) / items.length;
+    const topY = Math.max(...items.map((p) => p.sw.bbox.maxY));
+    const bottomY = Math.min(...items.map((p) => p.sw.bbox.minY));
+    const minColX = Math.min(...items.map((p) => p.sw.bbox.minX));
+    const maxColX = Math.max(...items.map((p) => p.sw.bbox.maxX));
+
+    // Cherche un titre « LEGEND / LÉGENDE » situé juste au-dessus de la colonne.
+    let headerAnchor: LegendHeader | null = null;
+    let bestHeaderDist = Infinity;
+    for (const h of headers) {
+      const dy = h.y - topY;
+      const withinX = h.x >= minColX - avgW * 3 && h.x <= maxColX + avgW * 12;
+      if (withinX && dy >= -avgH * 0.5 && dy <= avgH * 10) {
+        const d = Math.hypot(h.x - minColX, Math.max(0, dy));
+        if (d < bestHeaderDist) {
+          bestHeaderDist = d;
+          headerAnchor = h;
+        }
+      }
+    }
+
+    const legendLayerHits = items.filter((p) => isLegendLayerName(p.sw.layer) || isLegendLayerName(p.textLayer)).length;
+    const codedCount = items.filter((p) => p.hasCode).length;
+    const distinctColors = new Set(items.map((p) => p.sw.colorHex.toUpperCase())).size;
+
+    let isRegularSpacing = items.length >= 2;
+    if (items.length >= 3) {
+      const gaps: number[] = [];
+      for (let i = 1; i < items.length; i++) gaps.push(Math.abs(items[i - 1].sw.cy - items[i].sw.cy));
+      const meanGap = gaps.reduce((s, g) => s + g, 0) / gaps.length;
+      const maxDev = meanGap > 0 ? Math.max(...gaps.map((g) => Math.abs(g - meanGap) / meanGap)) : 1;
+      isRegularSpacing = meanGap >= avgH * 0.9 && meanGap <= avgH * 4.5 && maxDev <= 0.45;
+    }
+
+    const score =
+      (headerAnchor ? 1000 : 0) +
+      (legendLayerHits / items.length) * 200 +
+      (codedCount / items.length) * 150 +
+      (isRegularSpacing ? 100 : 0) +
+      Math.min(distinctColors, 12) * 12 +
+      Math.min(items.length, 25) * 4;
+
+    return {
+      items,
+      avgCx,
+      avgW,
+      avgH,
+      avgTextX,
+      topY,
+      bottomY,
+      minX: minColX,
+      maxX: maxColX,
+      headerAnchor,
+      legendLayerHits,
+      codedCount,
+      distinctColors,
+      isRegularSpacing,
+      score,
+    };
+  });
+
+  // Filtre de validité : seule une vraie colonne de légende est retenue.
+  const qualified = columns.filter((col) => {
+    if (col.items.length >= 2 && col.headerAnchor && col.distinctColors >= 2) return true;
+    if (col.items.length >= 2 && col.legendLayerHits === col.items.length && col.codedCount >= 2 && col.distinctColors >= 2) return true;
+    if (col.items.length >= 3 && col.codedCount / col.items.length >= 0.7 && col.isRegularSpacing && col.distinctColors >= 2) return true;
+    return false;
+  });
+  if (qualified.length === 0) return [];
+
+  qualified.sort((a, b) => b.score - a.score);
+  const winner = qualified[0];
+
+  // Inclut d'éventuelles colonnes voisines appartenant au même bloc de légende (ex. grande légende sur 2 colonnes).
+  const selectedColumns: LegendColumn[] = [winner];
+  if (winner.headerAnchor) {
+    for (const col of qualified.slice(1)) {
+      const sameHeader = col.headerAnchor === winner.headerAnchor;
+      const similarSize =
+        Math.min(col.avgW, winner.avgW) / Math.max(col.avgW, winner.avgW) >= 0.7 &&
+        Math.min(col.avgH, winner.avgH) / Math.max(col.avgH, winner.avgH) >= 0.7;
+      const verticalOverlap = col.topY >= winner.bottomY - winner.avgH * 4 && col.bottomY <= winner.topY + winner.avgH * 4;
+      const nearX = Math.abs(col.avgCx - winner.avgCx) <= width * 0.25;
+      if (similarSize && (sameHeader || (verticalOverlap && nearX && col.legendLayerHits > 0))) {
+        selectedColumns.push(col);
+      }
+    }
+  }
+
+  const chosenPairs: PairCandidate[] = [];
+  for (const col of selectedColumns) {
+    for (const p of col.items) {
+      // Hors bloc ancré par un titre LEGEND, on exige un libellé codé.
+      if (!col.headerAnchor && !p.hasCode) continue;
+      chosenPairs.push(p);
+    }
+  }
+  if (chosenPairs.length === 0) return [];
+
   const usedSwatches = new Set<string>();
   const entries: PlanLegendEntry[] = [];
-  for (const pair of pairs) {
-    if (usedTexts.has(pair.textHandle) || usedSwatches.has(pair.swatchHandle)) continue;
-    usedTexts.add(pair.textHandle);
-    for (const sh of pair.swatchHandles) usedSwatches.add(sh);
+  for (const pair of chosenPairs) {
+    for (const sh of pair.sw.coLocatedHandles) usedSwatches.add(sh);
     entries.push({
       code: pair.code,
       label: pair.label,
-      colorHex: pair.colorHex,
-      aci: pair.aci,
-      swatchHandle: pair.swatchHandle,
-      swatchHandles: pair.swatchHandles.length > 1 ? pair.swatchHandles : undefined,
+      colorHex: pair.sw.colorHex,
+      aci: pair.sw.aci,
+      swatchHandle: pair.sw.handle,
+      swatchHandles: pair.sw.coLocatedHandles.length > 1 ? pair.sw.coLocatedHandles : undefined,
       textHandle: pair.textHandle,
       matchCount: 0,
     });
   }
-  if (entries.length === 0) return [];
 
   // Estimation des correspondances sur le parse brut (hors rectangles et cadres de légende).
   const tally = new Map<PlanLegendEntry, number>(entries.map((en) => [en, 0]));
@@ -1450,7 +1645,7 @@ export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
         colorHex: entityColorOf(e),
         layerName: e.layer,
         hatchPattern: e.hatchPattern || null,
-        aci: e.aci >= 1 && e.aci <= 255 ? Math.abs(e.aci) : null,
+        aci: e.trueColor >= 0 ? null : (e.aci >= 1 && e.aci <= 255 ? Math.abs(e.aci) : null),
       },
       entries,
     );
@@ -1653,7 +1848,7 @@ function* buildImportResultGen(
         trueColorHex: color, lineWeight: lineWeightMm,
         elevation: e.elevation * factor,
       });
-      applyLegend(geom, color, e.layer, undefined, e.aci === 256 ? null : Math.abs(e.aci));
+      applyLegend(geom, color, e.layer, undefined, e.trueColor >= 0 || e.aci === 256 ? null : Math.abs(e.aci));
       geometries.push(geom);
       const layerOk = prefixFilter.length === 0 || prefixFilter.some((pf) => e.layer.toUpperCase().startsWith(pf));
       if (e.closed && layerOk && geom.areaMeters2 >= 0.5 && !e.handle.includes('#')) candidateZoneGeomIds.push(geom.id);
@@ -1671,7 +1866,7 @@ function* buildImportResultGen(
         unitToMeters: 1,
         trueColorHex: color, lineWeight: lineWeightMm,
       });
-      applyLegend(geom, color, e.layer, undefined, e.aci === 256 ? null : Math.abs(e.aci));
+      applyLegend(geom, color, e.layer, undefined, e.trueColor >= 0 || e.aci === 256 ? null : Math.abs(e.aci));
       geometries.push(geom);
       const layerOk = prefixFilter.length === 0 || prefixFilter.some((pf) => e.layer.toUpperCase().startsWith(pf));
       if (layerOk && geom.areaMeters2 >= 0.5 && !e.handle.includes('#')) candidateZoneGeomIds.push(geom.id);
@@ -1748,7 +1943,7 @@ function* buildImportResultGen(
           elevation: e.elevation * factor,
           attributes: { HATCH_PATTERN: e.hatchPattern || 'SOLID' },
         });
-        applyLegend(geom, color, e.layer, e.hatchPattern || undefined, e.aci === 256 ? null : Math.abs(e.aci));
+        applyLegend(geom, color, e.layer, e.hatchPattern || undefined, e.trueColor >= 0 || e.aci === 256 ? null : Math.abs(e.aci));
         geometries.push(geom);
         if (path.closed && geom.areaMeters2 > bestArea) { bestArea = geom.areaMeters2; bestId = geom.id; }
       });
