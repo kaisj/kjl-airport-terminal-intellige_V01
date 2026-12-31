@@ -14,6 +14,7 @@ import type {
   EntityGeometry,
   Layer,
   Level,
+  PlanLegendEntry,
   Point2D,
 } from '../schema/types';
 import {
@@ -79,6 +80,14 @@ export interface DxfImportOptions {
   expandBlocks?: boolean;
   /** Custom cap for expanded block children (default MAX_EXPANDED_CHILDREN). */
   maxExpandedChildren?: number;
+  /**
+   * Légende du plan détectée en amont (detectPlanLegend) : quand elle est
+   * fournie, les géométries candidates correspondantes reçoivent les
+   * attributs LEGEND_CODE/LEGEND_LABEL (classification par la légende côté
+   * App) et les rectangles de légende sortent des zones candidates.
+   * Absent = fonction désactivée (comportement historique inchangé).
+   */
+  legendEntries?: PlanLegendEntry[];
 }
 
 export interface DxfImportStageInfo {
@@ -98,6 +107,8 @@ export interface DxfImportResult {
   candidateZoneGeomIds: string[];
   warnings: string[];
   detectedUnits: DrawingUnits;
+  /** Entrées de légende appliquées pendant cette conversion, le cas échéant. */
+  legendEntries?: PlanLegendEntry[];
 }
 
 /**
@@ -128,6 +139,8 @@ interface ParsedPair { code: number; value: string; }
 
 interface RawLayerInfo {
   name: string; aci: number; flags: number; count: number; closedCount: number; lineWeight: number;
+  /** Couleur vraie du calque (groupe 420) ; -1/absent = couleur ACI. */
+  trueColor?: number;
 }
 
 export interface RawDxfParseResult {
@@ -158,6 +171,21 @@ function aciToHex(aci: number): string {
   return ACI_HEX[Math.abs(aci)] ?? '#64748B';
 }
 
+/**
+ * RGB canoniques AutoCAD des premiers index ACI (primaires). La palette
+ * interne ACI_HEX est volontairement adoucie pour l'affichage ; pour
+ * apparier une entité en couleur vraie (FF00FF) à un rectangle de légende
+ * en ACI 6, on compare aussi aux valeurs canoniques du standard.
+ */
+const STANDARD_ACI_HEX: Record<number, string> = {
+  1: '#FF0000', 2: '#FFFF00', 3: '#00FF00', 4: '#00FFFF', 5: '#0000FF',
+  6: '#FF00FF', 7: '#FFFFFF', 8: '#414141', 9: '#808080',
+};
+
+function trueColorToHex(n: number): string {
+  return `#${(n & 0xffffff).toString(16).padStart(6, '0').toUpperCase()}`;
+}
+
 function cleanMText(raw: string): string {
   return raw
     .replace(/\\P/gi, ' ')
@@ -181,6 +209,8 @@ interface RawDxfEntity {
   hatchPaths: HatchPath[];
   hatchPattern: string;
   extX: number; extY: number; extZ: number;
+  /** Couleur vraie DXF (groupe 420, 0xRRGGBB) ; -1 = absente (couleur ACI/BYLAYER). */
+  trueColor: number;
 }
 
 interface BlockDef {
@@ -270,6 +300,7 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
     let handle = `DXF_${Math.round(cur.progress * 1_000_000)}_${entities.length}`;
     let layer = '0';
     let aci = 256;
+    let trueColor = -1;
     let lineWeight = -1;
     let closedFlag = 0;
     let elevation = 0;
@@ -310,6 +341,7 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
         if (c === 5) { handle = v; cur.advance(); }
         else if (c === 8) { layer = v; cur.advance(); }
         else if (c === 62) { aci = parseInt(v, 10) || 256; cur.advance(); }
+        else if (c === 420) { trueColor = parseInt(v, 10) || 0; cur.advance(); }
         else if (c === 370) { lineWeight = parseInt(v, 10); cur.advance(); }
         else if (c === 67) { paperSpace = parseInt(v, 10) === 1; cur.advance(); }
         else if (c === 210) { extX = num(v); cur.advance(); }
@@ -533,6 +565,7 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
           case 5: handle = v; break;
           case 8: layer = v; break;
           case 62: aci = parseInt(v, 10) || 256; break;
+          case 420: trueColor = parseInt(v, 10) || 0; break;
           case 370: lineWeight = parseInt(v, 10); break;
           case 67: paperSpace = parseInt(v, 10) === 1; break;
           case 70: closedFlag = parseInt(v, 10) || 0; break;
@@ -659,7 +692,7 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
       type, handle, layer, aci, lineWeight, closed: isClosed, elevation,
       vertices, x1, y1, x2, y2, radius, startAngle, endAngle, ratio,
       text: cleanMText(text), blockName, scaleX, scaleY, scaleZ, rotationDeg,
-      paperSpace, hatchPaths, hatchPattern, extX, extY, extZ,
+      paperSpace, hatchPaths, hatchPattern, extX, extY, extZ, trueColor,
     };
   };
 
@@ -698,16 +731,17 @@ function* parseDxfRawGen(content: string): Generator<number, RawDxfParseResult> 
     }
 
     if (section === 'TABLES' && cur.code === 0 && cur.value === 'LAYER') {
-      let name = '0', aci = 7, flags = 0, lw = 25;
+      let name = '0', aci = 7, flags = 0, lw = 25, trueColor = -1;
       cur.advance();
       while (!cur.eof && cur.code !== 0) {
         if (cur.code === 2) name = cur.value;
         if (cur.code === 62) aci = parseInt(cur.value, 10) || 7;
+        if (cur.code === 420) trueColor = parseInt(cur.value, 10) || 0;
         if (cur.code === 70) flags = parseInt(cur.value, 10) || 0;
         if (cur.code === 370) { const parsedLw = parseInt(cur.value, 10); if (Number.isFinite(parsedLw)) lw = parsedLw; }
         cur.advance();
       }
-      layers.set(name, { name, aci, flags, count: 0, closedCount: 0, lineWeight: lw });
+      layers.set(name, { name, aci, flags, count: 0, closedCount: 0, lineWeight: lw, trueColor });
       continue;
     }
 
@@ -1077,6 +1111,318 @@ export function summarizeDxfInspection(raw: RawDxfParseResult, fileName: string)
   return summarizeInspection(raw, fileName);
 }
 
+/* ------------------------------------------------------------------ */
+/* Légende du plan — détection des zones « selon la légende »          */
+/* ------------------------------------------------------------------ */
+/**
+ * De nombreux plans de terminal portent leur propre légende dessinée dans
+ * le fichier : petits rectangles colorés + textes du type
+ * « 02_PASS &amp; ID CHECKING », les zones du plan étant hachurées/polylignes
+ * fermées dans les mêmes couleurs (ou sur des calques codés). Ce moteur :
+ *  1. détecte les couples (rectangle coloré, texte codé) → entrées de légende ;
+ *  2. apparie chaque entité fermée à une entrée (couleur la plus proche sous
+ *     seuil, sinon code présent dans le nom de calque, sinon motif de hachure
+ *     proche du libellé).
+ * Pur et indépendant de l'UI : appelé par le wizard après analyse du fichier,
+ * ses entrées sont ensuite passées à la conversion (option `legendEntries`)
+ * uniquement si l'utilisateur active l'option.
+ */
+
+export interface LegendMatchInput {
+  colorHex: string;
+  layerName: string;
+  hatchPattern?: string | null;
+  /** Index ACI de l'entité (1-255) si connu ; 256/absent = BYLAYER. */
+  aci?: number | null;
+}
+
+function legendNorm(value: string): string {
+  return value
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function hexToRgbTriplet(hex: string): { r: number; g: number; b: number } | null {
+  const m = /^#?([0-9A-Fa-f]{6})$/.exec(hex.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+/** Distance euclidienne RGB entre deux couleurs hexadécimales (#RRGGBB). */
+export function legendColorDistance(a: string, b: string): number {
+  const ca = hexToRgbTriplet(a);
+  const cb = hexToRgbTriplet(b);
+  if (!ca || !cb) return Infinity;
+  return Math.hypot(ca.r - cb.r, ca.g - cb.g, ca.b - cb.b);
+}
+
+/**
+ * Trouve l'entrée de légende correspondant à une entité de zone.
+ * Ordre : index ACI exact, couleur (exacte/plus proche ≤ 40, variantes
+ * canoniques AutoCAD incluses pour les entités en couleur vraie), code en
+ * token dans le nom de calque, motif de hachure proche du libellé.
+ */
+export function matchPlanLegendEntry(
+  input: LegendMatchInput,
+  entries: readonly PlanLegendEntry[],
+): PlanLegendEntry | null {
+  if (entries.length === 0) return null;
+
+  // 1) Index ACI exact (insensible aux palettes adoucies / couleurs vraies).
+  const inputAci =
+    typeof input.aci === 'number' && input.aci >= 1 && input.aci <= 255 ? input.aci : null;
+  if (inputAci !== null) {
+    const byAci = entries.find((en) => en.aci === inputAci);
+    if (byAci) return byAci;
+  }
+
+  // 2) Distance couleur la plus proche (≤ 40), en comparant aussi les
+  //    variantes canoniques AutoCAD des index ACI connus des deux côtés.
+  const inputHexes = [input.colorHex];
+  if (inputAci !== null && STANDARD_ACI_HEX[inputAci]) inputHexes.push(STANDARD_ACI_HEX[inputAci]);
+  let best: PlanLegendEntry | null = null;
+  let bestDist = Infinity;
+  for (const entry of entries) {
+    if (!entry.colorHex) continue;
+    const entryHexes = [entry.colorHex];
+    if (typeof entry.aci === 'number' && STANDARD_ACI_HEX[entry.aci]) {
+      entryHexes.push(STANDARD_ACI_HEX[entry.aci]);
+    }
+    for (const ih of inputHexes) {
+      for (const eh of entryHexes) {
+        const d = legendColorDistance(ih, eh);
+        if (d < bestDist) {
+          bestDist = d;
+          best = entry;
+        }
+      }
+    }
+  }
+  if (best && bestDist <= 40) return best;
+
+  const layerTokens = new Set(legendNorm(input.layerName).split(' ').filter(Boolean));
+  for (const entry of entries) {
+    if (entry.code && layerTokens.has(legendNorm(entry.code))) return entry;
+  }
+
+  const patternNorm = legendNorm(input.hatchPattern ?? '');
+  if (patternNorm.length >= 5) {
+    for (const entry of entries) {
+      const labelNorm = legendNorm(entry.label);
+      if (labelNorm.length >= 4 && (patternNorm.includes(labelNorm) || labelNorm.includes(patternNorm))) {
+        return entry;
+      }
+    }
+  }
+  return null;
+}
+
+interface LegendEntityBBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+function legendEntityBBox(e: RawDxfEntity): LegendEntityBBox | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const eat = (x: number, y: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  };
+  if (e.type === 'CIRCLE' && e.radius > 0) {
+    eat(e.x1 - e.radius, e.y1 - e.radius);
+    eat(e.x1 + e.radius, e.y1 + e.radius);
+  } else {
+    for (const v of e.vertices) eat(v.x, v.y);
+    for (const path of e.hatchPaths) for (const pt of path.points) eat(pt.x, pt.y);
+    if (minX === Infinity && (e.x2 !== 0 || e.y2 !== 0)) {
+      eat(e.x1, e.y1);
+      eat(e.x2, e.y2);
+    }
+  }
+  return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
+}
+
+/**
+ * Détecte la légende dessinée dans le plan : textes codés (« 02_… »,
+ * « A01-… ») appariés au rectangle coloré voisin (à gauche du texte en
+ * priorité, aligné verticalement). Les rectangles retenus sont petits
+ * par rapport à l'emprise du dessin (≤ 4,5 % en largeur/hauteur), ce qui
+ * écarte les vraies zones. `matchCount` estime, sur le parse brut, le
+ * nombre d'entités fermées correspondant à chaque entrée.
+ */
+export function detectPlanLegend(raw: RawDxfParseResult): PlanLegendEntry[] {
+  const layerColorOf = (name: string): string => {
+    const info = raw.layers.get(name);
+    if (info && typeof info.trueColor === 'number' && info.trueColor >= 0) return trueColorToHex(info.trueColor);
+    return aciToHex(Math.abs(info?.aci ?? 7));
+  };
+  const entityColorOf = (e: RawDxfEntity): string =>
+    e.trueColor >= 0
+      ? trueColorToHex(e.trueColor)
+      : e.aci === 256
+        ? layerColorOf(e.layer)
+        : aciToHex(Math.abs(e.aci));
+
+  // Emprise du dessin (unités brutes) : seuils relatifs, indépendants des unités.
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const e of raw.entities) {
+    const bb = legendEntityBBox(e);
+    if (!bb) continue;
+    if (bb.minX < minX) minX = bb.minX;
+    if (bb.minY < minY) minY = bb.minY;
+    if (bb.maxX > maxX) maxX = bb.maxX;
+    if (bb.maxY > maxY) maxY = bb.maxY;
+  }
+  if (!Number.isFinite(minX)) return [];
+  const width = maxX - minX;
+  const height = maxY - minY;
+  if (width <= 0 || height <= 0) return [];
+  const diag = Math.hypot(width, height);
+
+  const isClosedShape = (e: RawDxfEntity) =>
+    e.closed || e.type === 'CIRCLE' || (e.type === 'HATCH' && e.hatchPaths.some((p) => p.closed));
+
+  interface Swatch {
+    handle: string;
+    bbox: LegendEntityBBox;
+    colorHex: string;
+    aci?: number;
+  }
+  const swatches: Swatch[] = [];
+  for (const e of raw.entities) {
+    if (!isClosedShape(e) || e.handle.includes('#')) continue;
+    const bb = legendEntityBBox(e);
+    if (!bb) continue;
+    const w = bb.maxX - bb.minX;
+    const h = bb.maxY - bb.minY;
+    if (w <= 0 || h <= 0) continue;
+    if (w > width * 0.045 || h > height * 0.045) continue;
+    const rawAci = e.aci >= 1 && e.aci <= 255 ? Math.abs(e.aci) : 0;
+    const layerAci = raw.layers.get(e.layer)?.aci ?? 0;
+    const swatchAci = rawAci || (layerAci >= 1 && layerAci <= 255 ? Math.abs(layerAci) : 0);
+    swatches.push({
+      handle: e.handle, bbox: bb, colorHex: entityColorOf(e),
+      aci: swatchAci > 0 ? swatchAci : undefined,
+    });
+  }
+  if (swatches.length === 0) return [];
+
+  const textRe = /^([A-Za-z]{0,4}\d{1,3}|\d{1,3})\s*[_\-–—:.]+\s*(.+)$/;
+  interface PairCandidate {
+    textHandle: string;
+    swatchHandle: string;
+    colorHex: string;
+    aci?: number;
+    code: string;
+    label: string;
+    score: number;
+  }
+  const pairs: PairCandidate[] = [];
+  for (const e of raw.entities) {
+    if (e.type !== 'TEXT' && e.type !== 'MTEXT') continue;
+    const cleaned = cleanMText(e.text);
+    const m = textRe.exec(cleaned);
+    if (!m) continue;
+    const label = m[2].trim().replace(/\s+/g, ' ');
+    if (label.length < 2 || /^\d+$/.test(label)) continue;
+    const code = m[1].toUpperCase();
+    for (const sw of swatches) {
+      const swW = sw.bbox.maxX - sw.bbox.minX;
+      const swH = sw.bbox.maxY - sw.bbox.minY;
+      const swCy = (sw.bbox.minY + sw.bbox.maxY) / 2;
+      const dx = e.x1 - sw.bbox.maxX;
+      const dy = Math.abs(swCy - e.y1);
+      if (dx >= -swW * 0.5 && dx <= width * 0.06 && dy <= swH * 1.25) {
+        pairs.push({
+          textHandle: e.handle,
+          swatchHandle: sw.handle,
+          colorHex: sw.colorHex,
+          aci: sw.aci,
+          code,
+          label,
+          score: dx + dy * 2,
+        });
+        continue;
+      }
+      // Repli : rectangle le plus proche du texte (centres), dans un rayon raisonnable.
+      const swCx = (sw.bbox.minX + sw.bbox.maxX) / 2;
+      const dist = Math.hypot(swCx - e.x1, swCy - e.y1);
+      if (dist <= diag * 0.06) {
+        pairs.push({
+          textHandle: e.handle,
+          swatchHandle: sw.handle,
+          colorHex: sw.colorHex,
+          aci: sw.aci,
+          code,
+          label,
+          score: 1_000_000 + dist,
+        });
+      }
+    }
+  }
+  if (pairs.length === 0) return [];
+
+  pairs.sort((a, b) => a.score - b.score);
+  const usedTexts = new Set<string>();
+  const usedSwatches = new Set<string>();
+  const entries: PlanLegendEntry[] = [];
+  for (const pair of pairs) {
+    if (usedTexts.has(pair.textHandle) || usedSwatches.has(pair.swatchHandle)) continue;
+    usedTexts.add(pair.textHandle);
+    usedSwatches.add(pair.swatchHandle);
+    entries.push({
+      code: pair.code,
+      label: pair.label,
+      colorHex: pair.colorHex,
+      aci: pair.aci,
+      swatchHandle: pair.swatchHandle,
+      textHandle: pair.textHandle,
+      matchCount: 0,
+    });
+  }
+  if (entries.length === 0) return [];
+
+  // Estimation des correspondances sur le parse brut (hors rectangles eux-mêmes).
+  const tally = new Map<PlanLegendEntry, number>(entries.map((en) => [en, 0]));
+  for (const e of raw.entities) {
+    if (e.type === 'TEXT' || e.type === 'MTEXT' || e.handle.includes('#')) continue;
+    if (usedSwatches.has(e.handle) || !isClosedShape(e)) continue;
+    const matched = matchPlanLegendEntry(
+      {
+        colorHex: entityColorOf(e),
+        layerName: e.layer,
+        hatchPattern: e.hatchPattern || null,
+        aci: e.aci >= 1 && e.aci <= 255 ? Math.abs(e.aci) : null,
+      },
+      entries,
+    );
+    if (matched) tally.set(matched, (tally.get(matched) ?? 0) + 1);
+  }
+  for (const en of entries) en.matchCount = tally.get(en) ?? 0;
+
+  entries.sort(
+    (a, b) =>
+      (a.code ?? '').localeCompare(b.code ?? '', undefined, { numeric: true }) ||
+      a.label.localeCompare(b.label),
+  );
+  return entries;
+}
+
+
 export function inspectDxfFile(content: string, fileName: string): DxfInspectionSummary {
   return summarizeInspection(parseDxfRaw(content), fileName);
 }
@@ -1105,6 +1451,24 @@ function* buildImportResultGen(
   const factor = UNIT_TO_METERS[units] * (options.scaleMultiplier ?? 1);
   const offset = options.originOffset ?? { x: 0, y: 0 };
   const excluded = new Set((options.excludedLayers ?? []).map((s) => s.toLowerCase()));
+  // Légende du plan (option wizard) : attributs LEGEND_* sur les géométries
+  // correspondantes + rectangles de légende exclus des zones candidates.
+  const legendEntries = options.legendEntries ?? [];
+  const legendSwatchHandles = new Set(
+    legendEntries.map((en) => en.swatchHandle).filter((h): h is string => Boolean(h)),
+  );
+  const applyLegend = (geom: EntityGeometry, colorHex: string, layerName: string, hatchPattern?: string, aci?: number | null) => {
+    if (legendEntries.length === 0) return;
+    const matched = matchPlanLegendEntry({ colorHex, layerName, hatchPattern, aci: aci ?? null }, legendEntries);
+    if (matched) {
+      geom.attributes = {
+        ...(geom.attributes ?? {}),
+        LEGEND_CODE: matched.code ?? '',
+        LEGEND_LABEL: matched.label,
+        LEGEND_COLOR: matched.colorHex ?? '',
+      };
+    }
+  };
   const shouldExpandBlocks = options.expandBlocks !== false;
   const maxExpanded = Math.max(0, options.maxExpandedChildren ?? MAX_EXPANDED_CHILDREN);
   const drawingId = `dwg-dxf-${hashString(fileName + ':' + contentHead).slice(0, 10)}`;
@@ -1120,7 +1484,10 @@ function* buildImportResultGen(
   for (const info of layers.values()) {
     if (excluded.has(info.name.toLowerCase())) continue;
     const layerId = `lyr-${drawingId}-${hashString(info.name).slice(0, 6)}`;
-    const colorHex = aciToHex(Math.abs(info.aci));
+    const colorHex =
+      typeof info.trueColor === 'number' && info.trueColor >= 0
+        ? trueColorToHex(info.trueColor)
+        : aciToHex(Math.abs(info.aci));
     layerIdByName.set(info.name, layerId);
     layerColorById.set(layerId, colorHex);
     const assignedLevel =
@@ -1202,7 +1569,12 @@ function* buildImportResultGen(
         ? options.layerToLevelMap?.[e.layer] ?? options.targetLevelId
         : options.targetLevelId;
     const layerColor = layerColorById.get(layerId) ?? '#64748B';
-    const color = e.aci === 256 ? layerColor : aciToHex(Math.abs(e.aci));
+    const color =
+      e.trueColor >= 0
+        ? trueColorToHex(e.trueColor)
+        : e.aci === 256
+          ? layerColor
+          : aciToHex(Math.abs(e.aci));
     // Épaisseur réelle : entité (370) sinon calque (BYLAYER), en mm.
     // 0 = hairline DXF (~0,13 mm) ; absent partout = 0,25 mm par défaut.
     const lwX100 = e.lineWeight >= 0 ? e.lineWeight : (layers.get(e.layer)?.lineWeight ?? 25);
@@ -1233,6 +1605,7 @@ function* buildImportResultGen(
         trueColorHex: color, lineWeight: lineWeightMm,
         elevation: e.elevation * factor,
       });
+      applyLegend(geom, color, e.layer, undefined, e.aci === 256 ? null : Math.abs(e.aci));
       geometries.push(geom);
       const layerOk = prefixFilter.length === 0 || prefixFilter.some((pf) => e.layer.toUpperCase().startsWith(pf));
       if (e.closed && layerOk && geom.areaMeters2 >= 0.5 && !e.handle.includes('#')) candidateZoneGeomIds.push(geom.id);
@@ -1250,6 +1623,7 @@ function* buildImportResultGen(
         unitToMeters: 1,
         trueColorHex: color, lineWeight: lineWeightMm,
       });
+      applyLegend(geom, color, e.layer, undefined, e.aci === 256 ? null : Math.abs(e.aci));
       geometries.push(geom);
       const layerOk = prefixFilter.length === 0 || prefixFilter.some((pf) => e.layer.toUpperCase().startsWith(pf));
       if (layerOk && geom.areaMeters2 >= 0.5 && !e.handle.includes('#')) candidateZoneGeomIds.push(geom.id);
@@ -1326,6 +1700,7 @@ function* buildImportResultGen(
           elevation: e.elevation * factor,
           attributes: { HATCH_PATTERN: e.hatchPattern || 'SOLID' },
         });
+        applyLegend(geom, color, e.layer, e.hatchPattern || undefined, e.aci === 256 ? null : Math.abs(e.aci));
         geometries.push(geom);
         if (path.closed && geom.areaMeters2 > bestArea) { bestArea = geom.areaMeters2; bestId = geom.id; }
       });
@@ -1440,6 +1815,10 @@ function* buildImportResultGen(
   // (polyligne/cercle) ont la même surface et la même emprise, on ne propose
   // qu'un seul d'entre eux comme zone.
   let finalCandidateIds = candidateZoneGeomIds;
+  if (legendSwatchHandles.size > 0) {
+    const handleByGeomId = new Map(geometries.map((g) => [g.id, g.dwgHandle]));
+    finalCandidateIds = finalCandidateIds.filter((id) => !legendSwatchHandles.has(handleByGeomId.get(id) ?? ''));
+  }
   if (candidateZoneGeomIds.length > 1) {
     const geomById = new Map<string, EntityGeometry>();
     for (const g of geometries) geomById.set(g.id, g);
@@ -1452,7 +1831,11 @@ function* buildImportResultGen(
     }
   }
 
-  return { drawing, layers: outLayers, geometries, texts, candidateZoneGeomIds: finalCandidateIds, warnings, detectedUnits };
+  return {
+    drawing, layers: outLayers, geometries, texts,
+    candidateZoneGeomIds: finalCandidateIds, warnings, detectedUnits,
+    legendEntries: legendEntries.length > 0 ? legendEntries : undefined,
+  };
 }
 
 /**

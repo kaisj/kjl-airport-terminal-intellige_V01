@@ -185,6 +185,32 @@ export interface Level {
   description?: string;
 }
 
+/**
+ * Entrée de légende détectée DANS le plan (rectangle coloré + texte
+ * « 02_PASS & ID CHECKING »). Produite par detectPlanLegend (dxfParser),
+ * consommée par l'import wizard (interrupteur) puis la conversion des zones.
+ */
+export interface PlanLegendEntry {
+  /** Code lu dans le texte (ex. "02"), null si le texte n'en porte pas. */
+  code: string | null;
+  /** Libellé lu dans le texte (ex. "PASS & ID CHECKING"). */
+  label: string;
+  /** Couleur du rectangle de légende (#RRGGBB), null si indéterminée. */
+  colorHex: string | null;
+  /**
+   * Index ACI du rectangle (1-255) quand il est connu (entité ou calque).
+   * L'appariement par index exact prime : il insensibilise aux écarts entre
+   * la palette interne adoucie et les couleurs vraies du fichier.
+   */
+  aci?: number;
+  /** Handle DXF du rectangle de légende (exclu des zones candidates). */
+  swatchHandle?: string;
+  /** Handle du texte de légende apparié. */
+  textHandle?: string;
+  /** Estimation (parse brut) du nombre d'entités fermées correspondantes. */
+  matchCount?: number;
+}
+
 export interface Layer {
   id: string;
   drawingId: string;

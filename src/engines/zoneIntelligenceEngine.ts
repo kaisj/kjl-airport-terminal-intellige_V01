@@ -155,7 +155,20 @@ export function convertGeometriesToZones(
   for (const g of geometries) {
     if (!g.isClosed || g.areaMeters2 < minAreaM2 || existingZoneGeomIds.has(g.id)) continue;
     const layer = layerMap.get(g.layerId);
-    const ident = identifyGeometryAsZone(g, layer, texts);
+    let ident = identifyGeometryAsZone(g, layer, texts);
+    // Légende du plan (option d'import activée) : la correspondance couleur/
+    // calque/motif prime sur l'identification générique — nom, code et
+    // catégorie viennent de la légende lue dans le fichier.
+    const legendCode = g.attributes?.LEGEND_CODE?.trim();
+    const legendLabel = g.attributes?.LEGEND_LABEL?.trim();
+    if (legendCode || legendLabel) {
+      ident = {
+        ...ident,
+        name: legendLabel || ident.name,
+        code: legendCode ? `${legendCode}-${String(zones.length + 1).padStart(3, '0')}` : ident.code,
+        evidence: `Légende du plan${legendCode ? ` ${legendCode}` : ''}${legendLabel ? ` — ${legendLabel}` : ''} · ${ident.evidence}`,
+      };
+    }
     const catId = suggestCategoryId(ident.name, layer?.name ?? '', rules);
     const cat = catMap.get(catId);
     zones.push({
