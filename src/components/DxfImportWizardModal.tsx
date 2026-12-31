@@ -1017,7 +1017,7 @@ export function DxfImportWizardModal({
                           )}
                         </div>
                         <div className="max-h-44 overflow-y-auto rounded-lg border studio-border divide-y divide-slate-500/15 studio-surface">
-                          {closedColors.slice(0, 60).map((entry) => {
+                          {closedColors.slice(0, 500).map((entry) => {
                             const selectedCat = colorCategoryMap[entry.colorHex] ?? '';
                             return (
                               <div key={entry.colorHex} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
@@ -1056,6 +1056,13 @@ export function DxfImportWizardModal({
                             );
                           })}
                         </div>
+                        {closedColors.length > 500 && (
+                          <p className="text-[10px] studio-ink-muted">
+                            {lang === 'fr'
+                              ? `+${closedColors.length - 500} autres couleurs non affichées (500 plus fréquentes listées, triées par effectif).`
+                              : `+${closedColors.length - 500} more colors not shown (top 500 by count).`}
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
