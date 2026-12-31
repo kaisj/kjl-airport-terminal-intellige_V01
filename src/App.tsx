@@ -187,6 +187,8 @@ export default function App() {
   const [themeId, setThemeId] = useState<string>(() => loadSavedThemeId());
   const [overviewMode, setOverviewMode] = useState<'dashboard' | 'plan'>('dashboard');
   const [isolatedCadLayerId, setIsolatedCadLayerId] = useState<string | null>(null);
+  /** Visibilités des calques photographiées à l'entrée en isolation (restaurées à la sortie). */
+  const layerVisibilityBeforeIsolationRef = useRef<Map<string, boolean> | null>(null);
   const [cadLayerFocusNonce, setCadLayerFocusNonce] = useState(0);
   const [measureToggleNonce, setMeasureToggleNonce] = useState(0);
 
@@ -1359,23 +1361,53 @@ export default function App() {
 
   // === Filtrage & isolation en 1 clic des calques CAO / DXF ===
   const handleToggleCadLayer = useCallback((layerId: string) => {
-    setIsolatedCadLayerId((prev) => (prev === layerId ? null : prev));
+    if (!isolatedCadLayerId) {
+      setProject((prev) => ({
+        ...prev,
+        layers: prev.layers.map((l) => (l.id === layerId ? { ...l, visible: !l.visible } : l)),
+      }));
+      return;
+    }
+    // Pendant l'isolation, tout basculement manuel restaure d'abord la
+    // visibilité d'avant isolation, puis applique le basculement demandé.
+    const snapshot = layerVisibilityBeforeIsolationRef.current;
+    layerVisibilityBeforeIsolationRef.current = null;
+    setIsolatedCadLayerId(null);
     setProject((prev) => ({
       ...prev,
-      layers: prev.layers.map((l) => (l.id === layerId ? { ...l, visible: !l.visible } : l)),
+      layers: prev.layers.map((l) => {
+        const restored = snapshot?.get(l.id);
+        if (l.id === layerId) return { ...l, visible: !(restored ?? l.visible) };
+        return restored !== undefined ? { ...l, visible: restored } : l;
+      }),
     }));
+  }, [isolatedCadLayerId]);
+
+  // Restaure la visibilité des calques photographiée à l'entrée en isolation.
+  const restoreLayerVisibility = useCallback(() => {
+    const snapshot = layerVisibilityBeforeIsolationRef.current;
+    layerVisibilityBeforeIsolationRef.current = null;
+    setIsolatedCadLayerId(null);
+    setProject((prev) => ({
+      ...prev,
+      layers: prev.layers.map((l) => {
+        const restored = snapshot?.get(l.id);
+        if (restored !== undefined) return { ...l, visible: restored };
+        return snapshot ? l : { ...l, visible: true };
+      }),
+    }));
+    return snapshot !== null;
   }, []);
 
   const handleIsolateCadLayer = useCallback((layerId: string) => {
     const targetName = project.layers.find((l) => l.id === layerId)?.name ?? layerId;
     if (isolatedCadLayerId === layerId) {
-      setIsolatedCadLayerId(null);
-      setProject((prev) => ({
-        ...prev,
-        layers: prev.layers.map((l) => ({ ...l, visible: true })),
-      }));
-      showToast('Tous les calques CAO réaffichés.', 'info');
+      const restored = restoreLayerVisibility();
+      showToast(restored ? 'Visibilité des calques restaurée.' : 'Tous les calques CAO réaffichés.', 'info');
       return;
+    }
+    if (!layerVisibilityBeforeIsolationRef.current) {
+      layerVisibilityBeforeIsolationRef.current = new Map(project.layers.map((l) => [l.id, l.visible]));
     }
     setIsolatedCadLayerId(layerId);
     setProject((prev) => ({
@@ -1383,16 +1415,21 @@ export default function App() {
       layers: prev.layers.map((l) => ({ ...l, visible: l.id === layerId })),
     }));
     showToast(`Calque isolé : ${targetName} (I pour réafficher).`, 'info');
-  }, [isolatedCadLayerId, project.layers, showToast]);
+  }, [isolatedCadLayerId, project.layers, restoreLayerVisibility, showToast]);
 
   const handleShowAllCadLayers = useCallback(() => {
-    setIsolatedCadLayerId(null);
+    if (isolatedCadLayerId) {
+      restoreLayerVisibility();
+      showToast('Visibilité des calques restaurée (avant isolation).', 'info');
+      return;
+    }
+    layerVisibilityBeforeIsolationRef.current = null;
     setProject((prev) => ({
       ...prev,
       layers: prev.layers.map((l) => (l.visible ? l : { ...l, visible: true })),
     }));
     showToast('Tous les calques CAO sont visibles.', 'info');
-  }, [showToast]);
+  }, [isolatedCadLayerId, restoreLayerVisibility, showToast]);
 
   // === Raccourcis clavier type AutoCAD : L (Calques), D (Mesure), M (Snap), I (Isoler) ===
   useEffect(() => {
@@ -1414,14 +1451,12 @@ export default function App() {
         setMeasureToggleNonce(Date.now());
       } else if (key === 'm') {
         e.preventDefault();
-        setUi((u) => {
-          const nextEnabled = !u.snap.enabled;
-          showToast(
-            nextEnabled ? 'Accrochage magnétique activé (M).' : 'Accrochage magnétique désactivé (M).',
-            'info',
-          );
-          return { ...u, snap: { ...u.snap, enabled: nextEnabled } };
-        });
+        const nextEnabled = !ui.snap.enabled;
+        setUi((u) => ({ ...u, snap: { ...u.snap, enabled: nextEnabled } }));
+        showToast(
+          nextEnabled ? 'Accrochage magnétique activé (M).' : 'Accrochage magnétique désactivé (M).',
+          'info',
+        );
       } else if (key === 'i') {
         e.preventDefault();
         let targetLayerId: string | null = null;
@@ -1462,6 +1497,7 @@ export default function App() {
     handleIsolateCadLayer,
     handleShowAllCadLayers,
     showToast,
+    ui.snap.enabled,
   ]);
 
   const handleCreateVerticalNode = (input: {
