@@ -331,6 +331,22 @@ export function DxfImportWizardModal({
     return planDxfImportStages(activeLayersForPlan, autoBudget);
   }, [autoBudget, activeLayersForPlan]);
 
+  const resetResumeJournal = useCallback(() => {
+    setStageStatuses({});
+    setActiveBatchStages(null);
+    setAlreadyImportedLayers(new Set());
+    setExcludedLayers(new Set());
+    setInfoMsg(null);
+    const key = journalKeyRef.current;
+    if (key) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // stockage indisponible
+      }
+    }
+  }, []);
+
   if (!open) return null;
 
   const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -378,22 +394,6 @@ export function DxfImportWizardModal({
       });
     }
   };
-
-  const resetResumeJournal = useCallback(() => {
-    setStageStatuses({});
-    setActiveBatchStages(null);
-    setAlreadyImportedLayers(new Set());
-    setExcludedLayers(new Set());
-    setInfoMsg(null);
-    const key = journalKeyRef.current;
-    if (key) {
-      try {
-        localStorage.removeItem(key);
-      } catch {
-        // stockage indisponible
-      }
-    }
-  }, []);
 
   const applyLayerPreset = (preset: 'all' | 'none' | 'closed' | 'light') => {
     setStageStatuses({});
