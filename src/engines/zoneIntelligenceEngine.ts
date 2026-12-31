@@ -158,34 +158,8 @@ export function convertGeometriesToZones(
   for (const g of geometries) {
     if (!g.isClosed || g.areaMeters2 < minAreaM2 || existingZoneGeomIds.has(g.id)) continue;
     const layer = layerMap.get(g.layerId);
-    let ident = identifyGeometryAsZone(g, layer, texts);
-    // Légende du plan (option d'import activée) : la correspondance couleur/
-    // calque/motif prime sur l'identification générique — nom, code et
-    // catégorie viennent de la légende lue dans le fichier.
-    const legendCode = g.attributes?.LEGEND_CODE?.trim();
-    const legendLabel = g.attributes?.LEGEND_LABEL?.trim();
-    const rawLegendColor = g.attributes?.LEGEND_COLOR?.trim();
-    const legendColor = rawLegendColor && /^#[0-9A-Fa-f]{6}$/.test(rawLegendColor) ? rawLegendColor : undefined;
-    if (legendCode || legendLabel) {
-      const hasContainedText = ident.source === 'CONTAINED_TEXT';
-      const baseName = ident.name.trim();
-      const preservedName = hasContainedText && legendLabel
-        ? (baseName.toLowerCase().includes(legendLabel.toLowerCase()) ? baseName : `${legendLabel} — ${baseName}`)
-        : (legendLabel || ident.name);
-      ident = {
-        ...ident,
-        name: preservedName,
-        code: legendCode ? `${legendCode}-${String(zones.length + 1).padStart(3, '0')}` : ident.code,
-        source: hasContainedText ? ident.source : 'NAMING_CONVENTION',
-        confidence: Math.max(ident.confidence, hasContainedText ? 0.9 : 0.85),
-        evidence: `Légende du plan${legendCode ? ` ${legendCode}` : ''}${legendLabel ? ` — ${legendLabel}` : ''} · ${ident.evidence}`,
-      };
-    }
-    const catId = suggestCategoryId(
-      legendLabel ? `${legendLabel} ${ident.name}` : ident.name,
-      layer?.name ?? '',
-      rules,
-    );
+    const ident = identifyGeometryAsZone(g, layer, texts);
+    const catId = suggestCategoryId(ident.name, layer?.name ?? '', rules);
     const cat = catMap.get(catId);
     zones.push({
       id: `zone-${makeDeterministicUuid(g.id).slice(0, 12)}`,
@@ -199,7 +173,6 @@ export function convertGeometriesToZones(
       perimeterMeters: g.perimeterMeters,
       theoreticalCapacity: { value: null, unit: 'pax', dataSource: 'USER_INPUT', isEstimate: false, assumptions: ['Non renseigné — ne jamais déduire automatiquement une capacité réglementaire de la surface seule.'] },
       targetCapacity: { value: null, unit: 'pax', dataSource: 'USER_INPUT', isEstimate: false },
-      ...(legendColor ? { colorOverride: legendColor } : {}),
       accessRestriction: cat?.defaultAccessLevel ?? 'PUBLIC',
       adjacentZoneIds: [],
       connectedZoneIds: [],
