@@ -164,6 +164,97 @@ function trueColorToHex(n: number): string {
   return `#${(n & 0xffffff).toString(16).padStart(6, '0').toUpperCase()}`;
 }
 
+export interface DxfClosedColorEntry {
+  colorHex: string;
+  count: number;
+  sampleLayer: string;
+}
+
+/**
+ * Liste les couleurs distinctes effectivement portées par des formes fermées
+ * (LWPOLYLINE/POLYLINE fermées, CIRCLE, HATCH) d'un DXF déjà parsé.
+ * Aucune devinette automatique : l'utilisateur associe ensuite chaque couleur
+ * à une catégorie de zone manuellement.
+ */
+export function extractDxfClosedColorSummary(
+  raw: RawDxfParseResult,
+  excludedLayers?: ReadonlySet<string>,
+): DxfClosedColorEntry[] {
+  const layerHexByName = new Map<string, string>();
+  for (const [name, info] of raw.layers.entries()) {
+    const hex = typeof info.trueColor === 'number' && info.trueColor >= 0
+      ? trueColorToHex(info.trueColor)
+      : aciToHex(Math.abs(info.aci));
+    layerHexByName.set(name, hex.toUpperCase());
+  }
+
+  const counts = new Map<string, { count: number; sampleLayer: string }>();
+  for (const e of raw.entities) {
+    if (e.paperSpace) continue;
+    if (excludedLayers && excludedLayers.has(e.layer)) continue;
+    const isClosedShape =
+      e.type === 'CIRCLE' ||
+      e.type === 'HATCH' ||
+      ((e.type === 'LWPOLYLINE' || e.type === 'POLYLINE') && e.closed && e.vertices.length >= 3);
+    if (!isClosedShape) continue;
+    const layerColor = layerHexByName.get(e.layer) ?? '#64748B';
+    const hex = (
+      e.trueColor >= 0
+        ? trueColorToHex(e.trueColor)
+        : e.aci === 256
+          ? layerColor
+          : aciToHex(Math.abs(e.aci))
+    ).toUpperCase();
+    const prev = counts.get(hex);
+    if (prev) prev.count += 1;
+    else counts.set(hex, { count: 1, sampleLayer: e.layer });
+  }
+
+  return Array.from(counts.entries())
+    .map(([colorHex, info]) => ({ colorHex, count: info.count, sampleLayer: info.sampleLayer }))
+    .sort((a, b) => b.count - a.count || a.colorHex.localeCompare(b.colorHex));
+}
+
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/**
+ * Trouve la catégorie associée manuellement à une couleur hex.
+ * Priorité à la correspondance exacte (insensible à la casse), puis tolérance
+ * RGB faible (≤ maxRgbDist) pour absorber de légers écarts d'encodage DXF.
+ */
+export function matchColorCategory(
+  colorHex: string | undefined,
+  colorCategoryMap: Record<string, string> | undefined,
+  maxRgbDist = 20,
+): { categoryId: string; matchedHex: string } | null {
+  if (!colorHex || !colorCategoryMap) return null;
+  const entries = Object.entries(colorCategoryMap).filter(([, catId]) => Boolean(catId));
+  if (entries.length === 0) return null;
+  const upper = colorHex.trim().toUpperCase();
+  for (const [k, catId] of entries) {
+    if (k.trim().toUpperCase() === upper) {
+      return { categoryId: catId, matchedHex: upper };
+    }
+  }
+  const target = parseHexRgb(upper);
+  if (!target || maxRgbDist <= 0) return null;
+  let best: { categoryId: string; matchedHex: string; dist: number } | null = null;
+  for (const [k, catId] of entries) {
+    const rgb = parseHexRgb(k);
+    if (!rgb) continue;
+    const dist = Math.hypot(rgb[0] - target[0], rgb[1] - target[1], rgb[2] - target[2]);
+    if (dist <= maxRgbDist && (!best || dist < best.dist)) {
+      best = { categoryId: catId, matchedHex: k.trim().toUpperCase(), dist };
+    }
+  }
+  return best ? { categoryId: best.categoryId, matchedHex: best.matchedHex } : null;
+}
+
 function cleanMText(raw: string): string {
   return raw
     .replace(/\\P/gi, ' ')

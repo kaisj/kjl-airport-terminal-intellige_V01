@@ -1,14 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  Crosshair,
   Eye,
   EyeOff,
+  Layers,
   Lock,
   Merge,
   Plus,
   Search,
   Sparkles,
   SplitSquareHorizontal,
-  Trash2,
 } from 'lucide-react';
 import { BHS_EQUIPMENT_CATALOG } from '../schema/catalogs';
 import { getRequiredSecurityBadgeForZone, isAirsideZone, type SecurityBadgeTier } from '../engines/airsideSecurityEngine';
@@ -45,6 +47,11 @@ interface LeftContextDrawerProps {
   onSelectScenario: (scnId: string) => void;
   domainFilter?: 'ALL' | 'AIRSIDE' | 'LANDSIDE';
   badgeTierFilter?: 'ALL' | SecurityBadgeTier;
+  onToggleCadLayer?: (layerId: string) => void;
+  onIsolateCadLayer?: (layerId: string) => void;
+  onShowAllCadLayers?: () => void;
+  isolatedCadLayerId?: string | null;
+  cadLayerFocusNonce?: number;
   lang: AppLanguage;
 }
 
@@ -55,10 +62,52 @@ export function LeftContextDrawer({
   selectedTargets, onSelect, onJumpToLevel,
   onOpenDxfWizard, onMergeSelectedZones, onSplitSelectedZone, onRunAutoClassify,
   onPickBhsCatalog, pendingBhsType, onToggleFlowVisible,
-  onDuplicateScenario, onSelectScenario, domainFilter = 'ALL', badgeTierFilter = 'ALL', lang,
+  onDuplicateScenario, onSelectScenario, domainFilter = 'ALL', badgeTierFilter = 'ALL',
+  onToggleCadLayer, onIsolateCadLayer, onShowAllCadLayers, isolatedCadLayerId = null, cadLayerFocusNonce = 0,
+  lang,
 }: LeftContextDrawerProps) {
   const [query, setQuery] = useState('');
   const [catFilter, setCatFilter] = useState('ALL');
+  const [cadOpen, setCadOpen] = useState(true);
+  const [cadQuery, setCadQuery] = useState('');
+  const cadSearchRef = useRef<HTMLInputElement | null>(null);
+  const cadSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!cadLayerFocusNonce) return;
+    setCadOpen(true);
+    const id = requestAnimationFrame(() => {
+      cadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      cadSearchRef.current?.focus();
+      cadSearchRef.current?.select();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [cadLayerFocusNonce]);
+
+  const cadLayersWithCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const g of project.geometries) {
+      if (g.levelId === activeLevelId) {
+        counts.set(g.layerId, (counts.get(g.layerId) ?? 0) + 1);
+      }
+    }
+    const levelScoped = project.layers.filter((l) => l.levelId === activeLevelId || (counts.get(l.id) ?? 0) > 0);
+    const base = levelScoped.length > 0 ? levelScoped : project.layers;
+    return base
+      .map((layer) => ({ layer, count: counts.get(layer.id) ?? layer.entityCount }))
+      .sort((a, b) => b.count - a.count || a.layer.name.localeCompare(b.layer.name));
+  }, [project.layers, project.geometries, activeLevelId]);
+
+  const filteredCadLayers = useMemo(() => {
+    const q = cadQuery.trim().toLowerCase();
+    if (!q) return cadLayersWithCounts;
+    return cadLayersWithCounts.filter(({ layer }) => layer.name.toLowerCase().includes(q));
+  }, [cadLayersWithCounts, cadQuery]);
+
+  const hiddenCadCount = useMemo(
+    () => cadLayersWithCounts.filter(({ layer }) => !layer.visible).length,
+    [cadLayersWithCounts],
+  );
 
   const catById = new Map(project.categories.map((c) => [c.id, c]));
   const selectedZoneIds = selectedTargets.filter((t) => t.kind === 'ZONE').map((t) => t.id);
@@ -180,7 +229,7 @@ export function LeftContextDrawer({
                     type="button"
                     onClick={(e) => onSelect({ kind: 'ZONE', id: z.id }, e.shiftKey)}
                     className={`w-full text-left px-2 py-1.5 rounded-lg text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                      sel ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 font-semibold' : 'studio-ink hover:bg-slate-500/10'
+                      sel ? 'bg-sky-500/20 text-sky-800 dark:text-sky-200 ring-1 ring-inset ring-sky-500/40 font-semibold' : 'studio-ink hover:bg-slate-500/15'
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -219,7 +268,7 @@ export function LeftContextDrawer({
                       type="button"
                       onClick={() => onPickBhsCatalog(active ? null : item.type)}
                       className={`w-full text-left px-2 py-1.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                        active ? 'border-cyan-500 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 font-semibold' : 'studio-border studio-ink hover:bg-slate-500/10'
+                        active ? 'border-cyan-400 bg-cyan-500/20 text-cyan-800 dark:text-cyan-200 font-semibold' : 'studio-border studio-ink hover:bg-slate-500/15'
                       }`}
                     >
                       <div className="flex items-center gap-2 min-w-0">
@@ -340,7 +389,7 @@ export function LeftContextDrawer({
                 </button>
                 <div className="mt-2 flex items-center justify-between">
                   <span className="text-[10px] font-mono studio-ink-muted">{s.overrides.length} delta(s)</span>
-                  <button type="button" onClick={() => onDuplicateScenario(s.id)} className="text-[10px] text-sky-600 dark:text-sky-400 hover:underline font-medium cursor-pointer">
+                  <button type="button" onClick={() => onDuplicateScenario(s.id)} className="text-[10px] text-sky-600 dark:text-sky-300 hover:underline font-medium cursor-pointer">
                     + {lang === 'fr' ? 'Dupliquer' : 'Duplicate'}
                   </button>
                 </div>
@@ -369,7 +418,7 @@ export function LeftContextDrawer({
                   type="button"
                   onClick={() => onJumpToLevel(lv.id)}
                   className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] flex items-center justify-between transition-colors cursor-pointer ${
-                    lv.id === activeLevelId ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300 font-semibold' : 'studio-ink hover:bg-slate-500/10'
+                    lv.id === activeLevelId ? 'bg-sky-500/18 text-sky-800 dark:text-sky-200 ring-1 ring-inset ring-sky-500/40 font-semibold' : 'studio-ink hover:bg-slate-500/15'
                   }`}
                 >
                   <span className="flex items-center gap-2 truncate">
@@ -412,7 +461,7 @@ export function LeftContextDrawer({
                     key={p.id}
                     type="button"
                     onClick={() => onApplyPreset(p.id)}
-                    className="px-2 py-1 rounded-md border studio-border studio-surface-alt text-[10px] font-medium studio-ink-2 hover:border-sky-500/50 hover:text-sky-600 cursor-pointer"
+                    className="px-2 py-1 rounded-md border studio-border studio-surface-alt text-[10px] font-medium studio-ink-2 hover:border-sky-500/60 hover:text-sky-600 dark:hover:text-sky-300 cursor-pointer"
                   >
                     {lang === 'fr' ? p.name : (p.nameEn ?? p.name)}
                   </button>
@@ -420,6 +469,138 @@ export function LeftContextDrawer({
               </div>
             </div>
           </>
+        )}
+
+        {/* === CALQUES CAO / DXF (filtre & isolation en 1 clic — raccourci L) === */}
+        {onToggleCadLayer && cadLayersWithCounts.length > 0 && (
+          <div ref={cadSectionRef} className="border-t studio-border pt-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setCadOpen((v) => !v)}
+                className="flex items-center gap-1.5 text-[10px] font-bold tracking-wider uppercase studio-ink-muted hover:studio-ink cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5 text-sky-500" />
+                <span>{lang === 'fr' ? 'Calques CAO' : 'CAD Layers'}</span>
+                <span className="font-mono text-[9.5px] opacity-80">({cadLayersWithCounts.length})</span>
+                <ChevronDown className={`w-3 h-3 transition-transform ${cadOpen ? '' : '-rotate-90'}`} />
+              </button>
+              <div className="flex items-center gap-1.5">
+                <span className="px-1 py-0.5 rounded border studio-border font-mono text-[9px] studio-ink-muted">L</span>
+                {(isolatedCadLayerId || hiddenCadCount > 0) && onShowAllCadLayers && (
+                  <button
+                    type="button"
+                    onClick={onShowAllCadLayers}
+                    className="text-[10px] font-semibold text-sky-600 dark:text-sky-300 hover:underline cursor-pointer"
+                  >
+                    {lang === 'fr' ? 'Tout afficher' : 'Show all'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {isolatedCadLayerId && (
+              <div className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-[10px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+                <span className="truncate font-medium">
+                  {lang === 'fr' ? 'Isolé :' : 'Isolated:'}{' '}
+                  <span className="font-mono font-bold">
+                    {project.layers.find((l) => l.id === isolatedCadLayerId)?.name ?? isolatedCadLayerId}
+                  </span>
+                </span>
+                {onShowAllCadLayers && (
+                  <button
+                    type="button"
+                    onClick={onShowAllCadLayers}
+                    className="shrink-0 underline font-semibold cursor-pointer"
+                  >
+                    {lang === 'fr' ? 'Réinitialiser' : 'Reset'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {cadOpen && (
+              <div className="space-y-1.5">
+                <div className="relative">
+                  <Search className="w-3 h-3 studio-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    ref={cadSearchRef}
+                    value={cadQuery}
+                    onChange={(e) => setCadQuery(e.target.value)}
+                    placeholder={lang === 'fr' ? 'Filtrer les calques DXF…' : 'Filter DXF layers…'}
+                    className="studio-input w-full pl-7 pr-2 py-1 text-[11px]"
+                  />
+                </div>
+                <div className="max-h-56 overflow-y-auto space-y-0.5 pr-0.5">
+                  {filteredCadLayers.map(({ layer, count }) => {
+                    const isIsolated = isolatedCadLayerId === layer.id;
+                    return (
+                      <div
+                        key={layer.id}
+                        className={`group px-1.5 py-1 rounded-md flex items-center justify-between gap-1 text-[10.5px] transition-colors ${
+                          isIsolated
+                            ? 'bg-amber-500/20 text-amber-900 dark:text-amber-200 ring-1 ring-inset ring-amber-500/45 font-semibold'
+                            : layer.visible
+                              ? 'studio-ink hover:bg-slate-500/15'
+                              : 'studio-ink-muted opacity-65 hover:bg-slate-500/10'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onToggleCadLayer(layer.id)}
+                          title={layer.visible
+                            ? (lang === 'fr' ? 'Masquer ce calque' : 'Hide layer')
+                            : (lang === 'fr' ? 'Afficher ce calque' : 'Show layer')}
+                          className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-sm shrink-0 border border-white/20"
+                            style={{ backgroundColor: layer.visible ? layer.colorHex : '#64748B' }}
+                          />
+                          <span className={`font-mono truncate ${!layer.visible ? 'line-through' : ''}`}>
+                            {layer.name}
+                          </span>
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="font-mono text-[9px] studio-ink-muted tabular-nums">{count}</span>
+                          {onIsolateCadLayer && (
+                            <button
+                              type="button"
+                              onClick={() => onIsolateCadLayer(layer.id)}
+                              title={isIsolated
+                                ? (lang === 'fr' ? 'Quitter l’isolation (I)' : 'Exit isolation (I)')
+                                : (lang === 'fr' ? 'Isoler ce calque en 1 clic (I)' : 'Isolate layer in 1 click (I)')}
+                              className={`p-1 rounded cursor-pointer transition-colors ${
+                                isIsolated
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : 'studio-ink-muted hover:bg-amber-500/20 hover:text-amber-600 dark:hover:text-amber-300'
+                              }`}
+                            >
+                              <Crosshair className="w-3 h-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onToggleCadLayer(layer.id)}
+                            className="p-0.5 rounded cursor-pointer hover:bg-slate-500/15"
+                          >
+                            {layer.visible
+                              ? <Eye className="w-3 h-3 text-sky-500" />
+                              : <EyeOff className="w-3 h-3 studio-ink-muted" />}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {filteredCadLayers.length === 0 && (
+                    <div className="py-3 text-center text-[10px] studio-ink-muted">
+                      {lang === 'fr' ? 'Aucun calque correspondant.' : 'No matching layers.'}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
     </aside>

@@ -65,7 +65,7 @@ export function blockMarkerSizeWorld(
   return Math.min(maxWorldM, maxPx / pxPerMeter);
 }
 
-const FALLBACK_DARK = '#93A5BD';
+const FALLBACK_DARK = '#A8B9D0';
 const FALLBACK_LIGHT = '#5B6B82';
 const NEAR_BLACK_ON_DARK = '#9FB2C8';
 const NEAR_WHITE_ON_LIGHT = '#52657C';
@@ -77,12 +77,17 @@ function parseHexChannels(hex: string): [number, number, number] | null {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
+function toHex(r: number, g: number, b: number): string {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  return `#${clamp(r).toString(16).padStart(2, '0')}${clamp(g).toString(16).padStart(2, '0')}${clamp(b).toString(16).padStart(2, '0')}`.toUpperCase();
+}
+
 /**
  * Couleur de trait CAD lisible sur le fond du thème : les vraies couleurs
  * AutoCAD sont conservées, sauf le quasi-noir sur fond sombre et le
- * quasi-blanc sur fond clair (invisibles), remplacés par un gris lisible.
- * Le critère porte sur le canal le plus fort / le plus faible, pas sur la
- * luminance : un bleu pur AutoCAD reste bleu sur fond sombre.
+ * quasi-blanc sur fond clair (remplacés par un gris lisible). Sur thème sombre,
+ * les couleurs sombres mais non noires (ex. #333333, #003300, #000066) sont
+ * éclaircies en préservant leur teinte pour rester nettes sur le fond CAO.
  */
 export function readableCadStrokeColor(
   trueColorHex: string | undefined | null,
@@ -95,7 +100,18 @@ export function readableCadStrokeColor(
   const [r, g, b] = rgb;
   const peak = Math.max(r, g, b) / 255;
   const floor = Math.min(r, g, b) / 255;
-  if (theme === 'dark' && peak < 0.11) return NEAR_BLACK_ON_DARK;
+  if (theme === 'dark') {
+    if (peak < 0.11) return NEAR_BLACK_ON_DARK;
+    // Couleurs ternes ou très sombres sur fond CAO sombre : éclaircissement en teinte préservée.
+    if (peak < 0.48) {
+      const targetPeak = 0.72;
+      const scale = targetPeak / peak;
+      const sat = peak > 0 ? (peak - floor) / peak : 0;
+      // Pour les gris sombres (faible saturation), ajoute un léger voile bleu-acier lisible.
+      const lift = sat < 0.18 ? 14 : 24 * sat;
+      return toHex(r * scale + lift * (1 - sat * 0.5), g * scale + lift * (1 - sat * 0.3), b * scale + lift);
+    }
+  }
   if (theme === 'light' && floor > 0.9) return NEAR_WHITE_ON_LIGHT;
   return trueColorHex;
 }

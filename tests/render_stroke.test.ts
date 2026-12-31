@@ -58,8 +58,18 @@ describe('renderStrokeEngine — screen-space CAD strokes', () => {
     expect(readableCadStrokeColor('#FFFFFF', 'light')).toBe('#52657C');
     expect(readableCadStrokeColor('#F8F8F8', 'light')).toBe('#52657C');
     // Valeurs inexploitables → défauts de thème.
-    expect(readableCadStrokeColor(undefined, 'dark')).toBe('#93A5BD');
+    expect(readableCadStrokeColor(undefined, 'dark')).toBe('#A8B9D0');
     expect(readableCadStrokeColor('not-a-color', 'light')).toBe('#5B6B82');
+    // Couleurs sombres mais non noires sur fond sombre → éclaircies en gardant leur teinte.
+    const liftedGray = readableCadStrokeColor('#333333', 'dark');
+    expect(liftedGray).not.toBe('#333333');
+    expect(parseInt(liftedGray.slice(1, 3), 16)).toBeGreaterThan(160);
+    const liftedGreen = readableCadStrokeColor('#004000', 'dark');
+    expect(parseInt(liftedGreen.slice(3, 5), 16)).toBeGreaterThan(150);
+    expect(parseInt(liftedGreen.slice(3, 5), 16)).toBeGreaterThan(parseInt(liftedGreen.slice(1, 3), 16));
+    const liftedNavy = readableCadStrokeColor('#000066', 'dark');
+    expect(parseInt(liftedNavy.slice(5, 7), 16)).toBeGreaterThan(170);
+    expect(parseInt(liftedNavy.slice(5, 7), 16)).toBeGreaterThan(parseInt(liftedNavy.slice(1, 3), 16));
   });
 });
 

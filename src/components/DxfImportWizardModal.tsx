@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Building2, Check, CheckCircle2, FileUp, Layers, Loader2, Play, Search, Square, X } from 'lucide-react';
 import {
+  extractDxfClosedColorSummary,
   importFromParsedDxfAsync,
   parseDxfRawAsync,
   summarizeDxfInspection,
@@ -17,12 +18,13 @@ import {
   type DxfImportStagePlan,
 } from '../engines/dxfBatchPlanner';
 import { hashString } from '../engines/geometryEngine';
-import type { AppLanguage, DrawingUnits, Level } from '../schema/types';
+import type { AppLanguage, Category, DrawingUnits, Level } from '../schema/types';
 
 interface DxfImportWizardModalProps {
   open: boolean;
   onClose: () => void;
   levels: Level[];
+  categories?: Category[];
   activeLevelId: string;
   lang: AppLanguage;
   onCompleteImport: (
@@ -35,6 +37,7 @@ interface DxfImportWizardModalProps {
       batchTotalEntities?: number;
       batchStageCount?: number;
       batchWarnings?: string[];
+      colorCategoryMap?: Record<string, string>;
     },
   ) => void;
   onImportProjectJson: (jsonText: string) => void;
@@ -83,7 +86,7 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 });
 
 export function DxfImportWizardModal({
-  open, onClose, levels, activeLevelId, lang, onCompleteImport, onImportProjectJson, prefilledFile,
+  open, onClose, levels, categories = [], activeLevelId, lang, onCompleteImport, onImportProjectJson, prefilledFile,
 }: DxfImportWizardModalProps) {
   const [fileName, setFileName] = useState<string | null>(null);
   const [hasParsedFile, setHasParsedFile] = useState(false);
@@ -101,6 +104,8 @@ export function DxfImportWizardModal({
   const [stagedMode, setStagedMode] = useState(false);
   const [stageCount, setStageCount] = useState(0);
   const [autoDetectZones, setAutoDetectZones] = useState(true);
+  const [useManualColorMap, setUseManualColorMap] = useState(false);
+  const [colorCategoryMap, setColorCategoryMap] = useState<Record<string, string>>({});
   const [extraLevels, setExtraLevels] = useState<Level[]>([]);
   const [newLevelCode, setNewLevelCode] = useState('');
   const [newLevelName, setNewLevelName] = useState('');
@@ -175,6 +180,8 @@ export function DxfImportWizardModal({
     contentHeadRef.current = text.slice(0, 512);
     setExcludedLayers(new Set());
     setAlreadyImportedLayers(new Set());
+    setUseManualColorMap(false);
+    setColorCategoryMap({});
     setLayerSearch('');
     setStageCount(0);
     setStageStatuses({});
@@ -300,6 +307,26 @@ export function DxfImportWizardModal({
     if (!autoBudget || activeLayersForPlan.length === 0) return [];
     return planDxfImportStages(activeLayersForPlan, autoBudget);
   }, [autoBudget, activeLayersForPlan]);
+
+  const closedColors = useMemo(() => {
+    const raw = parsedRawRef.current;
+    if (!hasParsedFile || !raw) return [];
+    return extractDxfClosedColorSummary(raw, excludedLayers);
+  }, [hasParsedFile, fileName, excludedLayers]);
+
+  const activeColorMap = useMemo(() => {
+    if (!useManualColorMap) return undefined;
+    const filtered: Record<string, string> = {};
+    for (const [hex, catId] of Object.entries(colorCategoryMap)) {
+      if (catId) filtered[hex] = catId;
+    }
+    return Object.keys(filtered).length > 0 ? filtered : undefined;
+  }, [useManualColorMap, colorCategoryMap]);
+
+  const assignedColorCount = useMemo(
+    () => Object.values(colorCategoryMap).filter(Boolean).length,
+    [colorCategoryMap],
+  );
 
   const resetResumeJournal = useCallback(() => {
     setStageStatuses({});
@@ -485,6 +512,7 @@ export function DxfImportWizardModal({
           batchTotalEntities: totalImportedEntities,
           batchStageCount: completedStages,
           batchWarnings: [...batchWarnings],
+          colorCategoryMap: activeColorMap,
         });
         pendingLevels = [];
         setExtraLevels([]);
@@ -578,7 +606,7 @@ export function DxfImportWizardModal({
       );
       if (controller.signal.aborted) return;
 
-      onCompleteImport(res, autoDetectZones, extraLevels);
+      onCompleteImport(res, autoDetectZones, extraLevels, activeColorMap ? { colorCategoryMap: activeColorMap } : undefined);
 
       if (stagedMode) {
         const nextImported = new Set(alreadyImportedLayers);
@@ -942,6 +970,96 @@ export function DxfImportWizardModal({
                     {lang === 'fr' ? 'Convertir les contours fermés en zones' : 'Auto-convert closed contours into zones'}
                   </label>
                 </div>
+
+                {/* Manual Color -> Category Mapping (zero auto-guessing) */}
+                {autoDetectZones && closedColors.length > 0 && categories.length > 0 && (
+                  <div className="rounded-xl border studio-border studio-surface-alt p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <label className="inline-flex items-center gap-2 text-[11px] font-semibold studio-ink cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={useManualColorMap}
+                          disabled={isBusy}
+                          onChange={(e) => setUseManualColorMap(e.target.checked)}
+                          className="rounded accent-sky-600"
+                        />
+                        {lang === 'fr'
+                          ? 'Associer manuellement chaque couleur DXF à une catégorie'
+                          : 'Manually map each DXF color to a zone category'}
+                      </label>
+                      <span className="font-mono text-[10px] studio-ink-muted">
+                        {useManualColorMap
+                          ? (lang === 'fr'
+                              ? `${assignedColorCount} / ${closedColors.length} associée(s)`
+                              : `${assignedColorCount} / ${closedColors.length} mapped`)
+                          : (lang === 'fr'
+                              ? `${closedColors.length} couleur(s) détectée(s)`
+                              : `${closedColors.length} color(s) found`)}
+                      </span>
+                    </div>
+                    {useManualColorMap && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[10px] studio-ink-muted">
+                          <span>
+                            {lang === 'fr'
+                              ? 'Aucune classification automatique : choisissez librement la catégorie cible pour chaque couleur (les couleurs laissées en « Auto » suivent les règles classiques).'
+                              : 'No automatic guessing: assign a target category to each color ("Auto" falls back to standard rules).'}
+                          </span>
+                          {assignedColorCount > 0 && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setColorCategoryMap({})}
+                              className="shrink-0 text-sky-600 dark:text-sky-300 hover:underline cursor-pointer"
+                            >
+                              {lang === 'fr' ? 'Réinitialiser' : 'Reset'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="max-h-44 overflow-y-auto rounded-lg border studio-border divide-y divide-slate-500/15 studio-surface">
+                          {closedColors.slice(0, 60).map((entry) => {
+                            const selectedCat = colorCategoryMap[entry.colorHex] ?? '';
+                            return (
+                              <div key={entry.colorHex} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className="w-3.5 h-3.5 rounded border border-white/25 shrink-0"
+                                    style={{ backgroundColor: entry.colorHex }}
+                                  />
+                                  <span className="font-mono font-semibold studio-ink shrink-0">{entry.colorHex}</span>
+                                  <span className="text-[10px] studio-ink-muted truncate" title={entry.sampleLayer}>
+                                    {entry.count}× · {entry.sampleLayer}
+                                  </span>
+                                </div>
+                                <select
+                                  value={selectedCat}
+                                  disabled={isBusy}
+                                  onChange={(e) => {
+                                    const nextCat = e.target.value;
+                                    setColorCategoryMap((prev) => {
+                                      const next = { ...prev };
+                                      if (nextCat) next[entry.colorHex] = nextCat;
+                                      else delete next[entry.colorHex];
+                                      return next;
+                                    });
+                                  }}
+                                  className="studio-input px-2 py-1 text-[10.5px] max-w-[190px]"
+                                >
+                                  <option value="">{lang === 'fr' ? '— Ignorer / Auto —' : '— Skip / Auto —'}</option>
+                                  {categories.map((cat) => (
+                                    <option key={cat.id} value={cat.id}>
+                                      {cat.code} · {lang === 'fr' ? cat.name : (cat.nameEn ?? cat.name)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Search + Quick presets */}
                 <div className="flex flex-wrap items-center gap-1.5">

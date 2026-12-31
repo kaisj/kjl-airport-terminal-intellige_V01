@@ -46,6 +46,7 @@ import {
   firstImportedLevelId,
   isDuplicateZoneGeometry,
   isHatchContourSameRoom,
+  matchColorCategory,
   sanitizeImportedLevels,
   type DxfImportResult,
 } from './engines/dxfParser';
@@ -185,6 +186,9 @@ export default function App() {
   const [dxfPrefill, setDxfPrefill] = useState<{ fileName: string; content: string; nonce: number } | null>(null);
   const [themeId, setThemeId] = useState<string>(() => loadSavedThemeId());
   const [overviewMode, setOverviewMode] = useState<'dashboard' | 'plan'>('dashboard');
+  const [isolatedCadLayerId, setIsolatedCadLayerId] = useState<string | null>(null);
+  const [cadLayerFocusNonce, setCadLayerFocusNonce] = useState(0);
+  const [measureToggleNonce, setMeasureToggleNonce] = useState(0);
 
   // Real-Time AutoCAD Bridge State
   const [bridgeConnected, setBridgeConnected] = useState(false);
@@ -1353,6 +1357,113 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // === Filtrage & isolation en 1 clic des calques CAO / DXF ===
+  const handleToggleCadLayer = useCallback((layerId: string) => {
+    setIsolatedCadLayerId((prev) => (prev === layerId ? null : prev));
+    setProject((prev) => ({
+      ...prev,
+      layers: prev.layers.map((l) => (l.id === layerId ? { ...l, visible: !l.visible } : l)),
+    }));
+  }, []);
+
+  const handleIsolateCadLayer = useCallback((layerId: string) => {
+    const targetName = project.layers.find((l) => l.id === layerId)?.name ?? layerId;
+    if (isolatedCadLayerId === layerId) {
+      setIsolatedCadLayerId(null);
+      setProject((prev) => ({
+        ...prev,
+        layers: prev.layers.map((l) => ({ ...l, visible: true })),
+      }));
+      showToast('Tous les calques CAO réaffichés.', 'info');
+      return;
+    }
+    setIsolatedCadLayerId(layerId);
+    setProject((prev) => ({
+      ...prev,
+      layers: prev.layers.map((l) => ({ ...l, visible: l.id === layerId })),
+    }));
+    showToast(`Calque isolé : ${targetName} (I pour réafficher).`, 'info');
+  }, [isolatedCadLayerId, project.layers, showToast]);
+
+  const handleShowAllCadLayers = useCallback(() => {
+    setIsolatedCadLayerId(null);
+    setProject((prev) => ({
+      ...prev,
+      layers: prev.layers.map((l) => (l.visible ? l : { ...l, visible: true })),
+    }));
+    showToast('Tous les calques CAO sont visibles.', 'info');
+  }, [showToast]);
+
+  // === Raccourcis clavier type AutoCAD : L (Calques), D (Mesure), M (Snap), I (Isoler) ===
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (validationOpen || helpOpen || tourOpen || dxfWizardOpen || importDrawingOpen || projectManagerOpen || zoneAuditOpen || commandPaletteOpen) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      const key = e.key.toLowerCase();
+      if (key === 'l') {
+        e.preventDefault();
+        if (activeModule === 'overview' && overviewMode === 'dashboard') setOverviewMode('plan');
+        setUi((u) => ({ ...u, leftDrawerOpen: true }));
+        setCadLayerFocusNonce(Date.now());
+      } else if (key === 'd') {
+        e.preventDefault();
+        if (activeModule === 'overview' && overviewMode === 'dashboard') setOverviewMode('plan');
+        setMeasureToggleNonce(Date.now());
+      } else if (key === 'm') {
+        e.preventDefault();
+        setUi((u) => {
+          const nextEnabled = !u.snap.enabled;
+          showToast(
+            nextEnabled ? 'Accrochage magnétique activé (M).' : 'Accrochage magnétique désactivé (M).',
+            'info',
+          );
+          return { ...u, snap: { ...u.snap, enabled: nextEnabled } };
+        });
+      } else if (key === 'i') {
+        e.preventDefault();
+        let targetLayerId: string | null = null;
+        const primary = selectedTargets[0];
+        if (primary?.kind === 'GEOMETRY') {
+          targetLayerId = project.geometries.find((g) => g.id === primary.id)?.layerId ?? null;
+        } else if (primary?.kind === 'ZONE') {
+          const zone = project.zones.find((z) => z.id === primary.id);
+          const refId = zone?.geometryRefs[0];
+          if (refId) targetLayerId = project.geometries.find((g) => g.id === refId)?.layerId ?? null;
+        }
+        if (targetLayerId) {
+          handleIsolateCadLayer(targetLayerId);
+        } else if (isolatedCadLayerId) {
+          handleShowAllCadLayers();
+        } else {
+          showToast('Sélectionnez une entité ou zone puis appuyez sur I pour isoler son calque.', 'info');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeModule,
+    overviewMode,
+    validationOpen,
+    helpOpen,
+    tourOpen,
+    dxfWizardOpen,
+    importDrawingOpen,
+    projectManagerOpen,
+    zoneAuditOpen,
+    commandPaletteOpen,
+    selectedTargets,
+    project.geometries,
+    project.zones,
+    isolatedCadLayerId,
+    handleIsolateCadLayer,
+    handleShowAllCadLayers,
+    showToast,
+  ]);
+
   const handleCreateVerticalNode = (input: {
     pos: Point2D;
     verticalCategory: VerticalElementCategory;
@@ -1482,7 +1593,14 @@ export default function App() {
     result: DxfImportResult,
     autoDetectZones: boolean,
     newLevelsCreated: Level[],
-    options?: { isBatchIntermediate?: boolean; isBatchFinal?: boolean; batchTotalEntities?: number; batchStageCount?: number; batchWarnings?: string[] },
+    options?: {
+      isBatchIntermediate?: boolean;
+      isBatchFinal?: boolean;
+      batchTotalEntities?: number;
+      batchStageCount?: number;
+      batchWarnings?: string[];
+      colorCategoryMap?: Record<string, string>;
+    },
   ) => {
     const isIntermediate = !!options?.isBatchIntermediate;
     const isFinal = !!options?.isBatchFinal;
@@ -1553,12 +1671,35 @@ export default function App() {
           );
         });
       }
-      const newZones = autoDetectZones
+      const rawNewZones = autoDetectZones
         ? convertGeometriesToZones(
             candidateGeoms,
             allLayers, result.texts, prev.classificationRules, prev.categories, existingGeomIds
           )
         : [];
+      const colorMap = options?.colorCategoryMap;
+      const newZones = colorMap && Object.keys(colorMap).length > 0
+        ? (() => {
+            const catById = new Map(prev.categories.map((c) => [c.id, c]));
+            const candById = new Map(candidateGeoms.map((g) => [g.id, g]));
+            return rawNewZones.map((z) => {
+              const g = candById.get(z.geometryRefs[0]);
+              if (!g?.trueColorHex) return z;
+              const match = matchColorCategory(g.trueColorHex, colorMap, 20);
+              if (!match) return z;
+              const cat = catById.get(match.categoryId);
+              if (!cat) return z;
+              return {
+                ...z,
+                categoryId: cat.id,
+                accessRestriction: cat.defaultAccessLevel,
+                colorOverride: match.matchedHex,
+                identificationConfidence: 1,
+                identificationRationale: `Couleur DXF ${match.matchedHex} associée manuellement → ${cat.name}`,
+              };
+            });
+          })()
+        : rawNewZones;
       let mergedZones = [...prev.zones, ...newZones];
       // Pour les paliers intermédiaires d'un import automatique, on diffère le
       // calcul d'adjacence et la validation globale jusqu'au palier final.
@@ -2026,6 +2167,11 @@ export default function App() {
             onSelectScenario={handleSelectScenario}
             domainFilter={domainFilter}
             badgeTierFilter={badgeTierFilter}
+            onToggleCadLayer={handleToggleCadLayer}
+            onIsolateCadLayer={handleIsolateCadLayer}
+            onShowAllCadLayers={handleShowAllCadLayers}
+            isolatedCadLayerId={isolatedCadLayerId}
+            cadLayerFocusNonce={cadLayerFocusNonce}
             lang={ui.language}
           />
         )}
@@ -2133,6 +2279,7 @@ export default function App() {
               onChangeDensity={setDensityFactor}
               showTimelineBar={showTimeline}
               domainFilter={domainFilter}
+              measureToggleNonce={measureToggleNonce}
               badgeTierFilter={badgeTierFilter}
               showSelectedZoneRestrictions={showZoneRestrictions}
               onMoveZone={handleMoveZone}
@@ -2315,6 +2462,7 @@ export default function App() {
           setDxfPrefill(null);
         }}
         levels={project.levels}
+        categories={project.categories}
         activeLevelId={activeLevelId}
         lang={ui.language}
         onCompleteImport={handleCompleteDxfImport}

@@ -105,6 +105,7 @@ import {
   TERMINAL_FLOW_PRESETS,
   VERTICAL_ELEMENT_PRESETS,
   buildFlowSvgPath,
+  computeMeasureMetrics,
   computeSnapPoint,
   polygonAreaAndPerimeter,
   snapToleranceMeters,
@@ -260,6 +261,8 @@ interface PlanCanvasProps {
   /** Édition de sommets d'une ligne de flux : déplace/supprime un point au relâchement / Alt+clic. */
   onMoveFlowLinePoint?: (lineId: string, index: number, pos: Point2D) => void;
   onRemoveFlowLinePoint?: (lineId: string, index: number) => void;
+  /** Incrémenté par le raccourci D : bascule l'outil de mesure libre. */
+  measureToggleNonce?: number;
 }
 
 interface ViewBox { x: number; y: number; w: number; h: number; }
@@ -322,11 +325,13 @@ export function PlanCanvas({
   onCreateOpening, onUpdateOpening, onResizeOpening, onMoveOpening, onDuplicateOpening, onDeleteOpening, onRegisterDetectedOpenings,
   snapSettings: snapSettingsProp, onChangeSnapSettings,
   onReplaceZoneGeometry, onMoveFlowLinePoint, onRemoveFlowLinePoint,
+  measureToggleNonce = 0,
 }: PlanCanvasProps) {
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
   const svgRef = svgRefExternal ?? internalSvgRef;
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgPathCacheRef = useRef<{ projectId: string; paths: Map<string, Path2D | null> }>({ projectId: '', paths: new Map() });
+  const bgColorCacheRef = useRef<{ theme: string; colors: Map<string, string> }>({ theme: '', colors: new Map() });
   const bgQueryBufRef = useRef<number[]>([]);
   const [viewportPx, setViewportPx] = useState({ w: 0, h: 0 });
 
@@ -393,7 +398,42 @@ export function PlanCanvas({
   const [verticalTableOpen, setVerticalTableOpen] = useState(false);
   const [connectStartNodeId, setConnectStartNodeId] = useState<string | null>(null);
   const [measurePts, setMeasurePts] = useState<Point2D[]>([]);
+  const [measureClosed, setMeasureClosed] = useState(false);
+  const [snapPopoverOpen, setSnapPopoverOpen] = useState(false);
+  const snapPopoverRef = useRef<HTMLDivElement | null>(null);
   const [cursorWcs, setCursorWcs] = useState<Point2D | null>(null);
+  const prevMeasureNonceRef = useRef(measureToggleNonce);
+
+  useEffect(() => {
+    if (prevMeasureNonceRef.current === measureToggleNonce) return;
+    prevMeasureNonceRef.current = measureToggleNonce;
+    setTool((prev) => {
+      if (prev === 'measure-dist' || prev === 'measure-area') {
+        setMeasurePts([]);
+        setMeasureClosed(false);
+        return 'select';
+      }
+      setMeasurePts([]);
+      setMeasureClosed(false);
+      setDraftPts([]);
+      setRectStart(null);
+      return 'measure-dist';
+    });
+  }, [measureToggleNonce]);
+
+  useEffect(() => {
+    if (!snapPopoverOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (snapPopoverRef.current && !snapPopoverRef.current.contains(e.target as Node)) setSnapPopoverOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setSnapPopoverOpen(false); };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [snapPopoverOpen]);
   const [hoverZone, setHoverZone] = useState<Zone | null>(null);
   const [timelineSec, setTimelineSec] = useState(0);
   const animTimeRef = useRef(0);
@@ -677,10 +717,20 @@ export function PlanCanvas({
     });
   }, [focusPointTrigger]);
 
+  const hiddenCadLayerIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const l of project.layers) {
+      if (!l.visible) s.add(l.id);
+    }
+    return s;
+  }, [project.layers]);
+
   const levelBgGeoms = useMemo(() => {
     const zoneGeomIds = new Set(project.zones.flatMap((z) => z.geometryRefs));
-    return project.geometries.filter((g) => g.levelId === activeLevelId && !zoneGeomIds.has(g.id));
-  }, [project.geometries, project.zones, activeLevelId]);
+    return project.geometries.filter(
+      (g) => g.levelId === activeLevelId && !zoneGeomIds.has(g.id) && !hiddenCadLayerIds.has(g.layerId),
+    );
+  }, [project.geometries, project.zones, activeLevelId, hiddenCadLayerIds]);
 
   // Handles racines des INSERT expansés à l'import (enfants « <handle>#n ») :
   // leur marqueur n'est pas dessiné, les enfants portent le vrai dessin.
@@ -694,7 +744,10 @@ export function PlanCanvas({
   }, [levelBgGeoms]);
 
 
-  const levelGeomsAll = useMemo(() => project.geometries.filter((g) => g.levelId === activeLevelId), [project.geometries, activeLevelId]);
+  const levelGeomsAll = useMemo(
+    () => project.geometries.filter((g) => g.levelId === activeLevelId && !hiddenCadLayerIds.has(g.layerId)),
+    [project.geometries, activeLevelId, hiddenCadLayerIds],
+  );
   const levelZones = useMemo(() => project.zones.filter((z) => z.levelId === activeLevelId), [project.zones, activeLevelId]);
   // TopoTwin : rapport exact calculé en symbologie Couverture, quand le panneau Baies est ouvert ou en mode pose.
   const topoActive = symbology === 'TOPO_COVERAGE' || openingsPanelOpen || tool === 'add-opening';
@@ -856,6 +909,7 @@ export function PlanCanvas({
     setRectStart(null);
     rectDraggingRef.current = false;
     setMeasurePts([]);
+    setMeasureClosed(false);
     setConnectStartNodeId(null);
     setPickStack(null);
     setEditingZoneId(null); setEditingFlowLineId(null); setVertexDrag(null); vertexDragRef.current = null;
@@ -870,6 +924,11 @@ export function PlanCanvas({
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
       if (e.key === 'Escape') {
         handleCancelDraft();
+      } else if (e.key === 'Enter' && (tool === 'measure-dist' || tool === 'measure-area')) {
+        if (measurePts.length >= 3) {
+          e.preventDefault();
+          setMeasureClosed(true);
+        }
       } else if (e.key === 'Enter' && (tool === 'draw-zone-poly' || tool === 'draw-flow-line' || tool === 'split-zone')) {
         e.preventDefault();
         handleFinishDraft();
@@ -904,7 +963,7 @@ export function PlanCanvas({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [tool, draftPts.length, splitPts.length, splitRedoPts.length, handleCancelDraft, handleFinishDraft, undoSplitPoint, redoSplitPoint]);
+  }, [tool, draftPts.length, measurePts.length, splitPts.length, splitRedoPts.length, handleCancelDraft, handleFinishDraft, undoSplitPoint, redoSplitPoint]);
 
   const selectedIds = useMemo(() => new Set(selectedTargets.map((t) => `${t.kind}:${t.id}`)), [selectedTargets]);
 
@@ -919,8 +978,8 @@ export function PlanCanvas({
 
   // Très gros plans : le fond DWG passe en <canvas> (un seul élément,
   // Path2D mis en cache, index spatial + LOD sub-pixel, regroupement d'états)
-  // dès 1 200 entités pour garder un pan/zoom fluide à 60 fps.
-  const useCanvasBg = levelBgGeoms.length > 1200;
+  // dès 500 entités pour garder un pan/zoom fluide à 60 fps.
+  const useCanvasBg = levelBgGeoms.length > 500;
   const bgSpatialIndex = useMemo(
     () => (useCanvasBg ? buildSpatialGeomIndex(levelBgGeoms) : null),
     [useCanvasBg, levelBgGeoms],
@@ -953,9 +1012,18 @@ export function PlanCanvas({
       ctx.setTransform(dpr * ppm, 0, 0, dpr * ppm, -view.ox * dpr * ppm, -view.oy * dpr * ppm);
 
       const cache = bgPathCacheRef.current;
-      if (cache.projectId !== project.id) { cache.projectId = project.id; cache.paths.clear(); }
+      if (cache.projectId !== project.id || cache.paths.size > 60_000) {
+        cache.projectId = project.id;
+        cache.paths.clear();
+      }
+      const cCache = bgColorCacheRef.current;
+      if (cCache.theme !== theme) {
+        cCache.theme = theme;
+        cCache.colors.clear();
+      }
       const bgOpacity = project.graphicStyle.backgroundOpacity;
-      const colorCache = new Map<string, string>();
+      const defaultAlpha = theme === 'dark' ? 0.98 : 0.92;
+      const colorCache = cCache.colors;
       const widthCache = new Map<string, number>();
       const strokeColor = (g: EntityGeometry): string => {
         let c = colorCache.get(g.trueColorHex);
@@ -1007,23 +1075,33 @@ export function PlanCanvas({
         if (g.entityType === 'BlockReference') {
           if (expandedInsertRoots.has(g.dwgHandle)) continue;
           const sz = blockMarkerSizeWorld(ppm);
-          if (sz * ppm < 1.5) continue;
-          const rot = (Number(g.attributes?.BLOCK_ROTATION_DEG ?? 0) * Math.PI) / 180;
+          if (sz * ppm < 2.0) continue;
+          const rotDeg = Number(g.attributes?.BLOCK_ROTATION_DEG ?? 0);
           const color = strokeColor(g);
           const w = cadStrokeWidthWorld(g.lineWeight, ppm, 0.5, 1.4);
-          ctx.save();
-          ctx.translate(g.centroid.x, -g.centroid.y);
-          ctx.rotate(-rot);
-          ctx.globalAlpha = bgOpacity * 0.55;
-          ctx.strokeStyle = color;
-          ctx.lineWidth = w;
-          ctx.setLineDash([]);
-          ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
-          ctx.restore();
-          lastAlpha = -1;
-          lastColor = '';
-          lastWidth = -1;
-          lastDashKey = '__init__';
+          const markerAlpha = bgOpacity * 0.58;
+          if (rotDeg === 0) {
+            if (lastAlpha !== markerAlpha) { ctx.globalAlpha = markerAlpha; lastAlpha = markerAlpha; }
+            if (lastColor !== color) { ctx.strokeStyle = color; lastColor = color; }
+            if (lastWidth !== w) { ctx.lineWidth = w; lastWidth = w; }
+            if (lastDashKey !== '') { ctx.setLineDash([]); lastDashKey = ''; }
+            ctx.strokeRect(g.centroid.x - sz / 2, -g.centroid.y - sz / 2, sz, sz);
+          } else {
+            const rot = (rotDeg * Math.PI) / 180;
+            ctx.save();
+            ctx.translate(g.centroid.x, -g.centroid.y);
+            ctx.rotate(-rot);
+            ctx.globalAlpha = markerAlpha;
+            ctx.strokeStyle = color;
+            ctx.lineWidth = w;
+            ctx.setLineDash([]);
+            ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
+            ctx.restore();
+            lastAlpha = -1;
+            lastColor = '';
+            lastWidth = -1;
+            lastDashKey = '__init__';
+          }
           continue;
         }
         if (lodMinPx > 0 && bboxIsSubPixel(g.bbox, ppm, lodMinPx)) continue;
@@ -1031,7 +1109,7 @@ export function PlanCanvas({
         let w = widthCache.get(lwKey);
         if (w === undefined) { w = cadStrokeWidthWorld(g.lineWeight, ppm, 0.7, 2.2); widthCache.set(lwKey, w); }
         const dashKey = g.dashArray ?? '';
-        drawGeom(g, bgOpacity * (g.opacity ?? 0.92), strokeColor(g), w, dashKey, parseDashPattern(g.dashArray));
+        drawGeom(g, bgOpacity * (g.opacity ?? defaultAlpha), strokeColor(g), w, dashKey, parseDashPattern(g.dashArray));
       }
 
       // Passe 2 : sélection / pile de picking par-dessus (sans rescanner tout le plan).
@@ -1522,7 +1600,12 @@ export function PlanCanvas({
 
   const snapWcsPoint = useCallback((raw: Point2D): SnapResult => {
     const anchor =
-      rectStart ?? (draftPts.length > 0 ? draftPts[draftPts.length - 1] : null);
+      rectStart ??
+      (tool.startsWith('measure') && measurePts.length > 0 && !measureClosed
+        ? measurePts[measurePts.length - 1]
+        : draftPts.length > 0
+          ? draftPts[draftPts.length - 1]
+          : null);
     // Même ouverture en pixels écran que pour les poignées : constante à
     // l'écran à tout zoom et toute échelle de coordonnées.
     const rect = svgRef.current?.getBoundingClientRect();
@@ -1532,9 +1615,9 @@ export function PlanCanvas({
       nodes: levelNodes,
       geometries: levelGeomsAll,
       flowLines: levelFlowLines,
-      draftPoints: tool === 'draw-zone-poly' ? draftPts : undefined,
+      draftPoints: tool === 'draw-zone-poly' || tool.startsWith('measure') ? (tool.startsWith('measure') ? measurePts : draftPts) : undefined,
     });
-  }, [rectStart, draftPts, snapSettings, vb.w, vb.h, levelNodes, levelGeomsAll, levelFlowLines, tool]);
+  }, [rectStart, draftPts, measurePts, measureClosed, snapSettings, vb.w, vb.h, levelNodes, levelGeomsAll, levelFlowLines, tool]);
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     const rawPt = clientToWcs(e.clientX, e.clientY);
@@ -1683,6 +1766,15 @@ export function PlanCanvas({
       return;
     }
     if (tool === 'measure-dist' || tool === 'measure-area') {
+      if (measureClosed) {
+        setMeasurePts([snapped]);
+        setMeasureClosed(false);
+        return;
+      }
+      if (measurePts.length >= 3 && Math.hypot(snapped.x - measurePts[0].x, snapped.y - measurePts[0].y) < 0.05) {
+        setMeasureClosed(true);
+        return;
+      }
       setMeasurePts((prev) => [...prev, snapped]);
     } else if (tool === 'add-node') {
       onPlaceNode(snapped);
@@ -1972,24 +2064,21 @@ export function PlanCanvas({
     return { fill: col, stroke: col, opacity: project.graphicStyle.zoneFillOpacity };
   };
 
-  // Compute live measure readout
-  const measureReadout = useMemo(() => {
-    if (measurePts.length < 2) return null;
-    let dist = 0;
-    for (let i = 0; i < measurePts.length - 1; i++) {
-      dist += Math.hypot(measurePts[i + 1].x - measurePts[i].x, measurePts[i + 1].y - measurePts[i].y);
-    }
-    if (tool === 'measure-area' && measurePts.length >= 3) {
-      dist += Math.hypot(measurePts[0].x - measurePts[measurePts.length - 1].x, measurePts[0].y - measurePts[measurePts.length - 1].y);
-      let s = 0;
-      for (let i = 0; i < measurePts.length; i++) {
-        const j = (i + 1) % measurePts.length;
-        s += measurePts[i].x * measurePts[j].y - measurePts[j].x * measurePts[i].y;
+  // Compute live measure readout (supports live rubber-band cursor, perimeter & closed polygon area)
+  const measureIsClosed = measureClosed || (tool === 'measure-area' && measurePts.length >= 3);
+  const measurePreviewCursor = (tool === 'measure-dist' || tool === 'measure-area') && !measureClosed ? cursorWcs : null;
+  const measureMetrics = useMemo(() => {
+    if (measurePts.length === 0) return null;
+    return computeMeasureMetrics(measurePts, measurePreviewCursor, measureIsClosed);
+  }, [measurePts, measurePreviewCursor, measureIsClosed]);
+  const measureReadout = measureMetrics && (measureMetrics.segmentLengths.length > 0)
+    ? {
+        dist: measureMetrics.totalLength,
+        perimeter: measureMetrics.perimeter,
+        lastSeg: measureMetrics.lastSegment,
+        area: measureMetrics.areaM2,
       }
-      return { dist, area: Math.abs(s) / 2 };
-    }
-    return { dist, area: null };
-  }, [measurePts, tool]);
+    : null;
 
   const activeLevel = project.levels.find((l) => l.id === activeLevelId);
   const scaleMeters = vb.w > 220 ? 50 : vb.w > 100 ? 20 : vb.w > 40 ? 10 : 5;
@@ -2055,7 +2144,7 @@ export function PlanCanvas({
             <path d="M 1 1.5 L 9 5 L 1 8.5 L 3 5 Z" fill={theme === 'dark' ? '#F8FAFC' : '#0F172A'} />
           </marker>
           <pattern id="kjl-cad-grid" width="20" height="20" patternUnits="userSpaceOnUse">
-            <path d="M 20 0 L 0 0 0 20" fill="none" stroke={theme === 'dark' ? 'rgba(148,163,184,0.06)' : 'rgba(100,116,139,0.09)'} strokeWidth="0.25" />
+            <path d="M 20 0 L 0 0 0 20" fill="none" stroke={theme === 'dark' ? 'rgba(148,163,184,0.13)' : 'rgba(100,116,139,0.09)'} strokeWidth="0.25" />
           </pattern>
           <pattern id="kjl-security-hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <line x1="0" y1="0" x2="0" y2="4" stroke="#EF4444" strokeWidth={strokeWorldForPx(1.1, pxPerMeter)} strokeOpacity="0.38" />
@@ -2096,7 +2185,7 @@ export function PlanCanvas({
                     fill="none"
                     stroke={isSelGeom ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : inPickStack ? '#F59E0B' : readableCadStrokeColor(g.trueColorHex, theme)}
                     strokeWidth={cadStrokeWidthWorld(g.lineWeight, pxPerMeter, isSelGeom ? 1.4 : 0.5, isSelGeom ? 2.8 : 1.4)}
-                    opacity={isSelGeom || inPickStack ? 1 : 0.55}
+                    opacity={isSelGeom || inPickStack ? 1 : theme === 'dark' ? 0.78 : 0.55}
                     pointerEvents="none"
                   />
                 );
@@ -2109,7 +2198,7 @@ export function PlanCanvas({
                   stroke={isSelGeom ? (theme === 'dark' ? '#38BDF8' : '#0284C7') : inPickStack ? '#F59E0B' : readableCadStrokeColor(g.trueColorHex, theme)}
                   strokeWidth={isSelGeom ? cadStrokeWidthWorld(g.lineWeight, pxPerMeter, 1.8, 3.4) : inPickStack ? cadStrokeWidthWorld(g.lineWeight, pxPerMeter, 1.4, 2.8) : cadStrokeWidthWorld(g.lineWeight, pxPerMeter, 0.7, 2.2)}
                   strokeDasharray={isSelGeom ? undefined : inPickStack ? `${strokeWorldForPx(5, pxPerMeter)} ${strokeWorldForPx(3, pxPerMeter)}` : g.dashArray}
-                  opacity={isSelGeom || inPickStack ? 1 : g.opacity ?? 0.92}
+                  opacity={isSelGeom || inPickStack ? 1 : g.opacity ?? (theme === 'dark' ? 0.98 : 0.92)}
                 />
               );
             })}
@@ -2237,7 +2326,10 @@ export function PlanCanvas({
                       fontSize={z.areaMeters2 > 450 ? 2.6 : 2.0}
                       fontWeight={700}
                       fontFamily="var(--font-mono)"
-                      fill={theme === 'dark' ? '#E2E8F0' : '#0F172A'}
+                      fill={theme === 'dark' ? '#F8FAFC' : '#0F172A'}
+                      stroke={theme === 'dark' ? 'rgba(5,10,20,0.9)' : 'rgba(255,255,255,0.75)'}
+                      strokeWidth={0.45}
+                      paintOrder="stroke"
                       pointerEvents="none"
                     >
                       {z.code}
@@ -2250,7 +2342,10 @@ export function PlanCanvas({
                       textAnchor="middle"
                       fontSize={1.7}
                       fontFamily="var(--font-mono)"
-                      fill={theme === 'dark' ? '#94A3B8' : '#475569'}
+                      fill={theme === 'dark' ? '#CBD5E1' : '#475569'}
+                      stroke={theme === 'dark' ? 'rgba(5,10,20,0.85)' : 'rgba(255,255,255,0.65)'}
+                      strokeWidth={0.32}
+                      paintOrder="stroke"
                       pointerEvents="none"
                     >
                       {visibility.constructionZones && !visibility.functionalZoning
@@ -3343,6 +3438,13 @@ export function PlanCanvas({
                 {snapState.kind === 'ORTHO' && (
                   <polygon points="0,-1.8 1.8,0 0,1.8 -1.8,0" fill="none" stroke="#22C55E" strokeWidth={0.55} />
                 )}
+                {snapState.kind === 'AXIS' && (
+                  <g stroke="#22D3EE" strokeWidth={0.5}>
+                    <line x1={-1.8} y1={0} x2={1.8} y2={0} />
+                    <line x1={0} y1={-1.8} x2={0} y2={1.8} />
+                    <circle r={0.65} fill="none" />
+                  </g>
+                )}
                 {snapState.kind === 'GRID' && (
                   <g stroke="#38BDF8" strokeWidth={0.4}>
                     <line x1={-1.3} y1={0} x2={1.3} y2={0} />
@@ -3499,21 +3601,87 @@ export function PlanCanvas({
           );
         })()}
 
-        {/* Measurement Overlay */}
-        {measurePts.length > 0 && (
-          <g pointerEvents="none">
-            <path
-              d={measurePts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${-p.y}`).join(' ') + (tool === 'measure-area' && measurePts.length >= 3 ? ' Z' : '')}
-              fill={tool === 'measure-area' ? 'rgba(2,132,199,0.16)' : 'none'}
-              stroke="#0284C7"
-              strokeWidth={0.7}
-              strokeDasharray="1.8 1.1"
-            />
-            {measurePts.map((p, idx) => (
-              <circle key={idx} cx={p.x} cy={-p.y} r={0.9} fill="#0284C7" />
-            ))}
-          </g>
-        )}
+        {/* Enhanced Free Measurement Overlay (live rubber-band, segment lengths, perimeter & area m²) */}
+        {measurePts.length > 0 && (() => {
+          const livePts = measurePreviewCursor && Math.hypot(measurePreviewCursor.x - measurePts[measurePts.length - 1].x, measurePreviewCursor.y - measurePts[measurePts.length - 1].y) >= 0.01
+            ? [...measurePts, measurePreviewCursor]
+            : measurePts;
+          const closedRender = measureIsClosed && livePts.length >= 3;
+          const sw = Math.max(0.22, vb.w * 0.0022);
+          const ptR = Math.max(0.4, vb.w * 0.0038);
+          const fs = Math.max(0.95, vb.w * 0.0095);
+          const d = livePts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${-p.y}`).join(' ') + (closedRender ? ' Z' : '');
+          const centroid = closedRender
+            ? {
+                x: livePts.reduce((s, p) => s + p.x, 0) / livePts.length,
+                y: livePts.reduce((s, p) => s + p.y, 0) / livePts.length,
+              }
+            : null;
+          return (
+            <g pointerEvents="none">
+              <path
+                d={d}
+                fill={closedRender ? 'rgba(14,165,233,0.18)' : 'none'}
+                stroke="#0EA5E9"
+                strokeWidth={sw}
+                strokeDasharray={`${sw * 3.2} ${sw * 1.9}`}
+              />
+              {livePts.map((p, i) => {
+                if (i >= livePts.length - 1 && !closedRender) return null;
+                const next = livePts[(i + 1) % livePts.length];
+                const len = Math.hypot(next.x - p.x, next.y - p.y);
+                if (len < 0.05) return null;
+                const mx = (p.x + next.x) / 2;
+                const my = -(p.y + next.y) / 2;
+                return (
+                  <text
+                    key={`mseg-${i}`}
+                    x={mx}
+                    y={my - fs * 0.35}
+                    textAnchor="middle"
+                    fontSize={fs}
+                    fontWeight={700}
+                    fontFamily="var(--font-mono)"
+                    fill={theme === 'dark' ? '#E0F2FE' : '#0C4A6E'}
+                    stroke={theme === 'dark' ? '#050A14' : '#FFFFFF'}
+                    strokeWidth={fs * 0.34}
+                    paintOrder="stroke"
+                  >
+                    {len.toFixed(2)} m
+                  </text>
+                );
+              })}
+              {centroid && measureMetrics?.areaM2 !== null && measureMetrics?.areaM2 !== undefined && (
+                <text
+                  x={centroid.x}
+                  y={-centroid.y}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fontSize={fs * 1.2}
+                  fontWeight={800}
+                  fontFamily="var(--font-mono)"
+                  fill={theme === 'dark' ? '#38BDF8' : '#0369A1'}
+                  stroke={theme === 'dark' ? '#050A14' : '#FFFFFF'}
+                  strokeWidth={fs * 0.42}
+                  paintOrder="stroke"
+                >
+                  {measureMetrics.areaM2.toFixed(1)} m²
+                </text>
+              )}
+              {measurePts.map((p, idx) => (
+                <circle
+                  key={idx}
+                  cx={p.x}
+                  cy={-p.y}
+                  r={idx === 0 && measurePts.length >= 3 && !measureClosed ? ptR * 1.35 : ptR}
+                  fill={idx === 0 ? '#0EA5E9' : '#FFFFFF'}
+                  stroke="#0284C7"
+                  strokeWidth={sw * 0.8}
+                />
+              ))}
+            </g>
+          );
+        })()}
 
         {/* Interactive Polygonal Zone Split Preview Overlay */}
         {tool === 'split-zone' && splitZoneId && (() => {
@@ -3689,8 +3857,8 @@ export function PlanCanvas({
           { id: 'select' as CanvasTool, icon: <MousePointer2 className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélectionner (glisser fond = fenêtre · Tab = superposés · Ctrl+A = tout)' : 'Select (drag bg = window · Tab = stacked · Ctrl+A = all)' },
           { id: 'window-select' as CanvasTool, icon: <SquareDashed className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Sélection par fenêtre : gauche→droite = inclus, droite→gauche = croisement' : 'Window selection: left→right = inside, right→left = crossing' },
           { id: 'pan' as CanvasTool, icon: <Hand className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Déplacer (Pan)' : 'Pan' },
-          { id: 'measure-dist' as CanvasTool, icon: <Ruler className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Mesurer distance' : 'Measure distance' },
-          { id: 'measure-area' as CanvasTool, icon: <Square className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Mesurer surface' : 'Measure area' },
+          { id: 'measure-dist' as CanvasTool, icon: <Ruler className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Mesure libre distance / périmètre / surface (D)' : 'Free measure distance / perimeter / area (D)' },
+          { id: 'measure-area' as CanvasTool, icon: <Square className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Mesurer surface polygone fermé' : 'Measure closed polygon area' },
           { id: 'add-node' as CanvasTool, icon: <PlusCircle className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Ajouter nœud de circulation' : 'Add circulation node' },
           { id: 'add-segment' as CanvasTool, icon: <Waypoints className="w-3.5 h-3.5" />, tip: lang === 'fr' ? 'Relier 2 nœuds (segment)' : 'Connect 2 nodes' },
         ].map((bt) => (
@@ -3702,7 +3870,12 @@ export function PlanCanvas({
               setTool(bt.id);
               setDraftPts([]);
               setRectStart(null);
-              if (!bt.id.startsWith('measure')) setMeasurePts([]);
+              if (!bt.id.startsWith('measure')) {
+                setMeasurePts([]);
+                setMeasureClosed(false);
+              } else {
+                setMeasureClosed(bt.id === 'measure-area');
+              }
               if (bt.id !== 'add-segment') setConnectStartNodeId(null);
             }}
             className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
@@ -4085,21 +4258,56 @@ export function PlanCanvas({
         </div>
       )}
 
-      {/* Active Tool Helper Banner (non-drawing tools) */}
-      {(tool === 'add-node' || tool === 'add-segment' || tool === 'place-bhs' || tool === 'window-select' || measureReadout) && (
-        <div className="absolute top-14 left-3 px-3 py-1.5 rounded-lg bg-sky-600 text-white text-[11px] font-medium shadow-md flex items-center gap-2 z-10">
+      {/* Active Tool Helper Banner (non-drawing tools + rich free measure readout) */}
+      {(tool === 'add-node' || tool === 'add-segment' || tool === 'place-bhs' || tool === 'window-select' || tool === 'measure-dist' || tool === 'measure-area' || measureReadout) && (
+        <div className="absolute top-14 left-3 px-3 py-1.5 rounded-lg bg-sky-700 dark:bg-sky-600 text-white text-[11px] font-medium shadow-md flex items-center gap-2.5 z-10 flex-wrap max-w-[90vw]">
           {tool === 'window-select' && (lang === 'fr' ? 'Glissez : gauche→droite = fenêtre (inclus), droite→gauche = croisement. Maj = ajouter à la sélection.' : 'Drag: left→right = window (inside), right→left = crossing. Shift = add to selection.')}
           {tool === 'add-node' && (lang === 'fr' ? 'Cliquez sur le plan pour placer un nœud.' : 'Click plan to place a node.')}
           {tool === 'add-segment' && (connectStartNodeId ? (lang === 'fr' ? 'Cliquez le nœud de destination.' : 'Click destination node.') : (lang === 'fr' ? 'Cliquez le nœud de départ.' : 'Click start node.'))}
           {tool === 'place-bhs' && pendingBhsType && (lang === 'fr' ? `Placement BHS (${pendingBhsType}) : cliquez sur le plan.` : `Place BHS (${pendingBhsType}): click plan.`)}
-          {measureReadout && (
-            <span className="font-mono">
-              L = {measureReadout.dist.toFixed(2)} m {measureReadout.area !== null ? `· S = ${measureReadout.area.toFixed(2)} m²` : ''}
+          {(tool === 'measure-dist' || tool === 'measure-area') && !measureReadout && (
+            <span>
+              {lang === 'fr'
+                ? 'Mesure libre (D) : cliquez des points sur le plan (Entrée ou clic sur le 1er point pour fermer en surface).'
+                : 'Free measure (D): click points on plan (Enter or click first point to close area).'}
             </span>
           )}
+          {measureReadout && (
+            <span className="font-mono font-semibold flex items-center gap-2">
+              {measureReadout.lastSeg !== null && (
+                <span>Seg {measureReadout.lastSeg.toFixed(2)} m</span>
+              )}
+              <span>· {measureIsClosed ? (lang === 'fr' ? 'Pér.' : 'Perim.') : 'L'} {measureReadout.perimeter.toFixed(2)} m</span>
+              {measureReadout.area !== null && (
+                <span className="px-1.5 py-0.5 rounded bg-white/20">S {measureReadout.area.toFixed(2)} m²</span>
+              )}
+            </span>
+          )}
+          {measurePts.length >= 3 && !measureClosed && tool === 'measure-dist' && (
+            <button
+              type="button"
+              onClick={() => setMeasureClosed(true)}
+              className="px-1.5 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[10px] font-semibold cursor-pointer"
+            >
+              {lang === 'fr' ? 'Fermer (surface)' : 'Close (area)'}
+            </button>
+          )}
           {measurePts.length > 0 && (
-            <button type="button" onClick={() => setMeasurePts([])} className="underline text-[10px] cursor-pointer">
-              Reset
+            <button
+              type="button"
+              onClick={() => { setMeasurePts([]); setMeasureClosed(false); }}
+              className="underline text-[10px] cursor-pointer"
+            >
+              {lang === 'fr' ? 'Réinitialiser' : 'Reset'}
+            </button>
+          )}
+          {(tool === 'measure-dist' || tool === 'measure-area') && (
+            <button
+              type="button"
+              onClick={() => { setMeasurePts([]); setMeasureClosed(false); setTool('select'); }}
+              className="underline text-[10px] opacity-85 hover:opacity-100 cursor-pointer"
+            >
+              {lang === 'fr' ? 'Quitter' : 'Exit'}
             </button>
           )}
         </div>
@@ -4478,18 +4686,70 @@ export function PlanCanvas({
             <Crosshair className="w-3 h-3" />
             {cursorWcs ? `X ${cursorWcs.x.toFixed(1)} · Y ${cursorWcs.y.toFixed(1)} m` : 'WCS (m)'}
           </span>
-          {(isDrawingTool || tool === 'add-node' || editingZoneId || editingFlowLineId) && (
-            <span className="hidden sm:inline-flex items-center gap-1 text-sky-500 font-semibold">
-              {snapSettings.enabled ? `SNAP:${snapState.kind}` : 'SNAP:OFF'}
-              {snapSettings.ortho ? ' · ORTHO' : ''}
-            </span>
-          )}
+          <div className="relative" ref={snapPopoverRef}>
+            <button
+              type="button"
+              onClick={() => setSnapPopoverOpen((v) => !v)}
+              title={lang === 'fr' ? 'Accrochage magnétique (M) : sommets, milieux, axes, ortho, grille' : 'Magnetic snap (M): vertices, midpoints, axes, ortho, grid'}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-semibold cursor-pointer transition-colors ${
+                snapSettings.enabled
+                  ? 'bg-sky-500/18 text-sky-700 dark:text-sky-300 border border-sky-500/35'
+                  : 'studio-ink-muted hover:bg-slate-500/15 border border-transparent'
+              }`}
+            >
+              <Magnet className="w-3 h-3" />
+              <span>{snapSettings.enabled ? `SNAP:${snapState.kind === 'NONE' ? 'ON' : snapState.kind}` : 'SNAP:OFF'}</span>
+              {snapSettings.ortho && snapSettings.enabled ? <span>·ORTHO</span> : null}
+            </button>
+            {snapPopoverOpen && (
+              <div className="kjl-popover-in absolute left-0 bottom-[calc(100%+6px)] w-52 rounded-xl border studio-border studio-surface shadow-xl p-2 z-40 space-y-1 text-[10.5px] font-sans">
+                <div className="flex items-center justify-between pb-1 border-b studio-border">
+                  <span className="font-bold uppercase tracking-wider studio-ink-muted">
+                    {lang === 'fr' ? 'Accrochage (M)' : 'Snapping (M)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSnapSettings({ ...snapSettings, enabled: !snapSettings.enabled })}
+                    className={`px-1.5 py-0.5 rounded font-mono text-[9.5px] font-bold cursor-pointer ${
+                      snapSettings.enabled ? 'bg-sky-600 text-white' : 'bg-slate-500/20 studio-ink-2'
+                    }`}
+                  >
+                    {snapSettings.enabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                {([
+                  { key: 'snapToVertices', fr: 'Sommets & extrémités', en: 'Vertices & endpoints' },
+                  { key: 'snapToMidpoints', fr: 'Milieux de segments', en: 'Midpoints' },
+                  { key: 'snapToNodes', fr: 'Nœuds de circulation', en: 'Nodes' },
+                  { key: 'snapToIntersections', fr: 'Intersections', en: 'Intersections' },
+                  { key: 'snapToAxes', fr: 'Guides d’axes H / V', en: 'Axis guides H / V' },
+                  { key: 'ortho', fr: 'Mode Ortho 90° (O)', en: 'Ortho 90° (O)' },
+                  { key: 'snapToGrid', fr: `Grille (${snapSettings.gridStep} m)`, en: `Grid (${snapSettings.gridStep} m)` },
+                ] as const).map((item) => {
+                  const checked = item.key === 'snapToAxes'
+                    ? snapSettings.snapToAxes !== false
+                    : Boolean(snapSettings[item.key]);
+                  return (
+                    <label key={item.key} className="flex items-center justify-between gap-2 px-1 py-0.5 rounded hover:bg-slate-500/10 cursor-pointer studio-ink">
+                      <span>{lang === 'fr' ? item.fr : item.en}</span>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => setSnapSettings({ ...snapSettings, [item.key]: !checked })}
+                        className="accent-sky-600 rounded"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
           <span className="hidden md:inline">
             {levelZones.length} zones · {levelNodes.length} nœuds · {levelFlowLines.length} flux · {levelEquipment.length} BHS
           </span>
           {(tool === 'select' || tool === 'window-select') && (
-            <span className="hidden xl:inline text-sky-500 font-semibold">
-              {lang === 'fr' ? 'Glisser = fenêtre · Ctrl+A = tout · Tab = superposés' : 'Drag = window · Ctrl+A = all · Tab = stacked'}
+            <span className="hidden xl:inline text-sky-500 dark:text-sky-300 font-semibold">
+              {lang === 'fr' ? 'L=Calques · D=Mesure · M=Snap · I=Isoler' : 'L=Layers · D=Measure · M=Snap · I=Isolate'}
             </span>
           )}
         </div>

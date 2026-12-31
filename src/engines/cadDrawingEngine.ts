@@ -31,6 +31,8 @@ export interface SnapSettings {
   snapToIntersections: boolean;
   /** Point le plus proche sur un trait (« sur l'objet » façon AutoCAD). */
   snapToNearest: boolean;
+  /** Alignement magnétique horizontal / vertical sur l'ancre et les sommets proches (axes X/Y). */
+  snapToAxes?: boolean;
   ortho: boolean;
   /** Ouverture d'accrochage en pixels écran (convertie en WCS au fil du zoom). */
   aperturePx: number;
@@ -46,12 +48,13 @@ export const DEFAULT_SNAP_SETTINGS: SnapSettings = {
   snapToMidpoints: true,
   snapToIntersections: true,
   snapToNearest: true,
+  snapToAxes: true,
   ortho: false,
   aperturePx: 12,
   toleranceMeters: 3.2,
 };
 
-export type SnapKind = 'NONE' | 'NODE' | 'VERTEX' | 'MIDPOINT' | 'INTERSECTION' | 'NEAREST' | 'ORTHO' | 'GRID';
+export type SnapKind = 'NONE' | 'NODE' | 'VERTEX' | 'MIDPOINT' | 'INTERSECTION' | 'NEAREST' | 'AXIS' | 'ORTHO' | 'GRID';
 
 /**
  * Profils d'accrochage prédéfinis (onglet Paramètres & Normes) : jeu
@@ -183,9 +186,24 @@ export function computeSnapPoint(
     }
   }
 
+  // Pré-filtrage spatial par boîte englobante élargie : évite de balayer des
+  // milliers de sommets/arêtes hors d'atteinte sur les gros DXF (60 fps).
+  const bboxHits = (g: EntityGeometry): boolean => {
+    const b = g.bbox;
+    if (!b) return true;
+    return (
+      rawWcs.x >= b.minX - tol && rawWcs.x <= b.maxX + tol &&
+      rawWcs.y >= b.minY - tol && rawWcs.y <= b.maxY + tol
+    );
+  };
+  const nearGeoms =
+    context.geometries.length > 64
+      ? context.geometries.filter(bboxHits)
+      : context.geometries;
+
   // 3. Zone & CAD geometry vertices + midpoints
   if (settings.snapToVertices || settings.snapToMidpoints) {
-    for (const g of context.geometries) {
+    for (const g of nearGeoms) {
       const verts: Point2D[] = [];
       if (g.rawGeometry.kind === 'Polyline') {
         verts.push(...g.rawGeometry.vertices);
@@ -241,10 +259,17 @@ export function computeSnapPoint(
       if (pts.length < 2) return;
       const count = closed ? pts.length : pts.length - 1;
       for (let i = 0; i < count; i++) {
-        edges.push({ a: pts[i], b: pts[(i + 1) % pts.length] });
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        if (
+          rawWcs.x >= Math.min(a.x, b.x) - tol && rawWcs.x <= Math.max(a.x, b.x) + tol &&
+          rawWcs.y >= Math.min(a.y, b.y) - tol && rawWcs.y <= Math.max(a.y, b.y) + tol
+        ) {
+          edges.push({ a, b });
+        }
       }
     };
-    for (const g of context.geometries) {
+    for (const g of nearGeoms) {
       if (g.rawGeometry.kind === 'Polyline') {
         pushEdges(g.rawGeometry.vertices, g.rawGeometry.closed);
       } else if (g.rawGeometry.kind === 'Contours') {
@@ -264,16 +289,11 @@ export function computeSnapPoint(
     }
 
     if (settings.snapToIntersections) {
-      // Seuls les traits dont la boîte élargie contient le curseur peuvent
-      // se croiser près de lui : le balayage reste borné sur les gros DWG.
-      const nearby = edges.filter((e) =>
-        rawWcs.x >= Math.min(e.a.x, e.b.x) - tol && rawWcs.x <= Math.max(e.a.x, e.b.x) + tol &&
-        rawWcs.y >= Math.min(e.a.y, e.b.y) - tol && rawWcs.y <= Math.max(e.a.y, e.b.y) + tol
-      );
-      for (let i = 0; i < nearby.length; i++) {
-        for (let j = i + 1; j < nearby.length; j++) {
-          const e1 = nearby[i];
-          const e2 = nearby[j];
+      const cap = Math.min(edges.length, 80);
+      for (let i = 0; i < cap; i++) {
+        for (let j = i + 1; j < cap; j++) {
+          const e1 = edges[i];
+          const e2 = edges[j];
           const pt = segmentIntersectionPoint(e1.a, e1.b, e2.a, e2.b);
           if (!pt) continue;
           // Un croisement confondu avec une extrémité = mode Extrémités.
@@ -294,6 +314,35 @@ export function computeSnapPoint(
       guideH: context.anchor && Math.abs(picked.y - context.anchor.y) < 0.15 ? context.anchor.y : undefined,
       guideV: context.anchor && Math.abs(picked.x - context.anchor.x) < 0.15 ? context.anchor.x : undefined,
     };
+  }
+
+  // 3c. Alignement magnétique sur axes H/V (ancre et sommets de tracé)
+  const axisEnabled = settings.snapToAxes !== false;
+  if (axisEnabled && !settings.ortho) {
+    const axisTol = tol * 0.45;
+    const refs: Point2D[] = [];
+    if (context.anchor) refs.push(context.anchor);
+    if (context.draftPoints) {
+      for (const dp of context.draftPoints) refs.push(dp);
+    }
+    let guideH: number | undefined;
+    let guideV: number | undefined;
+    let bestDy = axisTol;
+    let bestDx = axisTol;
+    for (const r of refs) {
+      const dy = Math.abs(rawWcs.y - r.y);
+      const dx = Math.abs(rawWcs.x - r.x);
+      if (dy <= bestDy) { bestDy = dy; guideH = r.y; }
+      if (dx <= bestDx) { bestDx = dx; guideV = r.x; }
+    }
+    if (guideH !== undefined || guideV !== undefined) {
+      const pt: Point2D = {
+        x: guideV !== undefined ? round2(guideV) : round2(rawWcs.x),
+        y: guideH !== undefined ? round2(guideH) : round2(rawWcs.y),
+      };
+      const label = guideH !== undefined && guideV !== undefined ? 'AXE X·Y' : guideH !== undefined ? 'AXE H' : 'AXE V';
+      return { point: pt, kind: 'AXIS', label, guideH, guideV };
+    }
   }
 
   // 4. Grid fallback + Ortho lock
@@ -328,6 +377,60 @@ export function computeSnapPoint(
   }
 
   return { point: { x: round2(pt.x), y: round2(pt.y) }, kind, label, guideH, guideV };
+}
+
+export interface MeasureMetrics {
+  segmentLengths: number[];
+  lastSegment: number | null;
+  totalLength: number;
+  perimeter: number;
+  areaM2: number | null;
+  closed: boolean;
+}
+
+/**
+ * Calcule les longueurs de segments, la distance cumulée, le périmètre et la
+ * surface (formule de Gauss / shoelace) pour l'outil de mesure libre.
+ */
+export function computeMeasureMetrics(
+  points: Point2D[],
+  cursor?: Point2D | null,
+  closed = false,
+): MeasureMetrics {
+  const effectivePts = cursor && points.length > 0 && Math.hypot(cursor.x - points[points.length - 1].x, cursor.y - points[points.length - 1].y) >= 0.01
+    ? [...points, cursor]
+    : points;
+  const segmentLengths: number[] = [];
+  let totalLength = 0;
+  for (let i = 0; i < effectivePts.length - 1; i++) {
+    const len = Math.hypot(effectivePts[i + 1].x - effectivePts[i].x, effectivePts[i + 1].y - effectivePts[i].y);
+    segmentLengths.push(len);
+    totalLength += len;
+  }
+  const canClose = closed && effectivePts.length >= 3;
+  let perimeter = totalLength;
+  let areaM2: number | null = null;
+  if (canClose) {
+    const closing = Math.hypot(
+      effectivePts[0].x - effectivePts[effectivePts.length - 1].x,
+      effectivePts[0].y - effectivePts[effectivePts.length - 1].y,
+    );
+    perimeter = totalLength + closing;
+    let s = 0;
+    for (let i = 0; i < effectivePts.length; i++) {
+      const j = (i + 1) % effectivePts.length;
+      s += effectivePts[i].x * effectivePts[j].y - effectivePts[j].x * effectivePts[i].y;
+    }
+    areaM2 = Math.abs(s) / 2;
+  }
+  return {
+    segmentLengths,
+    lastSegment: segmentLengths.length > 0 ? segmentLengths[segmentLengths.length - 1] : null,
+    totalLength,
+    perimeter,
+    areaM2,
+    closed: canClose,
+  };
 }
 
 function round2(n: number): number {

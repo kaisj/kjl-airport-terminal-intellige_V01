@@ -75,10 +75,10 @@ const ZONE_COLOR_SWATCHES = ['#0284C7', '#10B981', '#F59E0B', '#EF4444', '#8B5CF
 
 function ProvenanceBadge({ src }: { src: string }) {
   const col =
-    src === 'DEMO_SAMPLE' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' :
-    src === 'USER_INPUT' ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30' :
-    src === 'ESTIMATED' ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30' :
-    'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+    src === 'DEMO_SAMPLE' ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/40' :
+    src === 'USER_INPUT' ? 'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-500/40' :
+    src === 'ESTIMATED' ? 'bg-purple-500/15 text-purple-800 dark:text-purple-200 border-purple-500/40' :
+    'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-500/40';
   return <span className={`px-1.5 py-0.5 rounded border text-[9px] font-mono font-semibold ${col}`}>{src.replace('_', ' ')}</span>;
 }
 
@@ -115,12 +115,12 @@ function MandatorySecurityBadgeCard({
 
   const tagCls =
     badge.tier === 'AIRSIDE_ALPHA'
-      ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+      ? 'bg-red-500/15 text-red-700 dark:text-red-200 border border-red-500/30'
       : badge.tier === 'AIRSIDE_BRAVO'
-        ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+        ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 border border-indigo-500/30'
         : badge.tier === 'AIRSIDE_CHARLIE'
-          ? 'bg-amber-500/20 text-amber-900 dark:text-amber-300'
-          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+          ? 'bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-500/35'
+          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 border border-emerald-500/30';
 
   return (
     <div
@@ -195,7 +195,7 @@ function MandatorySecurityBadgeCard({
                     data-testid={`badge-override-${meta.code}`}
                     title={lang === 'fr' ? `Forcer badge ${meta.nameFr}` : `Force ${meta.nameEn} badge`}
                     className={`px-1.5 py-0.5 rounded font-mono text-[8.5px] font-bold border transition-all cursor-pointer ${
-                      active ? 'text-white border-transparent shadow-xs' : 'studio-border studio-ink-muted hover:studio-ink opacity-70 hover:opacity-100'
+                      active ? 'text-white border-transparent shadow-xs' : 'studio-border studio-ink-muted hover:studio-ink opacity-85 hover:opacity-100'
                     }`}
                     style={active ? { backgroundColor: meta.accentHex } : undefined}
                   >
@@ -208,7 +208,7 @@ function MandatorySecurityBadgeCard({
                 <span
                   key={t}
                   className={`px-1.5 py-0.5 rounded font-mono text-[8.5px] font-bold border transition-opacity ${
-                    active ? 'text-white border-transparent' : 'studio-border studio-ink-muted opacity-40'
+                    active ? 'text-white border-transparent' : 'studio-border studio-ink-muted opacity-65'
                   }`}
                   style={active ? { backgroundColor: meta.accentHex } : undefined}
                 >
@@ -239,7 +239,7 @@ export function RightInspectorDrawer({
   if (!primary) {
     return (
       <aside className="kjl-drawer-in kjl-bevel w-[304px] shrink-0 border-l studio-border studio-surface flex flex-col items-center justify-center p-6 text-center z-10">
-        <Layers className="w-8 h-8 studio-ink-muted opacity-40 mb-2" />
+        <Layers className="w-8 h-8 studio-ink-muted opacity-65 mb-2" />
         <p className="text-xs font-semibold studio-ink">{lang === 'fr' ? 'Aucune sélection' : 'Nothing selected'}</p>
         <p className="text-[11px] studio-ink-muted mt-1 leading-relaxed">
           {lang === 'fr'
@@ -414,7 +414,7 @@ export function RightInspectorDrawer({
                 if (onDeleteZones) onDeleteZones(ids);
                 else if (onDeleteZone) ids.forEach((id) => onDeleteZone(id));
               }}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-[10.5px] font-medium cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-red-500/40 text-red-600 dark:text-red-300 hover:bg-red-500/15 text-[10.5px] font-medium cursor-pointer"
             >
               <Trash2 className="w-3 h-3" />
               {lang === 'fr' ? `Supprimer les ${zones.length} zones` : `Delete ${zones.length} zones`}
@@ -882,7 +882,7 @@ export function RightInspectorDrawer({
             <button
               type="button"
               onClick={() => onDeleteZone(zone.id)}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-xs font-medium cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/40 text-red-600 dark:text-red-300 hover:bg-red-500/15 text-xs font-medium cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               {lang === 'fr' ? 'Supprimer cette zone' : 'Delete this zone'}
@@ -1142,7 +1142,7 @@ export function RightInspectorDrawer({
           <button
             type="button"
             onClick={() => onDeleteEquipment(eq.id)}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-xs font-medium cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/40 text-red-600 dark:text-red-300 hover:bg-red-500/15 text-xs font-medium cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             {lang === 'fr' ? 'Retirer équipement' : 'Remove equipment'}
@@ -1330,7 +1330,7 @@ export function RightInspectorDrawer({
             <button
               type="button"
               onClick={() => onDeleteFlowLine(fl.id)}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-xs font-medium cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/40 text-red-600 dark:text-red-300 hover:bg-red-500/15 text-xs font-medium cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               {lang === 'fr' ? 'Supprimer cette ligne de flux' : 'Delete flow line'}
